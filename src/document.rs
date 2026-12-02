@@ -70,11 +70,9 @@ pub struct Document {
     /// Which styles hide text.
     hiding: Hiding,
     /// The limits the document was opened with, which an edit keeps it within.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "read by part edits, which no edit uses yet")
-    )]
     limits: Limits,
+    /// Size of the main part with the edited paragraphs in place of the old ones.
+    main_size: u64,
 }
 
 impl Document {
@@ -124,6 +122,7 @@ impl Document {
             ))));
         }
         Ok(Self {
+            main_size: index.length,
             package,
             main,
             index,

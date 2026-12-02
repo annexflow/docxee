@@ -268,10 +268,6 @@ impl Package {
 
     /// Sum of the decompressed sizes the archive declares, as
     /// [`Limits::max_total_bytes`] counts it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by part edits, which no edit uses yet")
-    )]
     pub(crate) fn declared_total(&self) -> u64 {
         self.total
     }

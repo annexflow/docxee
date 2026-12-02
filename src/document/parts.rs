@@ -2,7 +2,7 @@
 //! media are small enough to hold. See ADR 0004.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::Document;
 use super::edit::{Journal, Overwritten};
@@ -44,8 +44,7 @@ impl Document {
     /// The name is matched ignoring ASCII case and may start with `/`; a new part's name
     /// must be a valid part name, which the edit that adds the part makes. The main part
     /// is refused, and so are bytes that would make the package break the limits it was
-    /// opened with. The main part counts at its original size: paragraph edits do not
-    /// check the limits.
+    /// opened with.
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "foundation for edits of other parts")
@@ -57,47 +56,25 @@ impl Document {
         journal: &mut Journal,
     ) -> Result<(), EditError> {
         let name = self.part_name(name)?.to_owned();
-        let limits = &self.limits;
         let size = bytes.len() as u64;
-        let refused = |message: String| EditError::UnusablePart {
-            name: name.clone(),
-            message,
-        };
-        if size > limits.max_part_bytes() {
-            return Err(refused(format!(
-                "{size} bytes would exceed the limit of {} for a part",
-                limits.max_part_bytes()
-            )));
-        }
-        // Sizes of the parts edits hold once this one is set; every other part counts at
-        // the size the archive declares.
-        let mut held: BTreeMap<&str, u64> = self
+        let total = self.total_size(self.main_size, Some((&name, size)));
+        self.check_size(&name, size, total)?;
+        let added = self
             .parts
-            .iter()
-            .map(|(part, bytes)| (part.as_str(), bytes.len() as u64))
-            .collect();
-        held.insert(&name, size);
-        let original = |part: &str| self.package.declared_size(part);
-        let added = held.keys().filter(|part| original(part).is_none()).count();
+            .keys()
+            .chain(std::iter::once(&name))
+            .filter(|part| self.package.declared_size(part).is_none())
+            .collect::<BTreeSet<_>>()
+            .len();
         let count = self.package.entry_count() + added;
-        if count > limits.max_parts() {
-            return Err(refused(format!(
-                "the package would have {count} parts, more than the limit of {}",
-                limits.max_parts()
-            )));
-        }
-        let total = held
-            .iter()
-            .fold(self.package.declared_total(), |total, (part, held)| {
-                total
-                    .saturating_sub(original(part).unwrap_or(0))
-                    .saturating_add(*held)
+        if count > self.limits.max_parts() {
+            return Err(EditError::UnusablePart {
+                name,
+                message: format!(
+                    "the package would have {count} parts, more than the limit of {}",
+                    self.limits.max_parts()
+                ),
             });
-        if total > limits.max_total_bytes() {
-            return Err(refused(format!(
-                "the parts would hold {total} bytes, more than the limit of {}",
-                limits.max_total_bytes()
-            )));
         }
         let previous = self.parts.insert(name.clone(), bytes);
         journal.push(Overwritten::Part {
@@ -105,6 +82,47 @@ impl Document {
             bytes: previous,
         });
         Ok(())
+    }
+
+    /// Sum of the part sizes once the main part has `main_size` bytes and part `set`, if
+    /// given, holds that many: an edited part counts at its edited size, every other part
+    /// at the size the archive declares.
+    pub(super) fn total_size(&self, main_size: u64, set: Option<(&str, u64)>) -> u64 {
+        let declared = |part: &str| self.package.declared_size(part).unwrap_or(0);
+        let mut held: BTreeMap<&str, u64> = self
+            .parts
+            .iter()
+            .map(|(part, bytes)| (part.as_str(), bytes.len() as u64))
+            .collect();
+        held.extend(set);
+        held.insert(&self.main, main_size);
+        held.iter()
+            .fold(self.package.declared_total(), |total, (part, size)| {
+                total.saturating_sub(declared(part)).saturating_add(*size)
+            })
+    }
+
+    /// Refuses an edit that would leave part `name` with `size` bytes and the package with
+    /// `total`, when either breaks the limits the document was opened with.
+    pub(super) fn check_size(&self, name: &str, size: u64, total: u64) -> Result<(), EditError> {
+        let limits = &self.limits;
+        let message = if size > limits.max_part_bytes() {
+            format!(
+                "the edit would make it {size} bytes, more than the limit of {} for a part",
+                limits.max_part_bytes()
+            )
+        } else if total > limits.max_total_bytes() {
+            format!(
+                "the parts would hold {total} bytes, more than the limit of {}",
+                limits.max_total_bytes()
+            )
+        } else {
+            return Ok(());
+        };
+        Err(EditError::UnusablePart {
+            name: name.to_owned(),
+            message,
+        })
     }
 
     /// The name a part is kept under: the archive's spelling, then an added part's, then

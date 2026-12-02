@@ -236,7 +236,9 @@ impl Document {
     /// well ([`Boundary::InlineContent`]): it would take a format that the caller did not
     /// see in the text. Splitting the edit around such content formats the text on either
     /// side. Finally the edit is refused when the fragment is empty, absent or ambiguous,
-    /// as for a replacement, and when `format` sets nothing ([`EditError::EmptyFormat`]).
+    /// as for a replacement, when `format` sets nothing ([`EditError::EmptyFormat`]), and
+    /// when the properties it writes would grow the document past its limits, as for a
+    /// replacement ([`EditError::UnusablePart`]).
     ///
     /// ```
     /// # fn run(document: &mut docxee::Document) -> Result<(), Box<dyn std::error::Error>> {
