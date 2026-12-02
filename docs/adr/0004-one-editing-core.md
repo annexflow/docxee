@@ -37,8 +37,8 @@ Option 3:
   current XML, checks that it reads as the index does, hands the tree to the edit,
   checks that the paragraph then reads as the edit says and that the main part and the
   package stay within the limits the document was opened with, writes it, and records
-  what it overwrote. `replace_text` and `format_text` are built on it; paragraph styles
-  and inline pictures are the next.
+  what it overwrote. `replace_text`, `format_text` and `set_paragraph_style` are built on
+  it; inline pictures are the next.
 - **Other parts are edited whole.** Styles, relationships, content types and media are
   small, so an edit replaces such a part's bytes in memory, and a name the package lacks
   is a new part. The main part is never held whole (`AGENTS.md`, rule 3): reading or
@@ -78,8 +78,5 @@ needs it. It changes the block structure, so it has to keep these:
 - Formatting, paragraph styles, the Markdown writer and pictures use this core and can
   be built side by side. Inserting blocks, tables and tracked changes come after them,
   in that order.
-- Until a feature uses part edits, the code for them is used only by its tests. The
-  compiler holds it to that: each item carries an `expect(dead_code)`, which becomes a
-  warning, refused by CI, once a feature uses that item, and is removed then.
 - Every kind of paragraph edit gets the same refusals for a paragraph that does not
   parse or reads differently as a tree, and the same undo.

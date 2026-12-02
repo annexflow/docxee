@@ -22,8 +22,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 **Status:** early. The API is `0.x` and will change. It reads the block structure and
-text, searches it, and replaces and formats text inside blocks, one edit at a time or in
-atomic batches checked against a revision.
+text, searches it, replaces and formats text inside blocks and sets paragraph styles, one
+edit at a time or in atomic batches checked against a revision.
 
 ## How it differs
 
@@ -101,6 +101,13 @@ besides its archive. See [docs/performance.md](docs/performance.md).
   fragment. It is refused when the fragment would cross a field, a content control, a
   tracked change or ruby, lies in alternate content, or has hidden text or content that is
   not text between its ends.
+- **Set paragraph styles by built-in name.** `set_paragraph_style` gives every paragraph of
+  a block one of Word's built-in styles (`Title`, `heading 1` to `heading 9`, `Quote`,
+  list styles and others). The style is found in `styles.xml` by its built-in name,
+  whatever id a document made in another language gives it, or added there as a plain
+  definition without rewriting the rest of the part, under an id that no style has and
+  no paragraph names. A table, a name that two readers could take for different styles,
+  and a style that would hide or show text are refused.
 - **Apply batches against a revision.** `apply(revision, edits)` applies all edits or none,
   and refuses a batch planned against an older revision of the document, so addresses
   read earlier cannot land on blocks that moved.
@@ -123,8 +130,6 @@ besides its archive. See [docs/performance.md](docs/performance.md).
 Every kind of edit goes through one editing core
 ([ADR 0004](docs/adr/0004-one-editing-core.md)), so these come side by side:
 
-- Paragraph styles by built-in name, resolved through `styles.xml`; a missing built-in
-  style is added to it.
 - Images: inserting and replacing pictures with their relationships and content types.
 - Writing a new document from Markdown, moved in from the first consumer's codebase.
 

@@ -258,10 +258,6 @@ impl Package {
     }
 
     /// Number of entries, directories included, as [`Limits::max_parts`] counts them.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by part edits, which no edit uses yet")
-    )]
     pub(crate) fn entry_count(&self) -> usize {
         self.entries.len()
     }

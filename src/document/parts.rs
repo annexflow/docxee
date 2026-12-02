@@ -15,10 +15,6 @@ impl Document {
     /// The name is matched ignoring ASCII case and may start with `/`. The main part is
     /// refused, since it is never held whole, and so is a part the package lacks or one
     /// that does not decompress.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "foundation for edits of other parts")
-    )]
     pub(super) fn part(&self, name: &str) -> Result<Cow<'_, [u8]>, EditError> {
         let name = self.part_name(name)?;
         if let Some(bytes) = self.parts.get(name) {
@@ -45,10 +41,6 @@ impl Document {
     /// must be a valid part name, which the edit that adds the part makes. The main part
     /// is refused, and so are bytes that would make the package break the limits it was
     /// opened with.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "foundation for edits of other parts")
-    )]
     pub(super) fn set_part(
         &mut self,
         name: &str,
@@ -127,10 +119,6 @@ impl Document {
 
     /// The name a part is kept under: the archive's spelling, then an added part's, then
     /// the name as given, without a leading `/`. The main part is refused.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "foundation for edits of other parts")
-    )]
     fn part_name<'a>(&'a self, name: &'a str) -> Result<&'a str, EditError> {
         let name = name.trim_start_matches('/');
         let kept = self.package.canonical_name(name).unwrap_or_else(|| {

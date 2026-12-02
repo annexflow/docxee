@@ -172,10 +172,6 @@ pub(super) enum Overwritten {
         xml: Option<String>,
     },
     /// A part other than the main part.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "made by part edits, which no edit uses yet")
-    )]
     Part {
         /// Canonical name of the part.
         name: String,

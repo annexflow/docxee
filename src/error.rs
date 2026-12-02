@@ -275,6 +275,42 @@ pub enum EditError {
         /// Why it cannot be used.
         message: String,
     },
+    /// The document has no styles part, so a style can be neither found nor added: the
+    /// main part's relationships name none.
+    #[error("the document has no styles part to find or add a style in")]
+    NoStylesPart,
+    /// The styles part has no single paragraph style of the built-in name: several styles
+    /// carry the name, ignoring ASCII case and spaces around it, the one that does is not
+    /// a paragraph style, or it carries the name only with spaces around it, under a
+    /// second name, without an id, or with an id another style shares. Readers could take
+    /// different styles for it, so docxee picks none and adds none.
+    #[error("part {part} has no single paragraph style named {name}: {message}")]
+    #[non_exhaustive]
+    StyleConflict {
+        /// Name of the styles part.
+        part: String,
+        /// The built-in name looked for, such as `heading 1`.
+        name: String,
+        /// What makes the style unclear.
+        message: String,
+    },
+    /// The block is a table, or holds one, and the edit applies to paragraphs outside
+    /// tables: a table's paragraphs are reached through its cells.
+    #[error("block {address} is or holds a table; address its cells or paragraphs instead")]
+    #[non_exhaustive]
+    TableBlock {
+        /// The block that was addressed.
+        address: Address,
+    },
+    /// The edit would change which text of the block Word hides: the style it sets hides
+    /// text, or the block's present style hides text that the new one would show. Hidden
+    /// text stays hidden, and shown text shown.
+    #[error("the edit would change which text of block {address} is hidden")]
+    #[non_exhaustive]
+    ChangesHiddenText {
+        /// The block that was edited.
+        address: Address,
+    },
 }
 
 /// Why a batch of edits was refused. A refused batch leaves the document unchanged.
@@ -461,22 +497,30 @@ impl EditError {
             },
             Self::MalformedBlock { .. } => "malformed_block",
             Self::UnusablePart { .. } => "unusable_part",
+            Self::NoStylesPart => "no_styles_part",
+            Self::StyleConflict { .. } => "style_conflict",
+            Self::TableBlock { .. } => "table_block",
+            Self::ChangesHiddenText { .. } => "changes_hidden_text",
         }
     }
 
     /// The block the refusal is about, for every refusal but those of the fragment, the
-    /// replacement or the format themselves.
+    /// replacement or the format themselves and those of the document's parts.
     pub fn address(&self) -> Option<&Address> {
         match self {
             Self::NoSuchBlock { address }
             | Self::FragmentNotFound { address }
             | Self::FragmentAmbiguous { address, .. }
             | Self::CutsBoundary { address, .. }
-            | Self::MalformedBlock { address, .. } => Some(address),
+            | Self::MalformedBlock { address, .. }
+            | Self::TableBlock { address }
+            | Self::ChangesHiddenText { address } => Some(address),
             Self::EmptyFragment
             | Self::EmptyFormat
             | Self::InvalidCharacter { .. }
-            | Self::UnusablePart { .. } => None,
+            | Self::UnusablePart { .. }
+            | Self::NoStylesPart
+            | Self::StyleConflict { .. } => None,
         }
     }
 }
@@ -695,6 +739,14 @@ mod tests {
             name: String::new(),
             message: String::new(),
         });
+        all.push(EditError::NoStylesPart);
+        all.push(EditError::StyleConflict {
+            part: String::new(),
+            name: String::new(),
+            message: String::new(),
+        });
+        all.push(EditError::TableBlock { address: address() });
+        all.push(EditError::ChangesHiddenText { address: address() });
         for error in &all {
             match error {
                 EditError::NoSuchBlock { .. }
@@ -705,7 +757,11 @@ mod tests {
                 | EditError::FragmentAmbiguous { .. }
                 | EditError::CutsBoundary { .. }
                 | EditError::MalformedBlock { .. }
-                | EditError::UnusablePart { .. } => {}
+                | EditError::UnusablePart { .. }
+                | EditError::NoStylesPart
+                | EditError::StyleConflict { .. }
+                | EditError::TableBlock { .. }
+                | EditError::ChangesHiddenText { .. } => {}
             }
         }
         all
@@ -782,6 +838,10 @@ mod tests {
                 "cuts_inline_content",
                 "malformed_block",
                 "unusable_part",
+                "no_styles_part",
+                "style_conflict",
+                "table_block",
+                "changes_hidden_text",
                 "stale_revision",
                 "invalid_address",
             ]
