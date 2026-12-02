@@ -1,0 +1,131 @@
+# docxee
+
+Lossless editing of DOCX files in Rust: an edit changes what it touches, and every other
+byte of the document stays as it was.
+
+```rust
+let mut document = docxee::Document::open(std::fs::read("contract.docx")?)?;
+
+for block in document.blocks() {
+    println!("{} {}", block.address(), block.text());
+}
+// p1  Supply agreement No. 17
+// p2  Delivery is due within 15 days of signing.
+// t1.r2.c3  4 500
+// ...
+
+document.replace_text(&"p2".parse()?, "15 days", "30 days")?;
+std::fs::write("contract-edited.docx", document.save()?)?;
+```
+
+**Status:** early. The API is `0.x` and will change; the first step covers reading the
+block structure and text, and replacing text inside a block.
+
+## How it differs
+
+Most DOCX libraries read a document into their own model and write it back from that model.
+Whatever the model does not represent is lost on save, including in paragraphs no edit
+touched: theme fonts, revision IDs, content control settings, compatibility markup.
+
+docxee does not have a document model. It keeps:
+
+- **every part as its original bytes.** A part no edit reached is copied from the source
+  archive without decompressing it: same compressed bytes, compression method and
+  timestamp.
+- **every untouched paragraph as its original bytes.** The main part is written back as
+  the original bytes with only the edited paragraphs spliced in.
+- **the edited paragraph as an XML tree** ([`xot`](https://crates.io/crates/xot)), not as a
+  model. Elements, attributes and namespace declarations the crate does not understand
+  are kept where they were.
+
+Writing an edited paragraph normalizes only what XML itself treats as equivalent:
+`<a></a>` becomes `<a/>`, character references become characters (except tab, line feed
+and carriage return in attributes and carriage return in text, which stay references so
+that a parser reads the same value back), and attribute quoting is unified.
+
+It is also small and fast: opening indexes the main part in one pass straight from the
+decompressor and keeps only the index and the archive, so a 2,000-page document opens in
+about 90 ms with a 16 MiB peak and holds 13 MiB besides its archive. See
+[docs/performance.md](docs/performance.md).
+
+## What a first step can do
+
+- **Open within limits.** Part size (checked against the archive directory before
+  decompressing), total size, number of parts, and XML nesting depth (checked by a
+  streaming pass before a tree is built) are all bounded; DTDs are refused; repeated part
+  names are refused. See `Limits`.
+- **Address blocks.** `p3` is the third paragraph of the body, `t1.r2.c3` the third cell of
+  the second row of the first table, `t1.r2.c3.p1` the first paragraph in that cell,
+  `sdt1` the first block-level content control. Kinds are counted separately. Addresses
+  hold within one version of the document.
+- **Read text.** One line per paragraph, `w:tab` as a tab, `w:br` and `w:cr` as a line
+  feed, only the text of `w:t` elements: no field codes, no tracked deletions, no text
+  boxes.
+- **Replace text inside a block.** The fragment may span several runs; the new text takes
+  the formatting of the run where the fragment starts. The edit is refused with a typed
+  error when the fragment is missing, occurs more than once, or would cut a field, a
+  bookmark, a comment range, a content control or a tracked change.
+
+## What it does not do
+
+- Render, lay out or convert documents. There is no PDF output and no page model.
+- Track its own edits as revisions. Replacements are applied directly; text inside existing
+  tracked changes can be replaced only when the fragment stays within one change.
+- Read or edit headers, footers, footnotes, endnotes, comments or text boxes yet.
+- Create documents from scratch yet.
+- Open encrypted documents, or XML parts that are not UTF-8.
+- Validate a document against the OOXML schemas.
+
+## Plan
+
+In order:
+
+1. Formatting of a text fragment (bold, italic and the like) without disturbing the rest of
+   the run.
+2. Paragraph styles by built-in name, resolved through `styles.xml`; a missing built-in
+   style is added to it.
+3. Inserting and deleting blocks, with new blocks written from Markdown.
+4. Tables: rows, cells, their text and simple properties.
+5. Images: inserting and replacing pictures with their relationships and content types.
+6. Tracked changes: edits recorded as `w:ins` and `w:del`, accepting and rejecting them.
+7. Writing a new document from Markdown, and streaming text extraction for indexing, moved
+   in from the first consumer's codebase.
+
+## Safety
+
+The crate forbids unsafe code. It is meant to open untrusted uploads: the limits
+are checked before the work they guard, and the hostile-input suite
+(`tests/hostile`) opens ZIP bombs with lying headers, deep nesting and entity expansion
+under an allocation cap that aborts the test run if decompression or parsing outgrows it.
+The same suite holds a large document to the size of its main part.
+
+## Development
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+cargo deny --locked check
+```
+
+The round-trip tests also run over any directory of `.docx` files named by
+`DOCXEE_CORPUS`, for documents whose licence keeps them out of this repository:
+
+```sh
+DOCXEE_CORPUS=~/docx-corpus cargo test --test editing roundtrip
+```
+
+`cargo run --example outline -- file.docx` prints the blocks of a document;
+`cargo run --example replace -- in.docx out.docx p2 "old" "new"` performs one replacement;
+`cargo run --release --example measure` measures time and memory of each operation.
+
+Why the crate is built this way, and what was tried first: [docs/adr](docs/adr/).
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for
+inclusion in this crate by you, as defined in the Apache-2.0 license, shall be dual
+licensed as above, without any additional terms or conditions.
