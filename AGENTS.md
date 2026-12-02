@@ -39,13 +39,14 @@ Load the skill before the matching action:
 | `src/document/names.rs` | interned element and attribute names, and the rules both readings of a paragraph share: what hides text, how a field character moves between code and result |
 | `src/document/address.rs` | the address grammar `p1`, `t1.r2.c3`, `sdt1.p2` |
 | `src/document/blocks.rs` | the lazy outline, what an address points at, block text, search |
-| `src/document/search.rs` | how a fragment is matched, the same for `find` and `replace_text`: overlapping occurrences, a carriage return as a line feed |
+| `src/document/search.rs` | how a fragment is matched, the same for `find`, `replace_text` and `format_text`: the only occurrence in a block, overlapping occurrences, a carriage return as a line feed |
 | `src/document/batch.rs` | revisions and atomic batches of edits |
 | `src/document/styles.rs` | which styles hide text, read from `styles.xml`, and the rule for a run that both readers share |
 | `src/document/paragraph.rs` | one paragraph as a tree: parse with inherited namespaces, text items, write back |
 | `src/document/replace.rs` | text replacement and its refusals: what may lie between a fragment's ends |
+| `src/document/format.rs` | formatting of a fragment and its refusals: what may lie between its ends, runs split at its ends, run properties in schema order |
 | `src/error.rs`, `src/limits.rs` | public error types with their codes, and limits |
-| `tests/editing/` | round trips, replacement, block structure, hidden text, content between a fragment's ends (`inline.rs`); `compare.rs` compares packages part by part |
+| `tests/editing/` | round trips, replacement, formatting (`format.rs`), block structure, hidden text, content between a fragment's ends (`inline.rs`); `compare.rs` compares packages part by part |
 | `tests/hostile/` | under an allocation cap: ZIP bombs, deep nesting, DTDs and a large document (`main.rs`), archives (`container.rs`), markup (`markup.rs`) and relationships (`relationships.rs`) that two readers could read differently |
 | `examples/measure.rs` | time and heap of each operation ([docs/performance.md](docs/performance.md)) |
 | `tests/fixtures/` | fixtures and how they were made ([README](tests/fixtures/README.md)); they ship in the package with the tests and examples |
@@ -109,11 +110,11 @@ Load the skill before the matching action:
 11. **An edit changes the text it names and nothing else.** Content between a fragment's
     ends that is not text refuses the edit instead of moving after the new text, the text
     around the fragment in a reused `w:t` is kept as written, and an edited paragraph that
-    would not read as the edit says (for a replacement, before + replacement + after) is
-    refused
+    would not read as the edit says (for a replacement, before + replacement + after; for
+    formatting, the text as it was) is refused
     ([ADR 0003](docs/adr/0003-edits-refuse-what-they-would-move.md)). A new kind of inline
     element is refused by default; making it pass is a decision, with a test in
-    `tests/editing/inline.rs`.
+    `tests/editing/inline.rs` (for formatting, in `tests/editing/format.rs`).
 
 ## Rules for changes
 

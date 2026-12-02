@@ -296,4 +296,21 @@ impl ParagraphTree {
     pub(super) fn name(&self, node: Node) -> Option<NameId> {
         self.xot.element(node).map(|element| element.name())
     }
+
+    /// Declares the prefix `w` for the WordprocessingML namespace on `element`, which an
+    /// edit gave a `w:val`, when no prefix is in scope for that namespace. A paragraph that
+    /// binds it only as the default namespace has none, and an attribute without a prefix
+    /// is in no namespace, which Word ignores.
+    pub(super) fn declare_word_prefix(&mut self, element: Node) {
+        let word = self.xot.namespace_for_name(self.names.val);
+        let empty = self.xot.empty_prefix();
+        let bound = self
+            .xot
+            .namespaces_in_scope(element)
+            .any(|(prefix, namespace)| prefix != empty && namespace == word);
+        if !bound {
+            let prefix = self.xot.add_prefix("w");
+            self.xot.set_namespace(element, prefix, word);
+        }
+    }
 }

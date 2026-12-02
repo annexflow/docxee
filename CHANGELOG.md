@@ -15,6 +15,10 @@ The first release, 0.1.0.
 - `Document` indexes the main part in one streaming pass. It lists blocks with their
   `Address`, kind and text, finds text with `find`, replaces text inside a block with
   `replace_text`, and applies batches of `Edit`s as one against a `Revision`.
+- `format_text` and `Edit::format_text` turn bold, italic, a single underline or
+  strikethrough on or off for a fragment of a block, given as a `Format`. Runs are split
+  only where the fragment starts or ends inside them, and the text outside it keeps its
+  formatting.
 - Packages that two readers could read differently are refused, and so are edits that
   would cut a structure, move content that is not text or change text outside the
   fragment.

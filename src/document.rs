@@ -5,6 +5,7 @@ mod address;
 mod batch;
 mod blocks;
 mod edit;
+mod format;
 mod index;
 mod names;
 mod paragraph;
@@ -30,6 +31,7 @@ use crate::{Limits, OpenError, Package, SaveError, XmlError};
 pub use self::address::{Address, ParseAddressError};
 pub use self::batch::{Edit, Revision};
 pub use self::blocks::{Block, BlockKind, Blocks, Match, Matches};
+pub use self::format::Format;
 
 /// Package relationships part, where the main document is named.
 const PACKAGE_RELATIONSHIPS: &str = "_rels/.rels";

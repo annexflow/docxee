@@ -1,5 +1,5 @@
 //! How a fragment is matched against the text of a paragraph, the same for
-//! [`Document::find`] and [`Document::replace_text`].
+//! [`Document::find`], [`Document::replace_text`] and [`Document::format_text`].
 
 use std::borrow::Cow;
 use std::ops::Range;

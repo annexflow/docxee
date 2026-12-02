@@ -36,8 +36,8 @@ Option 3:
 - **A paragraph edit is one call.** `Document::edit_paragraph` parses the paragraph's
   current XML, checks that it reads as the index does, hands the tree to the edit,
   checks that the paragraph then reads as the edit says, writes it, and records what it
-  overwrote. `replace_text` is the first edit built on it. Formatting, paragraph styles
-  and inline pictures are the next.
+  overwrote. `replace_text` and `format_text` are built on it; paragraph styles and
+  inline pictures are the next.
 - **Other parts are edited whole.** Styles, relationships, content types and media are
   small, so an edit replaces such a part's bytes in memory, and a name the package lacks
   is a new part. The main part is never held whole (`AGENTS.md`, rule 3): reading or

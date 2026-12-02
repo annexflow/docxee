@@ -68,6 +68,12 @@ Option 4, with these details:
   `#[non_exhaustive]`, and every code is listed in `error.rs`.
 - Option 3 stays open as a later, opt-in API for callers that want to move content on
   purpose.
+- Formatting (`format_text`) follows the same rule for what formatting would move, and it
+  moves nothing: bookmarks, comment ranges, permission ranges, page and column breaks and
+  the edges of hyperlinks, smart tags, custom XML and bidirectional embeddings may lie
+  between its ends, and their runs are formatted in place. Fields, content controls,
+  tracked changes, ruby, alternate content, hidden text, content that is not text and
+  elements docxee does not know still refuse it, at either end of the fragment.
 - Text in a field's code is no longer searchable. Documents with nested fields, such as
   mail-merge templates, now report hidden text, since the inner field's result sits in the
   outer field's code.
