@@ -31,8 +31,8 @@ touched: theme fonts, revision IDs, content control settings, compatibility mark
 docxee does not have a document model. It keeps:
 
 - **every part as its original bytes.** A part no edit reached is copied from the source
-  archive without decompressing it: same compressed bytes, compression method and
-  timestamp.
+  archive without decompressing it: same compressed bytes, compression method, CRC and
+  timestamp. The archive comment is kept as well.
 - **every untouched paragraph as its original bytes.** The main part is written back as
   the original bytes with only the edited paragraphs spliced in.
 - **the edited paragraph as an XML tree** ([`xot`](https://crates.io/crates/xot)), not as a
@@ -52,9 +52,16 @@ about 90 ms with a 16 MiB peak and holds 13 MiB besides its archive. See
 ## What it does
 
 - **Open within limits.** Part size (checked against the archive directory before
-  decompressing), total size, number of parts, and XML nesting depth (checked by a
-  streaming pass before a tree is built) are all bounded; DTDs are refused; repeated part
-  names are refused. See `Limits`.
+  decompressing), total size, number of parts (read from the end of the archive before
+  its directory is parsed), XML nesting depth and attributes per element (checked by a
+  streaming pass before a tree is built) are all bounded, and DTDs are refused. See
+  `Limits`.
+- **Read what Word reads, or refuse.** A package that two readers could read differently is
+  refused rather than guessed at: a part name repeated in the archive, directory records
+  the end record does not count, a second main document or styles part, a relationship
+  target that names no part, a declared encoding other than UTF-8, text outside the root
+  element. A relationship type that only ends like a known one is ignored, as Word
+  ignores it.
 - **Address blocks.** `p3` is the third paragraph of the body, `t1.r2.c3` the third cell of
   the second row of the first table, `t1.r2.c3.p1` the first paragraph in that cell,
   `sdt1` the first block-level content control. Kinds are counted separately. Addresses
@@ -110,8 +117,10 @@ In order:
 
 The crate forbids unsafe code. It is meant to open untrusted uploads: the limits
 are checked before the work they guard, and the hostile-input suite
-(`tests/hostile`) opens ZIP bombs with lying headers, deep nesting and entity expansion
-under an allocation cap that aborts the test run if decompression or parsing outgrows it.
+(`tests/hostile`) opens ZIP bombs with lying headers, deep nesting, entity expansion,
+attribute and namespace floods, and packages built to be read differently by another
+reader, under an allocation cap that aborts the test run if decompression or parsing
+outgrows it.
 The same suite holds a large document to the size of its main part.
 
 ## Development

@@ -42,9 +42,11 @@ Some details decide whether hidden text can be smuggled past a reader:
   paragraph differently.
 - `w:vanish` in a paragraph's own run properties hides only the paragraph mark and is
   ignored, as is the old formatting kept in `w:rPrChange`.
-- The styles part is found as a reader of relationships finds it: the target is a URI,
-  so `%XX` escapes are decoded and a fragment is dropped. A styles part that is named but
-  missing, or malformed, refuses the document.
+- The styles part is found as a reader of relationships finds it: the relationship type
+  is compared whole, and the target is a URI, so a fragment is dropped and each segment's
+  `%XX` escapes are decoded. A second styles relationship, a target that names no part
+  (an escaped separator, an empty segment, `..` above the root), and a styles part that is
+  named but missing or malformed refuse the document.
 
 ## Consequences
 
