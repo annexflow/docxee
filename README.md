@@ -62,9 +62,10 @@ about 90 ms with a 16 MiB peak and holds 13 MiB besides its archive. See
 - **Read text.** One line per paragraph, `w:tab` as a tab, `w:br` and `w:cr` as a line
   feed, only the text of `w:t` elements: no field codes, no tracked deletions, no text
   boxes.
-- **Leave hidden text out, and say so.** Text that Word does not show (`w:vanish` on the
-  run, its character style or its paragraph's style) is not part of the text and cannot be
-  searched or edited; `has_hidden_text()` tells a caller it is there. A program that reads
+- **Leave hidden text out, and say so.** Text that Word does not show (`w:vanish` or
+  `w:specVanish` on the run, its character, paragraph or table style, the document
+  defaults) is not part of the text and cannot be searched or edited, and an edit may not
+  span it; `has_hidden_text()` tells a caller it is there. A program that reads
   documents for someone else then sees what that person sees, not instructions hidden
   from them. See [ADR 0002](docs/adr/0002-hidden-text.md).
 - **Walk and search lazily.** `blocks()` is an iterator, so `blocks().skip(n).take(m)` is

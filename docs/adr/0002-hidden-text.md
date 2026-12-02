@@ -25,20 +25,41 @@ the person cannot check.
 
 ## Decision
 
-Option 3. A run is hidden by the first of these that says anything: its own `w:vanish` or
-`w:specVanish`, its character style, its paragraph's style (or the default paragraph
-style), the document defaults; style values follow `w:basedOn`. `w:val="0"`, `"false"` and
-`"off"` turn hiding off. `w:vanish` in a paragraph's own run properties hides only the
-paragraph mark and is ignored, as is the old formatting kept in `w:rPrChange`.
+Option 3. A run with `w:specVanish` is hidden. Otherwise it is hidden by the first of these
+that says anything: its own `w:vanish`, its character style, its paragraph's style, its
+table's style, the document defaults. Style values follow `w:basedOn`; a style without a
+type is a paragraph style; a paragraph without a style, or naming one that does not exist,
+has the default paragraph style, and a table likewise has the default table style.
+`w:val="0"`, `"false"` and `"off"` turn hiding off; any other value turns it on.
+
+Some details decide whether hidden text can be smuggled past a reader:
+
+- Attributes count by namespace: `w:val` is a `val` attribute in the WordprocessingML
+  namespace, not any attribute whose local name is `val`.
+- Properties count only where the schema puts them, as the first child of the paragraph
+  (`w:pPr`) or the run (`w:rPr`), and nothing nested inside a property element is read.
+  The streaming index and the paragraph tree follow the same rules, so they cannot read a
+  paragraph differently.
+- `w:vanish` in a paragraph's own run properties hides only the paragraph mark and is
+  ignored, as is the old formatting kept in `w:rPrChange`.
+- The styles part is found as a reader of relationships finds it: the target is a URI,
+  so `%XX` escapes are decoded and a fragment is dropped. A styles part that is named but
+  missing, or malformed, refuses the document.
 
 ## Consequences
 
-- Hidden text cannot be found, searched or replaced. A replacement that spans a hidden run
-  leaves it in place; it is never deleted or rewritten.
+- Hidden text cannot be found, searched or replaced, and a replacement whose fragment has
+  hidden text between its ends is refused (`cuts_hidden_text`): the visible text around
+  it would move while the hidden text stayed in place.
 - `w:vanish` is a toggle property in OOXML: a character style turning it on over a
-  paragraph style that turns it on would cancel out. docxee reads it as a plain switch,
-  which is how Word writes it; a document relying on the toggle would show its hidden text.
+  paragraph style that turns it on cancels out, and Word shows that text. docxee reads it
+  as a plain switch and hides it, which errs on the safe side.
+- A table style that hides text in any conditional part (first row, banded columns) counts
+  as hiding all of its table's text: working out which cells a part covers is left for
+  later, and hiding too much is the safe error.
+- Properties out of their schema position are ignored, so a document that puts `w:rPr`
+  after a run's text shows that text. Such a document breaks the schema; how Word treats
+  it was not checked.
 - Other ways to hide text are not detected: white text on a white background, tiny font
   sizes, text outside the page. A program that needs those must look at formatting itself.
-- A malformed `styles.xml` now refuses the document on open, since hidden text could not be
-  told apart without it.
+- Reading properties costs about 5% of the time to open a document.

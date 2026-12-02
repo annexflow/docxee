@@ -27,14 +27,17 @@ allocated. The 16 MiB archive itself is allocated before opening and counts in n
 
 | Paragraphs | Main part | Open | Held after open | `blocks()` | `replace_text` | `save` |
 |---:|---:|---|---:|---|---|---|
-| 1,000 | 0.8 MiB | 2 ms, peak 0.4 MiB | 0.2 MiB | 0.1 ms | 0.1 ms | 3 ms, peak 17.5 MiB |
-| 10,000 | 7.8 MiB | 19 ms, peak 3.4 MiB | 2.7 MiB | 0.8 ms | 0.4 ms | 12 ms, peak 17.8 MiB |
-| 50,000 | 39.2 MiB | 90 ms, peak 15.6 MiB | 13 MiB | 4 ms | 1.9 ms | 55 ms, peak 18.8 MiB |
+| 1,000 | 0.8 MiB | 2 ms, peak 0.5 MiB | 0.3 MiB | 0.1 ms | 0.2 ms | 3 ms, peak 17.5 MiB |
+| 10,000 | 7.8 MiB | 20 ms, peak 3.6 MiB | 2.8 MiB | 0.6 ms | 0.4 ms | 13 ms, peak 17.8 MiB |
+| 50,000 | 39.2 MiB | 99 ms, peak 16.6 MiB | 13.5 MiB | 3 ms | 1.6 ms | 57 ms, peak 18.8 MiB |
 
-Reading from an open document costs little. On the 50,000-paragraph document: the whole
-outline with every block's text length, 3.5 ms; one page of 50 blocks from the middle,
-1 ms; every occurrence of a phrase, 6 ms. Hidden-text detection, which reads run and
-paragraph properties while indexing, did not change the opening time.
+The `blocks()` column is the whole outline with every block's text length. Reading from an
+open document costs little: on the 50,000-paragraph document one page of 50 blocks from
+the middle takes 1 ms and every occurrence of a phrase 8 ms.
+
+Hidden-text detection reads the properties of every run and paragraph while indexing, and
+resolves the namespace of the attributes it reads. Measured back to back against the
+version without it, opening the 50,000-paragraph document went from 96 ms to 101 ms.
 
 Opening reads about 440 MiB of XML per second. On the 50,000-paragraph document the
 time splits roughly into:
@@ -54,7 +57,8 @@ Earlier designs, on the 50,000-paragraph document:
 |---|---|---|---|
 | A tree of the whole main part | 973 ms | 1.18 GiB | 597 MiB |
 | Index, after decompressing the part whole | 134 ms | 55 MiB | 13 MiB |
-| Index, streamed from the decompressor (current) | 90 ms | 15.6 MiB | 13 MiB |
+| Index, streamed from the decompressor | 90 ms | 15.6 MiB | 13 MiB |
+| The same, with hidden text and its checks (current) | 99 ms | 16.6 MiB | 13.5 MiB |
 
 A tree takes about fifteen times the XML it holds, and its arena doubles as it grows.
 
@@ -63,6 +67,8 @@ A tree takes about fifteen times the XML it holds, and its arena doubles as it g
 - `tests/hostile` opens, edits and saves a 10,000-paragraph document under an allocation
   cap of the size of its main part (it needs about two thirds today); holding the part
   whole, or a tree of it, would abort the test binary.
-- The same suite opens ZIP bombs, lying headers and deeply nested parts under a fixed cap.
+- The same suite opens ZIP bombs, lying headers and deeply nested parts under a fixed cap,
+  a chain of 20,000 styles within its deadline, and 100,000 table rows that each declare a
+  namespace within its memory cap.
 - `cargo run --release --example measure` reproduces the table above, and
   `cargo run --release --example measure -- file.docx` measures one real document.

@@ -33,7 +33,7 @@ Load the skill before the matching action:
 | `src/document/address.rs` | the address grammar `p1`, `t1.r2.c3`, `sdt1.p2` |
 | `src/document/blocks.rs` | the lazy outline, what an address points at, block text, search |
 | `src/document/batch.rs` | revisions and atomic batches of edits |
-| `src/document/styles.rs` | which styles hide text, read from `styles.xml` |
+| `src/document/styles.rs` | which styles hide text, read from `styles.xml`, and the rule for a run that both readers share |
 | `src/document/paragraph.rs` | one paragraph as a tree: parse with inherited namespaces, text items, write back |
 | `src/document/replace.rs` | text replacement and its refusals |
 | `src/error.rs`, `src/limits.rs` | public error types and limits |
@@ -70,10 +70,14 @@ Load the skill before the matching action:
    refused; the revision moves only when the whole batch applied.
 7. **The serializer writes tab, line feed and carriage return in attributes, and carriage
    return in text, as character references.** Written literally, a parser reads spaces.
-8. **Hidden text stays hidden.** Runs hidden by `w:vanish`, their character style or their
-   paragraph's style are left out of every text, search and edit, in the index and in the
-   paragraph tree alike ([ADR 0002](docs/adr/0002-hidden-text.md)). A program reading
-   for someone else must not see what that person cannot.
+8. **Hidden text stays hidden.** Runs hidden by `w:vanish` or `w:specVanish`, their
+   character, paragraph or table style, or the document defaults are left out of every
+   text, search and edit, and an edit may not span them, in the index and in the paragraph
+   tree alike ([ADR 0002](docs/adr/0002-hidden-text.md)). Attributes count by namespace,
+   properties only as the first child of their paragraph or run, and nothing inside a
+   property element is read: `tests/editing/hidden.rs` holds the tricks that must not
+   reveal hidden text. A program reading for someone else must not see what that person
+   cannot.
 9. **Error codes are a contract.** `code()` strings never change once released; the test
    in `error.rs` lists them all.
 
