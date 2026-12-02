@@ -33,6 +33,7 @@ peak_alloc = "0.3.0"
 [lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
+missing_debug_implementations = "warn"
 
 [lints.rustdoc]
 broken_intra_doc_links = "deny"

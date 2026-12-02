@@ -133,11 +133,24 @@ fn number(digits: &str) -> Option<usize> {
 }
 
 /// An address string that does not follow the address grammar.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[error("invalid block address {input:?}: {reason}")]
 pub struct ParseAddressError {
     input: String,
     reason: &'static str,
+}
+
+impl ParseAddressError {
+    /// The string that was parsed.
+    pub fn input(&self) -> &str {
+        &self.input
+    }
+
+    /// A stable machine-readable name of the failure, `invalid_address`; see
+    /// [`OpenError::code`](crate::OpenError::code).
+    pub fn code(&self) -> &'static str {
+        "invalid_address"
+    }
 }
 
 #[cfg(test)]

@@ -33,8 +33,10 @@ impl<'a> Block<'a> {
         self.kind
     }
 
-    /// Whether the block holds text that Word does not show (`w:vanish` on a run, its
-    /// character style or its paragraph's style). [`Block::text`] leaves that text out.
+    /// Whether the block holds text that Word does not show, which [`Block::text`] leaves
+    /// out: runs hidden by `w:vanish` or `w:specVanish` on the run, its character,
+    /// paragraph or table style or the document defaults, and the code of a field, of
+    /// which Word shows the result.
     pub fn has_hidden_text(&self) -> bool {
         let paragraphs = &self.document.index.paragraphs;
         match self.target {
@@ -152,10 +154,10 @@ impl Document {
     /// }
     /// # }
     /// ```
-    pub fn find<'a>(&'a self, needle: &'a str) -> Matches<'a> {
+    pub fn find(&self, needle: &str) -> Matches<'_> {
         Matches {
             blocks: self.blocks(),
-            needle: search::line_feeds(needle),
+            needle: search::line_feeds(needle).into(),
             current: None,
         }
     }
@@ -240,12 +242,28 @@ impl Document {
 }
 
 /// Occurrences of searched text, paragraph by paragraph; see [`Document::find`].
+#[derive(Clone)]
 pub struct Matches<'a> {
     blocks: Blocks<'a>,
-    needle: Cow<'a, str>,
+    needle: Box<str>,
     /// The paragraph being searched, its text as it is matched and where the search goes
     /// on.
     current: Option<(Block<'a>, Cow<'a, str>, usize)>,
+}
+
+impl fmt::Debug for Matches<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Matches")
+            .field("needle", &self.needle)
+            .field(
+                "paragraph",
+                &self
+                    .current
+                    .as_ref()
+                    .map(|(block, ..)| block.address.to_string()),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> Iterator for Matches<'a> {
@@ -276,18 +294,32 @@ impl<'a> Iterator for Matches<'a> {
 }
 
 /// The outline of a document, block by block; see [`Document::blocks`].
+#[derive(Clone)]
 pub struct Blocks<'a> {
     document: &'a Document,
     /// Containers and tables being walked, innermost last.
     stack: Vec<Frame<'a>>,
 }
 
+impl fmt::Debug for Blocks<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Blocks")
+            .field(
+                "inside",
+                &self.stack.last().map(|frame| frame.prefix.to_string()),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone)]
 struct Frame<'a> {
     /// Address of the container or table being walked.
     prefix: Address,
     items: Items<'a>,
 }
 
+#[derive(Clone)]
 enum Items<'a> {
     Container {
         blocks: std::slice::Iter<'a, BlockNode>,
@@ -368,7 +400,7 @@ impl<'a> Iterator for Blocks<'a> {
 }
 
 /// Per-kind numbering of the blocks of one container, from 1.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Counts {
     paragraphs: usize,
     tables: usize,

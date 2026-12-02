@@ -39,7 +39,8 @@ impl fmt::Display for Revision {
 #[non_exhaustive]
 pub enum Edit {
     /// Replace the only occurrence of `fragment` in the block at `address`, as
-    /// [`Document::replace_text`] does.
+    /// [`Document::replace_text`] does. Made with [`Edit::replace_text`].
+    #[non_exhaustive]
     ReplaceText {
         /// The block to search.
         address: Address,

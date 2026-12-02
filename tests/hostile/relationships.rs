@@ -114,7 +114,7 @@ fn a_second_relationship_of_a_unique_kind_is_refused() {
     for (bytes, expected_part, expected_kind) in cases {
         let error = open_bounded(&bytes).expect_err(expected_kind);
         assert!(
-            matches!(error, OpenError::AmbiguousRelationship { ref part, ref kind }
+            matches!(error, OpenError::AmbiguousRelationship { ref part, ref kind, .. }
                 if part == expected_part && kind == expected_kind),
             "{error:?}"
         );
@@ -136,7 +136,7 @@ fn targets_that_name_no_part_are_refused() {
     ] {
         let error = open_bounded(&package(&[(OFFICE_DOCUMENT, target)], &main)).expect_err(target);
         assert!(
-            matches!(error, OpenError::MissingPart { ref name } if name == target),
+            matches!(error, OpenError::MissingPart { ref name, .. } if name == target),
             "{target}: {error:?}"
         );
     }
@@ -147,7 +147,7 @@ fn targets_that_name_no_part_are_refused() {
         );
         let error = open_bounded(&bytes).expect_err(target);
         assert!(
-            matches!(error, OpenError::MissingPart { ref name } if name == target),
+            matches!(error, OpenError::MissingPart { ref name, .. } if name == target),
             "{target}: {error:?}"
         );
     }

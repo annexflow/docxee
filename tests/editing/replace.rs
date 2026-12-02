@@ -1,7 +1,7 @@
 //! Replacing text inside a block: what changes, what keeps its formatting, and what is
 //! refused.
 
-use docxee::{Address, Boundary, Document, EditError};
+use docxee::{Address, Document, EditError};
 
 use crate::compare::{self, Status};
 use crate::fixture;
@@ -147,83 +147,46 @@ fn edits_next_to_a_boundary_or_wholly_inside_one_are_allowed() {
     }
 }
 
+/// Each refusal has its code and names the block it is about, except a refusal of the
+/// fragment or the replacement itself.
 #[test]
 fn refused_edits_say_why_and_leave_the_document_as_it_was() {
-    let cut = |address: &str, boundary| EditError::CutsBoundary {
-        address: parse(address),
-        boundary,
-    };
     let cases = [
-        ("p2", "within 15", "x", cut("p2", Boundary::Bookmark)),
-        ("p3", "page 4", "x", cut("p3", Boundary::Field)),
-        ("p4", ": 1 760", "x", cut("p4", Boundary::Field)),
-        ("p5", "the full", "x", cut("p5", Boundary::Hyperlink)),
-        ("p5", "terms before", "x", cut("p5", Boundary::Hyperlink)),
-        (
-            "p6",
-            "Buyer: ACME",
-            "x",
-            cut("p6", Boundary::ContentControl),
-        ),
-        ("p7", "is 120", "x", cut("p7", Boundary::TrackedChange)),
-        ("p8", "agreement without", "x", cut("p8", Boundary::Comment)),
-        (
-            "p11",
-            "aa",
-            "x",
-            EditError::FragmentAmbiguous {
-                address: parse("p11"),
-                occurrences: 2,
-            },
-        ),
-        (
-            "t1",
-            "4 500",
-            "x",
-            EditError::FragmentAmbiguous {
-                address: parse("t1"),
-                occurrences: 2,
-            },
-        ),
-        (
-            "p2",
-            "20 days",
-            "x",
-            EditError::FragmentNotFound {
-                address: parse("p2"),
-            },
-        ),
-        (
-            "p2",
-            "days of signing.\nNext",
-            "x",
-            EditError::FragmentNotFound {
-                address: parse("p2"),
-            },
-        ),
-        (
-            "p99",
-            "x",
-            "y",
-            EditError::NoSuchBlock {
-                address: parse("p99"),
-            },
-        ),
-        ("p2", "", "x", EditError::EmptyFragment),
-        (
-            "p2",
-            "15",
-            "1\u{1}5",
-            EditError::InvalidCharacter { character: '\u{1}' },
-        ),
+        ("p2", "within 15", "x", "cuts_bookmark"),
+        ("p3", "page 4", "x", "cuts_field"),
+        ("p4", ": 1 760", "x", "cuts_field"),
+        ("p5", "the full", "x", "cuts_hyperlink"),
+        ("p5", "terms before", "x", "cuts_hyperlink"),
+        ("p6", "Buyer: ACME", "x", "cuts_content_control"),
+        ("p7", "is 120", "x", "cuts_tracked_change"),
+        ("p8", "agreement without", "x", "cuts_comment"),
+        ("p11", "aa", "x", "fragment_ambiguous"),
+        ("t1", "4 500", "x", "fragment_ambiguous"),
+        ("p2", "20 days", "x", "fragment_not_found"),
+        ("p2", "days of signing.\nNext", "x", "fragment_not_found"),
+        ("p99", "x", "y", "no_such_block"),
+        ("p2", "", "x", "empty_fragment"),
+        ("p2", "15", "1\u{1}5", "invalid_character"),
     ];
     let bytes = fixture::word_like();
-    for (address, fragment, replacement, expected) in cases {
+    for (address, fragment, replacement, code) in cases {
         let mut document = Document::open(bytes.as_slice()).expect("opens");
         let error = document
             .replace_text(&parse(address), fragment, replacement)
             .expect_err(address);
-        assert_eq!(error, expected, "{address} {fragment:?}");
+        assert_eq!(error.code(), code, "{address} {fragment:?}: {error}");
+        let names_the_block = !matches!(code, "empty_fragment" | "invalid_character");
+        assert_eq!(
+            error.address(),
+            names_the_block.then(|| parse(address)).as_ref(),
+            "{address} {fragment:?}"
+        );
+        match error {
+            // "aa" occurs twice in "aaa": overlapping occurrences count.
+            EditError::FragmentAmbiguous { occurrences, .. } => assert_eq!(occurrences, 2),
+            EditError::InvalidCharacter { character, .. } => assert_eq!(character, '\u{1}'),
+            _ => {}
+        }
         assert!(!document.is_edited());
         assert_eq!(
             compare::raw_entries(&document.save().expect("saves")),
@@ -235,18 +198,17 @@ fn refused_edits_say_why_and_leave_the_document_as_it_was() {
 #[test]
 fn hidden_text_cannot_be_targeted_and_survives_edits_around_it() {
     let mut document = Document::open(fixture::word_like()).expect("opens");
+    let refusal = |result: Result<(), EditError>| {
+        result.map_err(|error| (error.code(), error.address().map(ToString::to_string)))
+    };
+    let p13 = Some("p13".to_owned());
     assert_eq!(
-        document.replace_text(&parse("p13"), "SECRET-1", "x"),
-        Err(EditError::FragmentNotFound {
-            address: parse("p13")
-        })
+        refusal(document.replace_text(&parse("p13"), "SECRET-1", "x")),
+        Err(("fragment_not_found", p13.clone()))
     );
     assert_eq!(
-        document.replace_text(&parse("p13"), "Visible middle", "Seen"),
-        Err(EditError::CutsBoundary {
-            address: parse("p13"),
-            boundary: Boundary::HiddenText,
-        }),
+        refusal(document.replace_text(&parse("p13"), "Visible middle", "Seen")),
+        Err(("cuts_hidden_text", p13)),
         "visible text must not move around hidden text"
     );
     document

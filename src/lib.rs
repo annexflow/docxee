@@ -10,6 +10,11 @@
 //!   with their [`Address`]es and text, and replaces text inside a block with
 //!   [`Document::replace_text`], parsing only the paragraph it changes.
 //!
+//! Every error a call returns has a stable [`code`](EditError::code), such as
+//! `fragment_ambiguous`, for a program to branch on, and a message that is complete on its
+//! own: an error that wraps another includes its message and returns no
+//! [`source`](std::error::Error::source).
+//!
 //! ```
 //! # fn run(bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
 //! let mut document = docxee::Document::open(bytes)?;
@@ -28,6 +33,8 @@ mod xml;
 pub use document::{
     Address, Block, BlockKind, Blocks, Document, Edit, Match, Matches, ParseAddressError, Revision,
 };
-pub use error::{ArchiveError, BatchError, Boundary, EditError, OpenError, SaveError, XmlError};
+pub use error::{
+    ArchiveError, BatchError, Boundary, EditError, OpenError, ReadError, SaveError, XmlError,
+};
 pub use limits::Limits;
-pub use package::Package;
+pub use package::{Package, PartNames};

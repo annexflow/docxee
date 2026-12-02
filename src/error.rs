@@ -1,4 +1,11 @@
-use std::fmt;
+//! Public error types.
+//!
+//! Every error a call returns has a [`code`](OpenError::code) and a message that is
+//! complete on its own: an error that wraps another includes that error's message in its
+//! own and returns no [`source`](std::error::Error::source), so a reporter that walks the
+//! chain prints each message once.
+
+use std::{fmt, io};
 
 use crate::{Address, Revision};
 
@@ -8,9 +15,10 @@ use crate::{Address, Revision};
 pub enum OpenError {
     /// The bytes are not a ZIP archive this crate can read.
     #[error("not a readable ZIP archive: {0}")]
-    Archive(#[from] ArchiveError),
+    Archive(ArchiveError),
     /// The archive lists more entries than [`Limits::max_parts`](crate::Limits::max_parts).
     #[error("the archive lists {count} entries, more than the limit of {limit}")]
+    #[non_exhaustive]
     TooManyParts {
         /// Entries listed in the archive directory.
         count: usize,
@@ -19,6 +27,7 @@ pub enum OpenError {
     },
     /// One part declares more bytes than [`Limits::max_part_bytes`](crate::Limits::max_part_bytes).
     #[error("part {name} declares {size} bytes, more than the limit of {limit}")]
+    #[non_exhaustive]
     PartTooLarge {
         /// Name of the part.
         name: String,
@@ -30,6 +39,7 @@ pub enum OpenError {
     /// All parts together declare more bytes than
     /// [`Limits::max_total_bytes`](crate::Limits::max_total_bytes).
     #[error("parts declare {size} bytes together, more than the limit of {limit}")]
+    #[non_exhaustive]
     PackageTooLarge {
         /// Sum of the declared decompressed sizes.
         size: u64,
@@ -41,16 +51,18 @@ pub enum OpenError {
     ///
     /// Reading stops one byte past the declared size, so a header that understates the
     /// size cannot make the reader decompress more than the limit.
-    #[error("part {name} is corrupt: {source}")]
+    #[error("part {name} is corrupt: {error}")]
+    #[non_exhaustive]
     CorruptPart {
         /// Name of the part.
         name: String,
         /// What the archive reader reported.
-        source: ArchiveError,
+        error: ArchiveError,
     },
     /// Two entries have names that differ at most in ASCII case: OPC part names are
     /// case-insensitive, so readers disagree on which one is the part.
     #[error("part name {name} occurs more than once")]
+    #[non_exhaustive]
     DuplicatePart {
         /// The repeated name, as the second entry spells it.
         name: String,
@@ -58,6 +70,7 @@ pub enum OpenError {
     /// The archive directory lists more entries than there are distinct names: some
     /// names repeat exactly.
     #[error("the archive lists {listed} entries but only {distinct} distinct names")]
+    #[non_exhaustive]
     DuplicateEntries {
         /// Entries the end-of-directory record declares.
         listed: usize,
@@ -66,6 +79,7 @@ pub enum OpenError {
     },
     /// A part the document needs is absent, or its relationship target names no part.
     #[error("part {name} is missing")]
+    #[non_exhaustive]
     MissingPart {
         /// Name of the missing part, or the relationship target as written when it cannot
         /// name a part.
@@ -77,6 +91,7 @@ pub enum OpenError {
     /// A relationships part names more than one target of a kind that must be unique,
     /// such as two main documents: readers could disagree on which one is meant.
     #[error("part {part} names more than one {kind} relationship")]
+    #[non_exhaustive]
     AmbiguousRelationship {
         /// The relationships part.
         part: String,
@@ -85,12 +100,14 @@ pub enum OpenError {
     },
     /// The main part is not a WordprocessingML document with a body.
     #[error("part {name} is not a WordprocessingML document with a body")]
+    #[non_exhaustive]
     NotWordDocument {
         /// Name of the main part.
         name: String,
     },
     /// An XML part could not be parsed safely.
     #[error("part {name}: {error}")]
+    #[non_exhaustive]
     Xml {
         /// Name of the part.
         name: String,
@@ -100,7 +117,7 @@ pub enum OpenError {
 }
 
 /// What is wrong with an XML part.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum XmlError {
     /// The part is not UTF-8.
@@ -112,6 +129,7 @@ pub enum XmlError {
     Dtd,
     /// Elements nest deeper than [`Limits::max_xml_depth`](crate::Limits::max_xml_depth).
     #[error("XML nests elements deeper than the limit of {limit}")]
+    #[non_exhaustive]
     TooDeep {
         /// The limit in force.
         limit: usize,
@@ -119,12 +137,14 @@ pub enum XmlError {
     /// An element has more attributes than
     /// [`Limits::max_attributes`](crate::Limits::max_attributes).
     #[error("an XML element has more attributes than the limit of {limit}")]
+    #[non_exhaustive]
     TooManyAttributes {
         /// The limit in force.
         limit: usize,
     },
     /// The part is not well-formed XML.
     #[error("XML is malformed: {message}")]
+    #[non_exhaustive]
     Malformed {
         /// What the parser reported.
         message: String,
@@ -137,9 +157,10 @@ pub enum XmlError {
 pub enum SaveError {
     /// Writing the ZIP archive failed.
     #[error("could not write the archive: {0}")]
-    Archive(#[from] ArchiveError),
+    Archive(ArchiveError),
     /// An edited XML part could not be serialized.
     #[error("could not serialize part {name}: {message}")]
+    #[non_exhaustive]
     Xml {
         /// Name of the part.
         name: String,
@@ -148,12 +169,44 @@ pub enum SaveError {
     },
 }
 
+/// Why a part could not be read from an open package.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ReadError {
+    /// The package has no part of that name.
+    #[error("part {name} is missing")]
+    #[non_exhaustive]
+    MissingPart {
+        /// The name that was asked for.
+        name: String,
+    },
+    /// The part does not decompress as its header declares; see [`OpenError::CorruptPart`].
+    #[error("part {name} is corrupt: {error}")]
+    #[non_exhaustive]
+    CorruptPart {
+        /// Name of the part.
+        name: String,
+        /// What the archive reader reported.
+        error: ArchiveError,
+    },
+}
+
+impl From<ReadError> for OpenError {
+    fn from(error: ReadError) -> Self {
+        match error {
+            ReadError::MissingPart { name } => Self::MissingPart { name },
+            ReadError::CorruptPart { name, error } => Self::CorruptPart { name, error },
+        }
+    }
+}
+
 /// Why an edit was refused. A refused edit leaves the document unchanged.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum EditError {
     /// The address names no block in the current version of the document.
     #[error("no block at address {address}")]
+    #[non_exhaustive]
     NoSuchBlock {
         /// The address that was asked for.
         address: Address,
@@ -164,18 +217,21 @@ pub enum EditError {
     /// The text holds a character that XML 1.0 does not allow, such as most control
     /// characters.
     #[error("the text contains {character:?}, which XML does not allow")]
+    #[non_exhaustive]
     InvalidCharacter {
         /// The first offending character.
         character: char,
     },
     /// The fragment does not occur in the block.
     #[error("the fragment does not occur in block {address}")]
+    #[non_exhaustive]
     FragmentNotFound {
         /// The block that was searched.
         address: Address,
     },
     /// The fragment occurs more than once in the block, so the edit is ambiguous.
     #[error("the fragment occurs {occurrences} times in block {address}; it must occur once")]
+    #[non_exhaustive]
     FragmentAmbiguous {
         /// The block that was searched.
         address: Address,
@@ -184,6 +240,7 @@ pub enum EditError {
     },
     /// The fragment starts on one side of a structural boundary and ends on the other.
     #[error("the fragment cuts {boundary} in block {address}")]
+    #[non_exhaustive]
     CutsBoundary {
         /// The block that was searched.
         address: Address,
@@ -195,6 +252,7 @@ pub enum EditError {
     /// does not allow, or the edit would change its text outside the fragment, which
     /// markup out of its schema place can cause.
     #[error("block {address} cannot be edited: {message}")]
+    #[non_exhaustive]
     MalformedBlock {
         /// The block that was searched.
         address: Address,
@@ -204,11 +262,12 @@ pub enum EditError {
 }
 
 /// Why a batch of edits was refused. A refused batch leaves the document unchanged.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum BatchError {
     /// The document changed since the revision the batch was planned against.
     #[error("the batch was planned against revision {base}, the document is at {current}")]
+    #[non_exhaustive]
     StaleRevision {
         /// The revision the caller passed.
         base: Revision,
@@ -217,6 +276,7 @@ pub enum BatchError {
     },
     /// One edit of the batch was refused; the edits before it were undone.
     #[error("edit {index} of the batch was refused: {error}")]
+    #[non_exhaustive]
     Refused {
         /// Position of the refused edit in the batch, from zero.
         index: usize,
@@ -344,6 +404,17 @@ impl SaveError {
     }
 }
 
+impl ReadError {
+    /// A stable machine-readable name of the failure, the same as that of the
+    /// [`OpenError`] variant of the same name; see [`OpenError::code`].
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::MissingPart { .. } => "missing_part",
+            Self::CorruptPart { .. } => "corrupt_part",
+        }
+    }
+}
+
 impl EditError {
     /// A stable machine-readable name of the refusal; see [`OpenError::code`]. A cut
     /// boundary names its kind, as in `cuts_bookmark`.
@@ -372,131 +443,273 @@ impl EditError {
             Self::MalformedBlock { .. } => "malformed_block",
         }
     }
+
+    /// The block the refusal is about, for every refusal but those of the fragment or
+    /// replacement themselves.
+    pub fn address(&self) -> Option<&Address> {
+        match self {
+            Self::NoSuchBlock { address }
+            | Self::FragmentNotFound { address }
+            | Self::FragmentAmbiguous { address, .. }
+            | Self::CutsBoundary { address, .. }
+            | Self::MalformedBlock { address, .. } => Some(address),
+            Self::EmptyFragment | Self::InvalidCharacter { .. } => None,
+        }
+    }
 }
 
-/// A failure of the ZIP layer, kept opaque so that the archive library stays an
-/// implementation detail.
-#[derive(Debug, thiserror::Error)]
-#[error(transparent)]
-pub struct ArchiveError(#[from] zip::result::ZipError);
+/// A failure of the ZIP layer. It is opaque, so that the archive library stays an
+/// implementation detail, and it comes only inside another error, whose code names it.
+#[derive(Debug)]
+pub struct ArchiveError(ArchiveFailure);
 
-impl From<std::io::Error> for ArchiveError {
-    fn from(error: std::io::Error) -> Self {
-        Self(zip::result::ZipError::Io(error))
+#[derive(Debug)]
+enum ArchiveFailure {
+    Zip(zip::result::ZipError),
+    /// A part that does not decompress as declared, or a failed read or write.
+    Io(io::Error),
+}
+
+impl ArchiveError {
+    pub(crate) fn zip(error: zip::result::ZipError) -> Self {
+        Self(ArchiveFailure::Zip(error))
+    }
+
+    pub(crate) fn io(error: io::Error) -> Self {
+        Self(ArchiveFailure::Io(error))
+    }
+}
+
+impl fmt::Display for ArchiveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            ArchiveFailure::Zip(error) => error.fmt(f),
+            ArchiveFailure::Io(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ArchiveError {}
+
+impl From<ArchiveError> for OpenError {
+    fn from(error: ArchiveError) -> Self {
+        Self::Archive(error)
+    }
+}
+
+impl From<ArchiveError> for SaveError {
+    fn from(error: ArchiveError) -> Self {
+        Self::Archive(error)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ParseAddressError;
 
-    /// Codes are a public contract: renaming one breaks callers that branch on it without
-    /// breaking their build. Every code is listed here, and none repeats.
-    #[test]
-    fn codes_are_fixed_and_distinct() {
-        let address: Address = "p1".parse().expect("an address");
-        let archive = || ArchiveError(zip::result::ZipError::FileNotFound);
-        let open = [
-            OpenError::Archive(archive()).code(),
-            OpenError::TooManyParts { count: 0, limit: 0 }.code(),
+    fn archive() -> ArchiveError {
+        ArchiveError::zip(zip::result::ZipError::FileNotFound)
+    }
+
+    fn address() -> Address {
+        "p1".parse().expect("an address")
+    }
+
+    fn open_errors() -> Vec<OpenError> {
+        let all = vec![
+            OpenError::Archive(archive()),
+            OpenError::TooManyParts { count: 0, limit: 0 },
             OpenError::PartTooLarge {
                 name: String::new(),
                 size: 0,
                 limit: 0,
-            }
-            .code(),
-            OpenError::PackageTooLarge { size: 0, limit: 0 }.code(),
+            },
+            OpenError::PackageTooLarge { size: 0, limit: 0 },
             OpenError::CorruptPart {
                 name: String::new(),
-                source: archive(),
-            }
-            .code(),
+                error: archive(),
+            },
             OpenError::DuplicatePart {
                 name: String::new(),
-            }
-            .code(),
+            },
             OpenError::DuplicateEntries {
                 listed: 0,
                 distinct: 0,
-            }
-            .code(),
+            },
             OpenError::MissingPart {
                 name: String::new(),
-            }
-            .code(),
-            OpenError::NoMainDocument.code(),
+            },
+            OpenError::NoMainDocument,
             OpenError::AmbiguousRelationship {
                 part: String::new(),
                 kind: String::new(),
-            }
-            .code(),
+            },
             OpenError::NotWordDocument {
                 name: String::new(),
+            },
+        ];
+        // A new variant stops this match compiling: add it to the list above, then here.
+        for error in &all {
+            match error {
+                OpenError::Archive(_)
+                | OpenError::TooManyParts { .. }
+                | OpenError::PartTooLarge { .. }
+                | OpenError::PackageTooLarge { .. }
+                | OpenError::CorruptPart { .. }
+                | OpenError::DuplicatePart { .. }
+                | OpenError::DuplicateEntries { .. }
+                | OpenError::MissingPart { .. }
+                | OpenError::NoMainDocument
+                | OpenError::AmbiguousRelationship { .. }
+                | OpenError::NotWordDocument { .. }
+                // Its codes are those of `XmlError`, listed on their own.
+                | OpenError::Xml { .. } => {}
             }
-            .code(),
-            XmlError::NotUtf8.code(),
-            XmlError::Dtd.code(),
-            XmlError::TooDeep { limit: 0 }.code(),
-            XmlError::TooManyAttributes { limit: 0 }.code(),
+        }
+        all
+    }
+
+    fn xml_errors() -> Vec<XmlError> {
+        let all = vec![
+            XmlError::NotUtf8,
+            XmlError::Dtd,
+            XmlError::TooDeep { limit: 0 },
+            XmlError::TooManyAttributes { limit: 0 },
             XmlError::Malformed {
                 message: String::new(),
+            },
+        ];
+        for error in &all {
+            match error {
+                XmlError::NotUtf8
+                | XmlError::Dtd
+                | XmlError::TooDeep { .. }
+                | XmlError::TooManyAttributes { .. }
+                | XmlError::Malformed { .. } => {}
             }
-            .code(),
-            SaveError::Archive(archive()).code(),
+        }
+        all
+    }
+
+    fn save_errors() -> Vec<SaveError> {
+        let all = vec![
+            SaveError::Archive(archive()),
             SaveError::Xml {
                 name: String::new(),
                 message: String::new(),
-            }
-            .code(),
+            },
         ];
-        let cut = |boundary| {
-            EditError::CutsBoundary {
-                address: address.clone(),
-                boundary,
+        for error in &all {
+            match error {
+                SaveError::Archive(_) | SaveError::Xml { .. } => {}
             }
-            .code()
-        };
-        let edit = [
-            EditError::NoSuchBlock {
-                address: address.clone(),
+        }
+        all
+    }
+
+    fn boundaries() -> Vec<Boundary> {
+        let all = vec![
+            Boundary::Field,
+            Boundary::Bookmark,
+            Boundary::Comment,
+            Boundary::ContentControl,
+            Boundary::TrackedChange,
+            Boundary::HiddenText,
+            Boundary::Hyperlink,
+            Boundary::Markup,
+            Boundary::Ruby,
+            Boundary::Permission,
+            Boundary::Break,
+            Boundary::AlternateContent,
+            Boundary::InlineContent,
+        ];
+        for boundary in &all {
+            match boundary {
+                Boundary::Field
+                | Boundary::Bookmark
+                | Boundary::Comment
+                | Boundary::ContentControl
+                | Boundary::TrackedChange
+                | Boundary::HiddenText
+                | Boundary::Hyperlink
+                | Boundary::Markup
+                | Boundary::Ruby
+                | Boundary::Permission
+                | Boundary::Break
+                | Boundary::AlternateContent
+                | Boundary::InlineContent => {}
             }
-            .code(),
-            EditError::EmptyFragment.code(),
-            EditError::InvalidCharacter { character: '\u{1}' }.code(),
-            EditError::FragmentNotFound {
-                address: address.clone(),
-            }
-            .code(),
+        }
+        all
+    }
+
+    fn edit_errors() -> Vec<EditError> {
+        let mut all = vec![
+            EditError::NoSuchBlock { address: address() },
+            EditError::EmptyFragment,
+            EditError::InvalidCharacter { character: '\u{1}' },
+            EditError::FragmentNotFound { address: address() },
             EditError::FragmentAmbiguous {
-                address: address.clone(),
+                address: address(),
                 occurrences: 2,
-            }
-            .code(),
-            cut(Boundary::Field),
-            cut(Boundary::Bookmark),
-            cut(Boundary::Comment),
-            cut(Boundary::ContentControl),
-            cut(Boundary::TrackedChange),
-            cut(Boundary::HiddenText),
-            cut(Boundary::Hyperlink),
-            cut(Boundary::Markup),
-            cut(Boundary::Ruby),
-            cut(Boundary::Permission),
-            cut(Boundary::Break),
-            cut(Boundary::AlternateContent),
-            cut(Boundary::InlineContent),
-            EditError::MalformedBlock {
-                address: address.clone(),
-                message: String::new(),
-            }
-            .code(),
-            BatchError::StaleRevision {
-                base: Revision::from(0),
-                current: Revision::from(1),
-            }
-            .code(),
+            },
         ];
-        let all: Vec<&str> = open.iter().chain(&edit).copied().collect();
+        all.extend(
+            boundaries()
+                .into_iter()
+                .map(|boundary| EditError::CutsBoundary {
+                    address: address(),
+                    boundary,
+                }),
+        );
+        all.push(EditError::MalformedBlock {
+            address: address(),
+            message: String::new(),
+        });
+        for error in &all {
+            match error {
+                EditError::NoSuchBlock { .. }
+                | EditError::EmptyFragment
+                | EditError::InvalidCharacter { .. }
+                | EditError::FragmentNotFound { .. }
+                | EditError::FragmentAmbiguous { .. }
+                | EditError::CutsBoundary { .. }
+                | EditError::MalformedBlock { .. } => {}
+            }
+        }
+        all
+    }
+
+    fn batch_errors() -> Vec<BatchError> {
+        let all = vec![BatchError::StaleRevision {
+            base: Revision::from(0),
+            current: Revision::from(1),
+        }];
+        for error in &all {
+            match error {
+                BatchError::StaleRevision { .. }
+                // Its codes are those of `EditError`.
+                | BatchError::Refused { .. } => {}
+            }
+        }
+        all
+    }
+
+    /// Codes are a public contract: renaming one breaks callers that branch on it without
+    /// breaking their build. Every code is listed here, and none names two failures.
+    #[test]
+    fn codes_are_fixed_and_distinct() {
+        let invalid_address = "p0".parse::<Address>().expect_err("refused");
+        let all: Vec<&str> = open_errors()
+            .iter()
+            .map(OpenError::code)
+            .chain(xml_errors().iter().map(XmlError::code))
+            .chain(save_errors().iter().map(SaveError::code))
+            .chain(edit_errors().iter().map(EditError::code))
+            .chain(batch_errors().iter().map(BatchError::code))
+            .chain([ParseAddressError::code(&invalid_address)])
+            .collect();
         assert_eq!(
             all,
             [
@@ -538,11 +751,60 @@ mod tests {
                 "cuts_inline_content",
                 "malformed_block",
                 "stale_revision",
+                "invalid_address",
             ]
         );
         let mut distinct = all.clone();
         distinct.sort_unstable();
         distinct.dedup();
         assert_eq!(distinct.len(), all.len());
+    }
+
+    /// Errors that wrap another carry its code and its message, as the caller sees only
+    /// the outer one.
+    #[test]
+    fn a_wrapping_error_carries_the_code_and_message_of_the_wrapped_one() {
+        for error in xml_errors() {
+            let wrapped = OpenError::Xml {
+                name: "word/document.xml".to_owned(),
+                error: error.clone(),
+            };
+            assert_eq!(wrapped.code(), error.code());
+            assert!(
+                wrapped.to_string().ends_with(&error.to_string()),
+                "{wrapped}"
+            );
+            assert!(std::error::Error::source(&wrapped).is_none());
+        }
+        for error in edit_errors() {
+            let wrapped = BatchError::Refused {
+                index: 1,
+                error: error.clone(),
+            };
+            assert_eq!(wrapped.code(), error.code());
+            assert!(
+                wrapped.to_string().ends_with(&error.to_string()),
+                "{wrapped}"
+            );
+            assert!(std::error::Error::source(&wrapped).is_none());
+        }
+        let read = [
+            ReadError::MissingPart {
+                name: String::new(),
+            },
+            ReadError::CorruptPart {
+                name: String::new(),
+                error: archive(),
+            },
+        ];
+        for error in &read {
+            match error {
+                ReadError::MissingPart { .. } | ReadError::CorruptPart { .. } => {}
+            }
+        }
+        for error in read {
+            let code = error.code();
+            assert_eq!(OpenError::from(error).code(), code);
+        }
     }
 }

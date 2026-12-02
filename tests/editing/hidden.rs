@@ -161,7 +161,7 @@ fn the_styles_part_is_found_as_a_reader_of_relationships_finds_it() {
     let error = Document::open(fixture::with_body(body, Some(STYLES), "missing.xml"))
         .expect_err("a named styles part that is missing refuses the document");
     assert!(
-        matches!(error, OpenError::MissingPart { ref name } if name == "word/missing.xml"),
+        matches!(error, OpenError::MissingPart { ref name, .. } if name == "word/missing.xml"),
         "{error:?}"
     );
 }

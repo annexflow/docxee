@@ -81,9 +81,9 @@ impl Document {
         let package = Package::open_with_limits(bytes, limits)?;
         let main = main_part_name(&package, limits)?;
         let hiding = read_hiding(&package, &main, limits)?;
-        let corrupt = |source: ArchiveError| OpenError::CorruptPart {
+        let corrupt = |error: ArchiveError| OpenError::CorruptPart {
             name: main.clone(),
-            source,
+            error,
         };
         let index = package
             .stream_part(&main, |input| {
@@ -96,21 +96,18 @@ impl Document {
                     name: main.clone(),
                     error,
                 },
-                IndexError::Io(error) => corrupt(error.into()),
+                IndexError::Io(error) => corrupt(ArchiveError::io(error)),
                 IndexError::NotWordDocument => OpenError::NotWordDocument { name: main.clone() },
             })?;
         let declared = package.declared_size(&main).unwrap_or(0);
         if index.length != declared {
-            return Err(corrupt(
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!(
-                        "decompresses to {} bytes, {declared} declared",
-                        index.length
-                    ),
-                )
-                .into(),
-            ));
+            return Err(corrupt(ArchiveError::io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "decompresses to {} bytes, {declared} declared",
+                    index.length
+                ),
+            ))));
         }
         Ok(Self {
             package,
@@ -274,20 +271,19 @@ fn read_hiding(package: &Package, main: &str, limits: &Limits) -> Result<Hiding,
             let input = BufReader::with_capacity(64 * 1024, input);
             Ok(Hiding::read(input, limits))
         })
-        .map_err(|source| OpenError::CorruptPart {
+        .map_err(|error| OpenError::CorruptPart {
             name: name.to_owned(),
-            source,
+            error,
         })?
         .map_err(|error| scan_failure(name, error))?;
     let declared = package.declared_size(name).unwrap_or(0);
     if length != declared {
         return Err(OpenError::CorruptPart {
             name: name.to_owned(),
-            source: io::Error::new(
+            error: ArchiveError::io(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("decompresses to {length} bytes, {declared} declared"),
-            )
-            .into(),
+            )),
         });
     }
     Ok(hiding)
@@ -385,7 +381,7 @@ fn scan_failure(name: &str, error: ScanError) -> OpenError {
         },
         ScanError::Io(error) => OpenError::CorruptPart {
             name: name.to_owned(),
-            source: error.into(),
+            error: ArchiveError::io(error),
         },
     }
 }

@@ -35,7 +35,7 @@ fn an_element_with_too_many_attributes_is_refused() {
     assert!(
         matches!(
             error,
-            OpenError::Xml { ref name, error: XmlError::TooManyAttributes { limit } }
+            OpenError::Xml { ref name, error: XmlError::TooManyAttributes { limit, .. }, .. }
                 if name == "word/document.xml" && limit == Limits::DEFAULT_MAX_ATTRIBUTES
         ),
         "{error:?}"
@@ -90,7 +90,7 @@ fn a_part_declaring_an_encoding_other_than_utf8_is_refused() {
     for encoding in ["ISO-8859-1", "windows-1251", "UTF-16"] {
         let error = open_bounded(&with_main(&xml(encoding))).expect_err(encoding);
         assert!(
-            matches!(error, OpenError::Xml { ref name, error: XmlError::NotUtf8 } if name == "word/document.xml"),
+            matches!(error, OpenError::Xml { ref name, error: XmlError::NotUtf8, .. } if name == "word/document.xml"),
             "{encoding}: {error:?}"
         );
     }
@@ -109,7 +109,7 @@ fn a_part_starting_with_two_byte_order_marks_is_refused() {
     open_bounded(&with_main(&format!("\u{feff}{root}"))).expect("one mark is fine");
     let error = open_bounded(&with_main(&format!("\u{feff}\u{feff}{root}"))).expect_err("refused");
     assert!(
-        matches!(error, OpenError::Xml { ref name, error: XmlError::Malformed { .. } } if name == "word/document.xml"),
+        matches!(error, OpenError::Xml { ref name, error: XmlError::Malformed { .. }, .. } if name == "word/document.xml"),
         "{error:?}"
     );
 }
