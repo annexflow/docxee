@@ -4,7 +4,7 @@
 
 use docxee::{Document, Limits, OpenError};
 
-use crate::{alone, bounded};
+use crate::{BUDGET, alone, bounded};
 
 /// Parsing holds up to about 150 times the text, so a text twice the limit would cost this
 /// test far more than its budget if it were parsed.
@@ -40,17 +40,42 @@ fn the_writer_stops_at_the_part_limit() {
     );
 }
 
-/// The parser pads a short row up to a bound of its own; a writer that padded every row to
-/// the header's width again made this text of 160 kilobytes a part of tens of gigabytes.
+/// A table of `columns` over `rows` rows of one cell each, then a blank line.
+fn sparse_table(columns: usize, rows: usize) -> String {
+    format!(
+        "|{}\n|{}\n{}\n",
+        "a|".repeat(columns),
+        "-|".repeat(columns),
+        "|x|\n".repeat(rows)
+    )
+}
+
+/// The parser pads every short row with empty cells, up to 262,144 for each table, and
+/// holds them all before the first event: sixty small tables, 240 KiB of text, held
+/// 2.1 GiB. One table of 20,000 columns over 20,000 rows asked a writer that padded rows
+/// itself for 400 million cells.
 #[test]
-fn a_wide_header_over_many_short_rows_costs_its_text() {
+fn tables_the_parser_would_pad_past_their_text_are_refused_before_parsing() {
     let _alone = alone();
-    let columns = 20_000;
-    let mut markdown = format!("|{}\n|{}\n", "a|".repeat(columns), "-|".repeat(columns));
-    markdown.push_str(&"|x|\n".repeat(columns));
-    let document = bounded(96 << 20, || Document::from_markdown(&markdown)).expect("written");
+    for markdown in [
+        sparse_table(512, 512).repeat(60),
+        sparse_table(20_000, 20_000),
+    ] {
+        let error = bounded(1 << 20, || Document::from_markdown(&markdown)).expect_err("refused");
+        assert_eq!(error.code(), "markdown_tables_too_sparse", "{error}");
+    }
+}
+
+/// Any text may pad up to 65,536 cells: written and opened, they fit the allocation cap of
+/// an open and its deadline, though the text is two kilobytes.
+#[test]
+fn a_table_padded_up_to_the_floor_of_the_limit_is_written() {
+    let _alone = alone();
+    let markdown = sparse_table(256, 256);
+    let document = bounded(BUDGET, || Document::from_markdown(&markdown)).expect("written");
+    assert!(document.text().starts_with("a\na\n"));
     let saved = document.save().expect("saved");
-    assert!(saved.len() < 4 << 20, "{} bytes", saved.len());
+    assert!(saved.len() < 256 << 10, "{} bytes", saved.len());
 }
 
 /// Every use of a link looks its address up. The parser stops expanding references once

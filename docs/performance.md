@@ -95,10 +95,11 @@ is bounded before parsing, is in
   namespace within its memory cap. It refuses an element with a million attributes within
   the cap, and opens 40,000 paragraphs under 50,000 namespace declarations within the
   deadline (looking prefixes up by searching took a minute there).
-- With the `markdown` feature, the same suite refuses a text over the limit before parsing
-  it, stops the writer at the part limit, writes a table of 20,000 columns over 20,000
-  short rows and 50,000 nested quotes, lists and emphasis under its memory cap, and keeps
-  the XML as shallow as a plain paragraph.
+- With the `markdown` feature, the same suite refuses before parsing a text over the limit
+  and tables the parser would pad past their text (sixty small tables of 240 KiB held
+  2.1 GiB of its memory), stops the writer at the part limit, writes a table padded up to
+  65,536 cells and 50,000 nested quotes, lists and emphasis under its memory cap, and
+  keeps the XML as shallow as a plain paragraph.
 - `cargo run --release --example measure` reproduces the tables above (the Markdown one
   with `--features markdown`), and `cargo run --release --example measure -- file.docx`
   measures one real document.

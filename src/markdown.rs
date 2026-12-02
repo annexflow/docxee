@@ -6,6 +6,7 @@
 //! its description, and raw HTML other than a line break stays as text.
 
 mod package;
+mod padding;
 mod run;
 mod table;
 mod writer;
@@ -36,7 +37,9 @@ impl Document {
     ///
     /// The text and the document are held to the default [`Limits`]. A text longer than
     /// [`Limits::max_markdown_bytes`] is refused before it is parsed, since parsing holds
-    /// the structure of the whole text. A main part or relationships part that would grow
+    /// the structure of the whole text. So is a text whose tables could make the parser pad
+    /// short rows with more empty cells than the text has bytes (65,536 for a shorter one):
+    /// the parser holds them all before the first is written. A main part or relationships part that would grow
     /// past [`Limits::max_part_bytes`] is refused with the error opening such a part gives,
     /// and the writer stops as soon as it does; the package written is then opened as
     /// [`Document::open_with_limits`] opens one.
@@ -61,6 +64,10 @@ impl Document {
                 size,
                 limit: limits.max_markdown_bytes(),
             });
+        }
+        let (cells, limit) = (padding::cells(markdown), padding::limit(markdown));
+        if cells > limit {
+            return Err(OpenError::MarkdownTablesTooSparse { cells, limit });
         }
         let bytes = package::write(Parser::new_ext(markdown, options()), limits)?;
         Self::open_with_limits(bytes, limits)

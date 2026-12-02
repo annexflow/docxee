@@ -116,6 +116,20 @@ pub enum OpenError {
         /// The limit in force.
         limit: u64,
     },
+    /// The tables of a Markdown text could make the parser pad their short rows with more
+    /// empty cells than the text has bytes, or than 65,536 for a shorter text. The parser
+    /// holds every such cell before the first is written, so the text is refused before
+    /// it is parsed.
+    #[error(
+        "the tables of the Markdown text could add {cells} empty cells, more than the limit of {limit}"
+    )]
+    #[non_exhaustive]
+    MarkdownTablesTooSparse {
+        /// The most empty cells the tables could take.
+        cells: u64,
+        /// The limit for this text.
+        limit: u64,
+    },
     /// An XML part could not be parsed safely.
     #[error("part {name}: {error}")]
     #[non_exhaustive]
@@ -498,6 +512,7 @@ impl OpenError {
             Self::AmbiguousRelationship { .. } => "ambiguous_relationship",
             Self::NotWordDocument { .. } => "not_word_document",
             Self::MarkdownTooLarge { .. } => "markdown_too_large",
+            Self::MarkdownTablesTooSparse { .. } => "markdown_tables_too_sparse",
             Self::Xml { error, .. } => error.code(),
         }
     }
@@ -696,6 +711,7 @@ mod tests {
                 name: String::new(),
             },
             OpenError::MarkdownTooLarge { size: 0, limit: 0 },
+            OpenError::MarkdownTablesTooSparse { cells: 0, limit: 0 },
         ];
         // A new variant stops this match compiling: add it to the list above, then here.
         for error in &all {
@@ -712,6 +728,7 @@ mod tests {
                 | OpenError::AmbiguousRelationship { .. }
                 | OpenError::NotWordDocument { .. }
                 | OpenError::MarkdownTooLarge { .. }
+                | OpenError::MarkdownTablesTooSparse { .. }
                 // Its codes are those of `XmlError`, listed on their own.
                 | OpenError::Xml { .. } => {}
             }
@@ -922,6 +939,7 @@ mod tests {
                 "ambiguous_relationship",
                 "not_word_document",
                 "markdown_too_large",
+                "markdown_tables_too_sparse",
                 "xml_not_utf8",
                 "xml_dtd",
                 "xml_too_deep",

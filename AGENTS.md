@@ -143,11 +143,12 @@ Load the skill before the matching action:
     cases.
 14. **Markdown is text, and costs what its text costs.** Raw HTML and anything that looks
     like markup is written as escaped text, never as XML, and only an inline `<br>`
-    becomes a line break; only `http`, `https` and
-    `mailto` links become hyperlinks; nothing a text names is loaded. The text is bounded
-    by `Limits::max_markdown_bytes` before it is parsed, the writer holds no tree of its
-    own and stops at the first event past the part limit, nesting is indentation rather
-    than deeper XML, and a short table row ends early instead of being padded
+    becomes a line break; only `http`, `https` and `mailto` links become hyperlinks;
+    nothing a text names is loaded. Before the text is parsed, its length is bounded by
+    `Limits::max_markdown_bytes` and the empty cells the parser could pad its tables with
+    by its length (`src/markdown/padding.rs`). The writer holds no tree of its own and
+    stops at the first event past the part limit, nesting is indentation rather than
+    deeper XML, and a short table row ends early instead of being padded
     ([ADR 0005](docs/adr/0005-markdown-written-as-it-is-parsed.md)).
     `tests/editing/markdown.rs` and `tests/hostile/markdown.rs` hold the cases.
 

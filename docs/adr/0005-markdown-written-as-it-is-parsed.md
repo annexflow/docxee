@@ -17,9 +17,13 @@ Apple M5 Pro, bound what any writer on top of it costs:
 - Its first pass holds the structure of the whole text before the first event: about
   150 bytes per byte of text when nearly every character is markup (a mebibyte of
   `*a* `, of list items or of brackets), about 1.5 for prose.
-- It pads a table row that is shorter than the header with empty cells, up to about
-  262,000 cells for the whole text, and it stops expanding reference links once the
-  addresses it expanded reach the length of the text.
+- It pads a table row that is shorter than the header with empty cells, up to 262,144
+  cells for each table, and it stops expanding reference links once the addresses it
+  expanded reach the length of the text.
+
+A third, taken on 2026-12-03 the same way, shows what the padding costs: the parser holds
+the padded cells in its first pass, so sixty tables of 512 columns over 512 one-cell rows,
+240 KiB of text, held 2.1 GiB before the first event.
 
 The consumer's writer also padded every row to the header's width itself. A header of
 20,000 columns over 20,000 one-cell rows, 160 KB of text, asked it for 400 million cells.
@@ -62,8 +66,12 @@ does not build the parser:
 - **A short row ends early.** A row with fewer cells than the grid says how many it
   leaves out (`w:gridAfter`) instead of being padded, so it costs no more than its text.
 - **Limits run before the work.** `Limits::max_markdown_bytes`, 256 KiB by default, bounds
-  the text before the parser's first pass; the main part and its relationships are held
-  to `max_part_bytes` after every event, so the writer stops at the first event past the
+  the text before the parser's first pass. One pass over the lines bounds the cells the
+  parser could pad tables with: each line that could be a delimiter row counts its
+  columns for every line under it up to a blank line. A text whose bound passes its
+  length in bytes, or 65,536 for a shorter text, is refused before parsing
+  (`markdown_tables_too_sparse`). The main part and its relationships are held to
+  `max_part_bytes` after every event, so the writer stops at the first event past the
   limit; the package is then opened under the same limits as any other.
 
 The new document does not go through the editing core of
@@ -74,6 +82,11 @@ one. Inserting blocks will run the same writer and splice its output through the
 
 - Memory is the parser's first pass plus the XML written, and time is linear in the
   text. The hostile-input suite holds the cases above under its allocation cap.
+- The bound on padding counts more cells than the parser adds: a row with several cells,
+  a line in a quote after the table ended, or a delimiter row in a code block all count.
+  A table a person writes stays far below it, since a row costs at least a few bytes of
+  text and is padded by fewer cells than the header has columns. The parser's own cap is
+  per table and cannot be lowered from outside.
 - The limit on the text weighs the worst case against long texts. At 256 KiB, markup in
   every character costs the parser about 36 MiB, in line with what opening a large
   document costs, and prose of that length is 50 to 85 pages. The first default, 1 MiB,

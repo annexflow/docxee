@@ -126,7 +126,8 @@ besides its archive. See [docs/performance.md](docs/performance.md).
   indented and quotes carry a bar on their left; a picture becomes its description, and
   raw HTML other than an inline `<br>` stays text.
   The text is written straight into the main part as it is parsed, without a tree of
-  its own, and a text longer than the limit is refused before it is parsed.
+  its own. A text longer than the limit, or with tables the parser would pad with more
+  empty cells than the text has bytes, is refused before it is parsed.
 
   ```toml
   [dependencies]
@@ -169,9 +170,9 @@ reader, under an allocation cap that aborts the test run if decompression or par
 outgrows it.
 The same suite holds a large document to the size of its main part, and, with the
 `markdown` feature, a new document to the length of its Markdown text: a text past the
-limit is refused before it is parsed, the writer stops at the part limit, and no table,
-link or nesting makes the output grow more than in proportion to the text, or the XML
-deeper.
+limit, or with tables the parser would pad past its length, is refused before it is
+parsed, the writer stops at the part limit, and no table, link or nesting makes the
+output grow more than in proportion to the text, or the XML deeper.
 
 ## Development
 
