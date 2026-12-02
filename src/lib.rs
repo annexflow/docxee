@@ -1,0 +1,31 @@
+//! Lossless editing of DOCX files.
+//!
+//! An edit changes what it touches and nothing else: parts that no edit reached are
+//! copied from the source archive byte for byte, paragraphs that no edit reached keep their
+//! bytes, and an edited paragraph keeps every element, attribute and namespace declaration
+//! it had, including the ones this crate does not understand.
+//!
+//! - [`Package`] opens the ZIP container within [`Limits`] and saves it back.
+//! - [`Document`] indexes the main document part in one streaming pass, lists its blocks
+//!   with their [`Address`]es and text, and replaces text inside a block with
+//!   [`Document::replace_text`], parsing only the paragraph it changes.
+//!
+//! ```
+//! # fn run(bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
+//! let mut document = docxee::Document::open(bytes)?;
+//! println!("{}", document.text());
+//! document.replace_text(&"t1.r2.c3".parse()?, "4 500", "5 000")?;
+//! let edited = document.save()?;
+//! # Ok(()) }
+//! ```
+
+mod document;
+mod error;
+mod limits;
+mod package;
+mod xml;
+
+pub use document::{Address, Block, BlockKind, Document, ParseAddressError};
+pub use error::{ArchiveError, Boundary, EditError, OpenError, SaveError, XmlError};
+pub use limits::Limits;
+pub use package::Package;

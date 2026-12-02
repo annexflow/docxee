@@ -1,0 +1,174 @@
+//! Measures time and heap of each phase on Word-like documents of growing size.
+//!
+//! ```sh
+//! cargo run --release --example measure                 # synthetic documents
+//! cargo run --release --example measure -- big.docx     # one real document
+//! ```
+//!
+//! For every phase it prints the wall time, the peak heap above what was held when the
+//! phase started, and the heap the phase leaves held. Synthetic documents carry a
+//! 16 MiB incompressible image part next to the main part, as scanned contracts do.
+
+use std::io::{Cursor, Write};
+use std::time::Instant;
+
+use docxee::{BlockKind, Document, Limits};
+use peak_alloc::PeakAlloc;
+use zip::write::SimpleFileOptions;
+
+#[global_allocator]
+static HEAP: PeakAlloc = PeakAlloc;
+
+const MIB: f64 = 1024.0 * 1024.0;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    match std::env::args().nth(1) {
+        Some(path) => measure(&path, std::fs::read(&path)?)?,
+        None => {
+            for paragraphs in [1_000, 10_000, 50_000] {
+                let bytes = synthetic(paragraphs, 16 << 20);
+                measure(&format!("synthetic, {paragraphs} paragraphs"), bytes)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn measure(name: &str, bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
+    let main_size = main_part_size(&bytes);
+    println!(
+        "\n{name}: file {:.1} MiB, main part {:.1} MiB",
+        bytes.len() as f64 / MIB,
+        main_size as f64 / MIB
+    );
+    println!(
+        "  {:<10} {:>9} {:>12} {:>12}",
+        "phase", "time ms", "peak MiB", "held MiB"
+    );
+    let limits = Limits::default()
+        .with_max_part_bytes(1 << 30)
+        .with_max_total_bytes(1 << 30);
+
+    // The caller hands its buffer over, as a service that has just downloaded it would.
+    let input = bytes.clone();
+    let mut document = phase("open", || Document::open_with_limits(input, &limits))?;
+    let blocks = phase("blocks", || document.blocks());
+    let text = phase("text", || document.text());
+    let target = blocks
+        .iter()
+        .filter(|block| block.kind() == BlockKind::Paragraph)
+        .nth(blocks.len() / 3)
+        .expect("a paragraph");
+    let address = target.address().clone();
+    let fragment: String = target.text().chars().take(12).collect();
+    drop(text);
+    drop(blocks);
+    phase("replace", || {
+        document.replace_text(&address, &fragment, "replaced text")
+    })?;
+    let saved = phase("save", || document.save())?;
+    drop(saved);
+    Ok(())
+}
+
+/// Runs one phase and prints its time, peak heap and the heap it leaves held.
+fn phase<T>(name: &str, run: impl FnOnce() -> T) -> T {
+    let before = HEAP.current_usage();
+    HEAP.reset_peak_usage();
+    let started = Instant::now();
+    let result = run();
+    let elapsed = started.elapsed();
+    let peak = HEAP.peak_usage().saturating_sub(before);
+    let held = HEAP.current_usage().saturating_sub(before);
+    println!(
+        "  {name:<10} {:>9.1} {:>12.1} {:>12.1}",
+        elapsed.as_secs_f64() * 1000.0,
+        peak as f64 / MIB,
+        held as f64 / MIB
+    );
+    result
+}
+
+fn main_part_size(bytes: &[u8]) -> u64 {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("a ZIP archive");
+    archive
+        .by_name("word/document.xml")
+        .map(|entry| entry.size())
+        .unwrap_or(0)
+}
+
+/// A Word-like document: paragraphs of three formatted runs with revision IDs, a table every
+/// fifty paragraphs, and an incompressible image part of `image_bytes`.
+fn synthetic(paragraphs: usize, image_bytes: usize) -> Vec<u8> {
+    let mut body = String::new();
+    for index in 0..paragraphs {
+        if index % 50 == 49 {
+            body.push_str(r#"<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>"#);
+            for row in 0..5 {
+                body.push_str("<w:tr>");
+                for column in 0..3 {
+                    body.push_str(&format!(
+                        r#"<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>cell {index}.{row}.{column}</w:t></w:r></w:p></w:tc>"#
+                    ));
+                }
+                body.push_str("</w:tr>");
+            }
+            body.push_str("</w:tbl>");
+        }
+        body.push_str(&format!(
+            concat!(
+                r#"<w:p w14:paraId="{id:08X}" w14:textId="77777777" w:rsidR="00A1{r:04}" w:rsidRDefault="00A1{r:04}">"#,
+                r#"<w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/><w:jc w:val="both"/></w:pPr>"#,
+                r#"<w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/><w:sz w:val="22"/><w:lang w:val="en-GB"/></w:rPr><w:t xml:space="preserve">Clause {index}. The supplier shall deliver the goods </w:t></w:r>"#,
+                r#"<w:r w:rsidR="00B2{r:04}"><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/><w:b/><w:sz w:val="22"/><w:lang w:val="en-GB"/></w:rPr><w:t>within thirty days</w:t></w:r>"#,
+                r#"<w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/><w:sz w:val="22"/><w:lang w:val="en-GB"/></w:rPr><w:t xml:space="preserve"> of the order, at its own cost and risk, number {index}.</w:t></w:r></w:p>"#
+            ),
+            id = index,
+            index = index,
+            r = index % 10_000,
+        ));
+    }
+    let document = format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            "\r\n",
+            r#"<w:document xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" mc:Ignorable="w14">"#,
+            r#"<w:body>{body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>"#
+        ),
+        body = body
+    );
+    let mut image = Vec::with_capacity(image_bytes);
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    while image.len() < image_bytes {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        image.extend_from_slice(&state.to_le_bytes());
+    }
+    let parts: [(&str, &[u8]); 5] = [
+        (
+            "[Content_Types].xml",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="png" ContentType="image/png"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#,
+        ),
+        (
+            "_rels/.rels",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/></Relationships>"#,
+        ),
+        ("word/document.xml", document.as_bytes()),
+        ("word/media/image1.png", &image),
+    ];
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (name, bytes) in parts {
+        writer.start_file(name, options).expect("an entry starts");
+        writer.write_all(bytes).expect("an entry is written");
+    }
+    writer
+        .finish()
+        .expect("the archive is finished")
+        .into_inner()
+}

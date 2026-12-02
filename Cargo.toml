@@ -1,0 +1,41 @@
+[package]
+name = "docxee"
+version = "0.1.0"
+edition = "2024"
+# Checked by the `msrv` job in `.github/workflows/ci.yml`; `zip` needs 1.89.
+rust-version = "1.89"
+description = "Lossless editing of DOCX files: change what the edit touches, keep every other byte"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/annexflow/docxee"
+readme = "README.md"
+keywords = ["docx", "ooxml", "word", "wordprocessingml", "lossless"]
+categories = ["parser-implementations", "text-processing"]
+include = ["/src", "/Cargo.toml", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+[dependencies]
+# Streaming pass before the tree: depth limit and DTD refusal.
+quick-xml = "0.42.0"
+thiserror = "2.0.21"
+# Mutable XML tree for the parts that an edit touches.
+xot = "0.31.2"
+# Only the deflate codec: DOCX packages use stored and deflated entries.
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+# Allocation cap for the hostile-input tests: a decompressed bomb aborts the test binary.
+cap = "0.1.2"
+# Hand-built archives for the hostile-input tests: lying headers and repeated deflate blocks.
+crc32fast = "1.5.6"
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+# Peak heap per phase in `examples/measure.rs`.
+peak_alloc = "0.3.0"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+
+[lints.clippy]
+mod_module_files = "deny"

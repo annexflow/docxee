@@ -1,0 +1,8 @@
+//! Reading and editing documents: block structure, text, replacement and what an edit
+//! leaves untouched.
+
+mod blocks;
+mod compare;
+mod fixture;
+mod replace;
+mod roundtrip;

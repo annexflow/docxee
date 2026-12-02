@@ -1,0 +1,8 @@
+//! XML of parts: a streaming scanner for reading and indexing, and a serializer for the
+//! elements an edit rebuilds as trees.
+
+mod scan;
+mod serialize;
+
+pub(crate) use scan::{Binding, MC, ScanError, Scanned, Scanner, Space, reference_char};
+pub(crate) use serialize::{escape_attribute, write_node};
