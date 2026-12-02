@@ -10,6 +10,7 @@
 mod archive;
 mod container;
 mod markup;
+mod pictures;
 mod relationships;
 
 use std::alloc::System;

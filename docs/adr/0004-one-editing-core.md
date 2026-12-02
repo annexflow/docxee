@@ -37,8 +37,8 @@ Option 3:
   current XML, checks that it reads as the index does, hands the tree to the edit,
   checks that the paragraph then reads as the edit says and that the main part and the
   package stay within the limits the document was opened with, writes it, and records
-  what it overwrote. `replace_text`, `format_text` and `set_paragraph_style` are built on
-  it; inline pictures are the next.
+  what it overwrote. `replace_text`, `format_text`, `set_paragraph_style`,
+  `insert_picture` and `replace_picture` are built on it.
 - **Other parts are edited whole.** Styles, relationships, content types and media are
   small, so an edit replaces such a part's bytes in memory, and a name the package lacks
   is a new part. The main part is never held whole (`AGENTS.md`, rule 3): reading or
@@ -64,7 +64,9 @@ What the core does not do:
 - **It does not follow field characters across paragraphs.** A paragraph edit is checked
   for its own text, but the index records the fields open where each later paragraph
   starts, so an edit that would add or remove a field character refuses instead.
-- **It does not remove parts.** A part an edit no longer needs stays in the package.
+- **It does not remove a part unasked.** An edit that leaves a part unused, as replacing
+  a picture's file can, removes it with `Document::remove_part`: the journal undoes the
+  removal, saving leaves the part out of the archive, and the main part is refused.
 
 Inserting and deleting blocks is not decided here, because no edit of this decision
 needs it. It changes the block structure, so it has to keep these:

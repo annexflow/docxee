@@ -111,9 +111,9 @@ impl Document {
                         None => self.edits.remove(&id),
                     };
                 }
-                Overwritten::Part { name, bytes } => {
-                    match bytes {
-                        Some(bytes) => self.parts.insert(name, bytes),
+                Overwritten::Part { name, held } => {
+                    match held {
+                        Some(held) => self.parts.insert(name, held),
                         None => self.parts.remove(&name),
                     };
                 }
@@ -171,12 +171,13 @@ pub(super) enum Overwritten {
         /// The paragraph's edited XML, if an earlier edit had changed it.
         xml: Option<String>,
     },
-    /// A part other than the main part.
+    /// A part other than the main part, written or removed.
     Part {
         /// Canonical name of the part.
         name: String,
-        /// The part's edited bytes, if an earlier edit had changed it.
-        bytes: Option<Vec<u8>>,
+        /// What earlier edits had left for the part, if any had touched it: its bytes, or
+        /// `None` when one had removed it.
+        held: Option<Option<Vec<u8>>>,
     },
 }
 

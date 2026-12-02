@@ -22,6 +22,12 @@ pub(crate) const MC: &str = "http://schemas.openxmlformats.org/markup-compatibil
 /// Namespace of relationship parts.
 pub(crate) const RELATIONSHIPS: &str =
     "http://schemas.openxmlformats.org/package/2006/relationships";
+/// Namespace of the attributes that name a relationship (`r:id`, `r:embed`), transitional
+/// conformance.
+const OFFICE_RELATIONSHIPS: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+/// Namespace of the attributes that name a relationship, strict conformance.
+const OFFICE_RELATIONSHIPS_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
 
 /// The namespace of an element, as far as this crate tells namespaces apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +36,8 @@ pub(crate) enum Space {
     WordStrict,
     Compatibility,
     Relationships,
+    /// The namespace of attributes that name a relationship, either conformance.
+    OfficeRelationships,
     Other,
 }
 
@@ -40,6 +48,7 @@ impl Space {
             W_STRICT => Self::WordStrict,
             MC => Self::Compatibility,
             RELATIONSHIPS => Self::Relationships,
+            OFFICE_RELATIONSHIPS | OFFICE_RELATIONSHIPS_STRICT => Self::OfficeRelationships,
             _ => Self::Other,
         }
     }
@@ -105,6 +114,8 @@ pub(crate) struct Scanner<R> {
     namespaces: Namespaces,
     /// The last event was an empty tag whose bindings leave scope before the next event.
     leave_pending: bool,
+    /// The largest `<n>` of a value `rId<n>` of an attribute that names a relationship.
+    relationship_ids: u64,
 }
 
 impl<R: BufRead> Scanner<R> {
@@ -119,7 +130,16 @@ impl<R: BufRead> Scanner<R> {
             max_attributes: limits.max_attributes(),
             namespaces: Namespaces::default(),
             leave_pending: false,
+            relationship_ids: 0,
         }
+    }
+
+    /// The largest number `<n>` of an attribute value `rId<n>`, compared ignoring ASCII
+    /// case, among the attributes that name a relationship in the elements scanned so far;
+    /// zero when there is none. A new relationship takes a larger number, so that it never
+    /// becomes the target of a reference that names no relationship.
+    pub(crate) fn relationship_ids(&self) -> u64 {
+        self.relationship_ids
     }
 
     /// Bytes of input consumed so far: the offset just past the last event.
@@ -153,9 +173,11 @@ impl<R: BufRead> Scanner<R> {
                     self.depth = depth;
                 }
                 declared_from = Some(self.namespaces.enter());
-                space = self
+                let relationship;
+                (space, relationship) = self
                     .namespaces
                     .check_element(element, self.max_attributes)?;
+                self.relationship_ids = self.relationship_ids.max(relationship.unwrap_or(0));
                 self.leave_pending = empty;
             }
             Event::End(_) => {
@@ -283,13 +305,17 @@ impl Namespaces {
     }
 
     /// Takes the element's namespace declarations, then checks every attribute: syntax,
-    /// repetition, prefixes and references. Returns the element's namespace.
+    /// repetition, prefixes and references. Returns the element's namespace and the
+    /// largest number `<n>` of an attribute that names a relationship `rId<n>`.
     fn check_element(
         &mut self,
         element: &BytesStart<'_>,
         max_attributes: usize,
-    ) -> Result<Space, XmlError> {
+    ) -> Result<(Space, Option<u64>), XmlError> {
         let mut keys = Keys::default();
+        // Prefixed attributes whose value reads as `rId<n>`, which are rare: their prefixes
+        // resolve once the element's declarations are in scope.
+        let mut numbered = Vec::new();
         for attribute in unchecked_attributes(element) {
             let attribute = attribute.map_err(malformed)?;
             let key = attribute.key.into_inner();
@@ -308,10 +334,19 @@ impl Namespaces {
                     space: Space::of(&uri),
                     uri: uri.into(),
                 });
-            } else if attribute.value.contains('&') {
-                attribute
-                    .normalized_value(XmlVersion::Implicit1_0)
-                    .map_err(malformed)?;
+            } else {
+                let value = if attribute.value.contains('&') {
+                    attribute
+                        .normalized_value(XmlVersion::Implicit1_0)
+                        .map_err(malformed)?
+                } else {
+                    Cow::Borrowed(&*attribute.value)
+                };
+                if let Some(number) = relationship_number(&value)
+                    && key.contains(':')
+                {
+                    numbered.push((key, number));
+                }
             }
         }
         // Prefixes resolve once the element's own declarations are in scope.
@@ -321,7 +356,13 @@ impl Namespaces {
                 self.resolve(key, true)?;
             }
         }
-        Ok(space)
+        let mut relationship = None;
+        for (key, number) in numbered {
+            if self.resolve(key, true)? == Space::OfficeRelationships {
+                relationship = relationship.max(Some(number));
+            }
+        }
+        Ok((space, relationship))
     }
 
     /// The namespace of a qualified name. An unprefixed attribute is in no namespace; an
@@ -400,6 +441,28 @@ impl<'a> Keys<'a> {
     fn names(&self) -> impl Iterator<Item = &'a str> + '_ {
         self.inline[..self.count].iter().chain(&self.extra).copied()
     }
+}
+
+/// The number `<n>` of a relationship id `rId<n>`, its `rId` compared ignoring ASCII case;
+/// one too large for `u64` reads as `u64::MAX`.
+#[inline]
+fn relationship_number(value: &str) -> Option<u64> {
+    let bytes = value.as_bytes();
+    if bytes.len() < 4 || !bytes[..3].eq_ignore_ascii_case(b"rid") {
+        return None;
+    }
+    let digits = &bytes[3..];
+    if !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    Some(
+        digits
+            .iter()
+            .try_fold(0u64, |number, &digit| {
+                number.checked_mul(10)?.checked_add(u64::from(digit - b'0'))
+            })
+            .unwrap_or(u64::MAX),
+    )
 }
 
 /// The prefix an attribute named `key` binds, if it is a namespace declaration: empty for
@@ -500,6 +563,38 @@ mod tests {
             scan("<a><a><a><a><a/></a></a></a></a>", 4),
             Err(XmlError::TooDeep { limit: 4 })
         );
+    }
+
+    /// The largest `rId<n>` an attribute in the relationships namespace names, under any
+    /// prefix, with a character reference or in another case; an id of another form or an
+    /// attribute of another namespace does not count, and a number too large for `u64`
+    /// counts as the largest there is.
+    #[test]
+    fn relationship_ids_are_read_from_relationship_attributes_only() {
+        let largest = |text: &str| {
+            let mut scanner = Scanner::new(text.as_bytes(), &Limits::default());
+            loop {
+                if matches!(scanner.next().expect("scans").event, Event::Eof) {
+                    return scanner.relationship_ids();
+                }
+            }
+        };
+        let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        assert_eq!(
+            largest(&format!(
+                "<a xmlns:r='{r}' xmlns:q='{r}' r:id='rId3'><b q:embed='RID7' c='rId90' r:x='rIdx'/>\
+                 <b xmlns:z='urn:z' z:id='rId80'/></a>"
+            )),
+            7
+        );
+        assert_eq!(largest(&format!("<a xmlns:r='{r}' r:id='&#114;Id5'/>")), 5);
+        assert_eq!(
+            largest(&format!(
+                "<a xmlns:r='{r}' r:id='rId99999999999999999999'/>"
+            )),
+            u64::MAX
+        );
+        assert_eq!(largest("<a id='rId4'/>"), 0);
     }
 
     #[test]

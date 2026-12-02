@@ -30,5 +30,8 @@ The first release, 0.1.0.
   is refused, so the file opens again under them.
 - Hidden text and the code of fields are left out of the text and flagged by
   `has_hidden_text`.
+- `insert_picture` puts a PNG, JPEG or GIF `Picture` inline after a fragment of text, and
+  `replace_picture` swaps the file behind a block's picture by its index, each with its
+  media part, relationship and content type; both are also `Edit`s.
 - Every error a call returns has a stable `code()` and a message that is complete on its
   own.

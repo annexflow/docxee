@@ -2,10 +2,13 @@
 
 use std::fmt;
 
+use std::borrow::Cow;
+
 use super::Document;
 use super::address::Address;
 use super::builtin_styles::ParagraphStyle;
 use super::format::Format;
+use super::picture::Picture;
 use crate::BatchError;
 
 /// A version of a document: zero when it is opened, one more after every applied edit or
@@ -71,6 +74,28 @@ pub enum Edit {
         /// The style to give it.
         style: ParagraphStyle,
     },
+    /// Insert a picture after the only occurrence of `after` in the block at `address`, as
+    /// [`Document::insert_picture`] does. Made with [`Edit::insert_picture`].
+    #[non_exhaustive]
+    InsertPicture {
+        /// The block to search.
+        address: Address,
+        /// The text the picture goes after; it must occur exactly once in the block.
+        after: String,
+        /// The picture to insert.
+        picture: Picture,
+    },
+    /// Replace the file of picture `index` of the block at `address`, as
+    /// [`Document::replace_picture`] does. Made with [`Edit::replace_picture`].
+    #[non_exhaustive]
+    ReplacePicture {
+        /// The block that holds the picture.
+        address: Address,
+        /// The picture's index among the block's pictures, from zero.
+        index: usize,
+        /// The new file: PNG, JPEG or GIF.
+        bytes: Vec<u8>,
+    },
 }
 
 impl Edit {
@@ -100,6 +125,25 @@ impl Edit {
     /// An edit that gives the paragraphs of the block at `address` the built-in `style`.
     pub fn set_paragraph_style(address: Address, style: ParagraphStyle) -> Self {
         Self::SetParagraphStyle { address, style }
+    }
+
+    /// An edit that inserts `picture` after `after` in the block at `address`.
+    pub fn insert_picture(address: Address, after: impl Into<String>, picture: Picture) -> Self {
+        Self::InsertPicture {
+            address,
+            after: after.into(),
+            picture,
+        }
+    }
+
+    /// An edit that replaces the file of picture `index` of the block at `address` with
+    /// `bytes`.
+    pub fn replace_picture(address: Address, index: usize, bytes: impl Into<Vec<u8>>) -> Self {
+        Self::ReplacePicture {
+            address,
+            index,
+            bytes: bytes.into(),
+        }
     }
 }
 
@@ -153,6 +197,21 @@ impl Document {
                 Edit::SetParagraphStyle { address, style } => {
                     self.set_paragraph_style_recorded(address, *style, &mut journal)
                 }
+                Edit::InsertPicture {
+                    address,
+                    after,
+                    picture,
+                } => self.insert_picture_recorded(address, after, picture, &mut journal),
+                Edit::ReplacePicture {
+                    address,
+                    index,
+                    bytes,
+                } => self.replace_picture_recorded(
+                    address,
+                    *index,
+                    Cow::Borrowed(bytes),
+                    &mut journal,
+                ),
             };
             if let Err(error) = result {
                 self.undo(journal);
