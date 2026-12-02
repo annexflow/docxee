@@ -50,10 +50,11 @@ Load the skill before the matching action:
 | `src/document/format.rs` | formatting of a fragment and its refusals: what may lie between its ends, runs split at its ends, run properties in schema order |
 | `src/document/paragraph_style.rs` | paragraph styles by built-in name: the style found in or added to the styles part, `w:pStyle` set on a block's paragraphs, and the refusals |
 | `src/document/builtin_styles.rs` | the catalogue of Word's built-in paragraph styles: names, usual ids and docxee's own definitions, for setting a style and for writing new documents |
+| `src/markdown.rs`, `src/markdown/` | new documents from Markdown, behind the `markdown` feature: `Document::from_markdown` and the length limit; the writer that streams parser events into the main part (`writer.rs`), runs and their look (`run.rs`), tables row by row (`table.rs`), and the parts around the main part (`package.rs`) ([ADR 0005](docs/adr/0005-markdown-written-as-it-is-parsed.md)) |
 | `src/error.rs`, `src/limits.rs` | public error types with their codes, and limits |
-| `tests/editing/` | round trips, replacement, formatting (`format.rs`), paragraph styles (`styles.rs`), block structure, hidden text, content between a fragment's ends (`inline.rs`), pictures (`pictures.rs`, and what a picture edit must leave alone in `picture_edges.rs`); `compare.rs` compares packages part by part |
-| `tests/hostile/` | under an allocation cap: ZIP bombs, deep nesting, DTDs and a large document (`main.rs`), archives (`container.rs`), markup (`markup.rs`) and relationships (`relationships.rs`) that two readers could read differently, and pictures that declare vast sizes or hide in large blocks (`pictures.rs`) |
-| `examples/measure.rs` | time and heap of each operation ([docs/performance.md](docs/performance.md)) |
+| `tests/editing/` | round trips, replacement, formatting (`format.rs`), paragraph styles (`styles.rs`), block structure, hidden text, content between a fragment's ends (`inline.rs`), pictures (`pictures.rs`, and what a picture edit must leave alone in `picture_edges.rs`), new documents from Markdown (`markdown.rs`); `compare.rs` compares packages part by part |
+| `tests/hostile/` | under an allocation cap: ZIP bombs, deep nesting, DTDs and a large document (`main.rs`), archives (`container.rs`), markup (`markup.rs`) and relationships (`relationships.rs`) that two readers could read differently, pictures that declare vast sizes or hide in large blocks (`pictures.rs`), and Markdown that would outgrow its text (`markdown.rs`) |
+| `examples/measure.rs` | time and heap of each operation, and of writing from Markdown with the feature on ([docs/performance.md](docs/performance.md)) |
 | `tests/fixtures/` | fixtures and how they were made ([README](tests/fixtures/README.md)); they ship in the package with the tests and examples |
 | `CHANGELOG.md` | what each release changes for users |
 | `docs/adr/` | why a decision was taken and what was rejected |
@@ -140,6 +141,15 @@ Load the skill before the matching action:
     copies of one picture one relationship, and refuses a document whose drawing ids
     repeat. `tests/editing/pictures.rs` and `tests/editing/picture_edges.rs` hold the
     cases.
+14. **Markdown is text, and costs what its text costs.** Raw HTML and anything that looks
+    like markup is written as escaped text, never as XML, and only an inline `<br>`
+    becomes a line break; only `http`, `https` and
+    `mailto` links become hyperlinks; nothing a text names is loaded. The text is bounded
+    by `Limits::max_markdown_bytes` before it is parsed, the writer holds no tree of its
+    own and stops at the first event past the part limit, nesting is indentation rather
+    than deeper XML, and a short table row ends early instead of being padded
+    ([ADR 0005](docs/adr/0005-markdown-written-as-it-is-parsed.md)).
+    `tests/editing/markdown.rs` and `tests/hostile/markdown.rs` hold the cases.
 
 ## Rules for changes
 
@@ -160,7 +170,8 @@ Load the skill before the matching action:
 ## Verification
 
 Run the [`check`](.agents/skills/check/SKILL.md) skill before finishing. CI
-(`.github/workflows/ci.yml`) runs formatting, clippy with `-D warnings`, tests on Linux,
-macOS and Windows (the README's example among the doc tests), docs, `cargo deny`, a build
-with the minimum supported Rust version, and the tests of the crate as it would be
-published, unpacked from `cargo package`.
+(`.github/workflows/ci.yml`) runs formatting, clippy with `-D warnings` with the default
+features and with all of them, tests on Linux, macOS and Windows with all features (the
+README's example among the doc tests), docs, `cargo deny`, a build with the minimum
+supported Rust version, and the tests of the crate as it would be published, unpacked
+from `cargo package`.

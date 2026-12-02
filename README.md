@@ -24,7 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 **Status:** early. The API is `0.x` and will change. It reads the block structure and
 text, searches it, replaces and formats text inside blocks, sets paragraph styles, and
 inserts and replaces pictures, one edit at a time or in atomic batches checked against a
-revision.
+revision. With the `markdown` feature it also writes a new document from Markdown.
 
 ## How it differs
 
@@ -119,6 +119,19 @@ besides its archive. See [docs/performance.md](docs/performance.md).
   and its content type are added by splicing; a media part nothing names anymore is left
   out of the saved file, with its `Override`. A picture that Word shows from a second
   file, such as an SVG version, is refused rather than half replaced.
+- **Write a new document from Markdown.** With the `markdown` feature,
+  `Document::from_markdown` writes a document from CommonMark with tables and
+  strikethrough and opens it for editing. Headings take Word's built-in heading styles,
+  links to the web and to mail become hyperlinks, list markers are text, list items are
+  indented and quotes carry a bar on their left; a picture becomes its description, and
+  raw HTML other than an inline `<br>` stays text.
+  The text is written straight into the main part as it is parsed, without a tree of
+  its own, and a text longer than the limit is refused before it is parsed.
+
+  ```toml
+  [dependencies]
+  docxee = { version = "0.1", features = ["markdown"] }
+  ```
 - **Apply batches against a revision.** `apply(revision, edits)` applies all edits or none,
   and refuses a batch planned against an older revision of the document, so addresses
   read earlier cannot land on blocks that moved.
@@ -132,18 +145,14 @@ besides its archive. See [docs/performance.md](docs/performance.md).
 - Track its own edits as revisions. Replacements are applied directly; text inside existing
   tracked changes can be replaced only when the fragment stays within one change.
 - Read or edit headers, footers, footnotes, endnotes, comments or text boxes yet.
-- Create documents from scratch yet.
+- Create documents from scratch, other than from Markdown.
 - Open encrypted documents, or XML parts that are not UTF-8.
 - Validate a document against the OOXML schemas.
 
 ## Plan
 
 Every kind of edit goes through one editing core
-([ADR 0004](docs/adr/0004-one-editing-core.md)), so these come side by side:
-
-- Writing a new document from Markdown, moved in from the first consumer's codebase.
-
-Then, in order:
+([ADR 0004](docs/adr/0004-one-editing-core.md)). Next, in order:
 
 1. Inserting and deleting blocks, with new blocks written from Markdown.
 2. Tables: rows, cells, their text and simple properties.
@@ -158,14 +167,19 @@ are checked before the work they guard, and the hostile-input suite
 attribute and namespace floods, and packages built to be read differently by another
 reader, under an allocation cap that aborts the test run if decompression or parsing
 outgrows it.
-The same suite holds a large document to the size of its main part.
+The same suite holds a large document to the size of its main part, and, with the
+`markdown` feature, a new document to the length of its Markdown text: a text past the
+limit is refused before it is parsed, the writer stops at the part limit, and no table,
+link or nesting makes the output grow more than in proportion to the text, or the XML
+deeper.
 
 ## Development
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
+cargo clippy --all-targets --all-features --locked -- -D warnings
+cargo test --all-features --locked
 cargo deny --locked check
 ```
 
@@ -178,7 +192,9 @@ DOCXEE_CORPUS=~/docx-corpus cargo test --test editing roundtrip
 
 `cargo run --example outline -- file.docx` prints the blocks of a document;
 `cargo run --example replace -- in.docx out.docx p2 "old" "new"` performs one replacement;
-`cargo run --release --example measure` measures time and memory of each operation.
+`cargo run --features markdown --example markdown -- in.md out.docx` writes a new document
+from Markdown; `cargo run --release --example measure` measures time and memory of each
+operation.
 
 Why the crate is built this way, and what was tried first: [docs/adr](docs/adr/).
 
