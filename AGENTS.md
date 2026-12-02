@@ -11,8 +11,10 @@ the repository — code, comments, documentation, commit messages — is in Engl
 
 Start with the [README](README.md) (what the crate does and does not do, and the plan),
 [ADR 0001](docs/adr/0001-xml-trees-of-touched-paragraphs.md) (why it indexes the main part and
-parses only the paragraphs an edit touches) and
-[ADR 0003](docs/adr/0003-edits-refuse-what-they-would-move.md) (what an edit may change). Time and memory: [docs/performance.md](docs/performance.md).
+parses only the paragraphs an edit touches),
+[ADR 0003](docs/adr/0003-edits-refuse-what-they-would-move.md) (what an edit may change) and
+[ADR 0004](docs/adr/0004-one-editing-core.md) (the one path every kind of edit takes). Time
+and memory: [docs/performance.md](docs/performance.md).
 
 ## Local skills (`.agents/skills/`)
 
@@ -28,9 +30,11 @@ Load the skill before the matching action:
 
 | Path | What it owns |
 |---|---|
-| `src/package.rs`, `src/package/` | the ZIP container: limits on open, lazy reads, raw copy on save; `directory.rs` reads the declared entry count and counts the directory records from the bytes |
+| `src/package.rs`, `src/package/` | the ZIP container: limits on open, lazy reads, raw copy on save, a written part in its place and a new one after the last entry; `directory.rs` reads the declared entry count and counts the directory records from the bytes |
 | `src/xml.rs`, `src/xml/` | the streaming scanner (`scan.rs`: namespaces, depth, DTD, references) and the serializer (`serialize.rs`) |
-| `src/document.rs` | opening through the package relationships, saving by splicing edited paragraphs into the streamed main part |
+| `src/document.rs` | opening through the package relationships, saving by splicing edited paragraphs into the streamed main part and writing edited parts |
+| `src/document/edit.rs` | the editing core: a paragraph edited through its tree with the checks every kind of edit shares, and the journal a batch undoes |
+| `src/document/parts.rs` | parts other than the main part, read and replaced or added whole |
 | `src/document/index.rs` | the one streaming pass: block structure, paragraph ranges, scopes and text |
 | `src/document/names.rs` | interned element and attribute names, and the rules both readings of a paragraph share: what hides text, how a field character moves between code and result |
 | `src/document/address.rs` | the address grammar `p1`, `t1.r2.c3`, `sdt1.p2` |
@@ -60,8 +64,9 @@ Load the skill before the matching action:
    round-trip suite rewrites every paragraph of the fixtures and compares every element,
    attribute, declaration and text event with an independent parser; it is the guard for
    this rule.
-3. **No whole part in memory, and no tree of one.** The main part is indexed straight from
-   the decompressor; only the paragraph an edit changes becomes a tree. A tree takes about
+3. **No whole main part in memory, and no tree of one.** The main part is indexed straight
+   from the decompressor; only the paragraph an edit changes becomes a tree. Other parts
+   an edit changes (styles, relationships, content types, media) are held whole. A tree takes about
    fifteen times the XML it holds; the large-document test in `tests/hostile` caps memory
    at the size of the part and fails if either comes back.
 4. **The streamed text and the tree text read a paragraph the same way.** Fragments are
@@ -72,10 +77,13 @@ Load the skill before the matching action:
    parses the directory, reading stops one byte past the declared size, and the scanner
    checks depth, DTDs, attribute counts, attributes and references before anything is
    built from a part.
-6. **A refused edit changes nothing, and a refused batch neither.** Every check happens
-   before the first mutation of the tree, and the tree is discarded on refusal. A batch
-   records what each edit overwrote and undoes it, latest first, when a later edit is
-   refused; the revision moves only when the whole batch applied.
+6. **A refused edit changes nothing, and a refused batch neither.** A paragraph edit goes
+   through `Document::edit_paragraph`, which writes nothing until every check passed; the
+   tree is discarded on refusal. A batch records what each edit overwrote, paragraphs and
+   parts alike, and undoes it, latest first, when a later edit is refused; a public edit
+   method is a batch of one (`Document::run_alone`). The revision moves only when the
+   whole edit or batch applied. What the core leaves to each kind of edit is listed in
+   [ADR 0004](docs/adr/0004-one-editing-core.md).
 7. **The serializer writes tab, line feed and carriage return in attributes, and carriage
    return in text, as character references.** Written literally, a parser reads spaces.
 8. **Hidden text stays hidden.** Runs hidden by `w:vanish` or `w:specVanish`, their
@@ -101,7 +109,8 @@ Load the skill before the matching action:
 11. **An edit changes the text it names and nothing else.** Content between a fragment's
     ends that is not text refuses the edit instead of moving after the new text, the text
     around the fragment in a reused `w:t` is kept as written, and an edited paragraph that
-    would not read as before + replacement + after is refused
+    would not read as the edit says (for a replacement, before + replacement + after) is
+    refused
     ([ADR 0003](docs/adr/0003-edits-refuse-what-they-would-move.md)). A new kind of inline
     element is refused by default; making it pass is a decision, with a test in
     `tests/editing/inline.rs`.

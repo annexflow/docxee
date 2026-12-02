@@ -5,7 +5,7 @@ use std::io::{self, Cursor, Read, Write};
 use std::iter::FusedIterator;
 
 use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipArchive, ZipWriter};
+use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter};
 
 use crate::error::ArchiveError;
 use crate::{Limits, OpenError, ReadError, SaveError};
@@ -31,6 +31,8 @@ use crate::{Limits, OpenError, ReadError, SaveError};
 pub struct Package {
     source: Vec<u8>,
     entries: Vec<Entry>,
+    /// Sum of the decompressed sizes the archive declares.
+    total: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -85,8 +87,12 @@ impl Package {
                 distinct: count,
             });
         }
-        let entries = read_directory(&mut archive, limits)?;
-        Ok(Self { source, entries })
+        let (entries, total) = read_directory(&mut archive, limits)?;
+        Ok(Self {
+            source,
+            entries,
+            total,
+        })
     }
 
     /// Names of the parts in archive order, without a leading `/`.
@@ -115,7 +121,7 @@ impl Package {
     /// Writes the package back, every entry copied from the source archive as the type's
     /// documentation describes.
     pub fn save(&self) -> Result<Vec<u8>, SaveError> {
-        self.write(None::<(&str, fn(&mut dyn Write) -> io::Result<()>)>)
+        self.save_with(Vec::new())
     }
 
     /// Canonical name of a part: the spelling the archive uses.
@@ -123,25 +129,25 @@ impl Package {
         self.entry(name).map(|entry| entry.name.as_str())
     }
 
-    /// Writes the package back with the part `name` (a canonical name) written anew by
-    /// `content`; every other entry is copied without recompression.
-    pub(crate) fn save_replacing(
+    /// Writes the package back with `parts` written anew; every other entry is copied
+    /// without recompression.
+    ///
+    /// A part the package has, matched ignoring ASCII case, is written in its place in
+    /// the archive under its own spelling, keeping its time and permissions. A name the
+    /// package lacks is a new part, written after the last entry in the order given and
+    /// dated 1980-01-01, as Word dates its parts. Every written part is deflated. New
+    /// names must differ from each other in more than case.
+    pub(crate) fn save_with(
         &self,
-        name: &str,
-        content: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+        mut parts: Vec<(&str, Content<'_>)>,
     ) -> Result<Vec<u8>, SaveError> {
-        self.write(Some((name, content)))
-    }
-
-    fn write<F>(&self, mut replaced: Option<(&str, F)>) -> Result<Vec<u8>, SaveError>
-    where
-        F: FnOnce(&mut dyn Write) -> io::Result<()>,
-    {
         let mut archive =
             ZipArchive::new(Cursor::new(self.source.as_slice())).map_err(ArchiveError::zip)?;
-        // Room for a main part that compresses a little worse than before: a buffer that
-        // has to grow doubles and holds the old copy while it does.
-        let capacity = self.source.len() + self.source.len() / 16 + 64 * 1024;
+        // Room for a main part that compresses a little worse than before, and for the
+        // parts held in memory: a buffer that has to grow doubles and holds the old copy
+        // while it does.
+        let held: usize = parts.iter().map(|(_, content)| content.len()).sum();
+        let capacity = self.source.len() + self.source.len() / 16 + held + 64 * 1024;
         let mut writer = ZipWriter::new(Cursor::new(Vec::with_capacity(capacity)));
         writer
             .set_raw_comment(archive.comment().into())
@@ -150,16 +156,18 @@ impl Package {
             let source = archive
                 .by_index_raw(entry.index)
                 .map_err(ArchiveError::zip)?;
-            let content = match replaced.take() {
-                Some((name, content)) if name == entry.name => content,
-                other => {
-                    replaced = other;
-                    writer.raw_copy_file(source).map_err(ArchiveError::zip)?;
-                    continue;
-                }
+            let replaced = parts.iter().position(|(name, _)| {
+                !entry.is_dir
+                    && entry
+                        .name
+                        .eq_ignore_ascii_case(name.trim_start_matches('/'))
+            });
+            let Some(at) = replaced else {
+                writer.raw_copy_file(source).map_err(ArchiveError::zip)?;
+                continue;
             };
-            let mut options =
-                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            let (_, content) = parts.remove(at);
+            let mut options = deflated();
             if let Some(time) = source.last_modified() {
                 options = options.last_modified_time(time);
             }
@@ -170,7 +178,22 @@ impl Package {
             writer
                 .start_file(entry.name.as_str(), options)
                 .map_err(ArchiveError::zip)?;
-            content(&mut writer).map_err(ArchiveError::io)?;
+            content.write(&mut writer).map_err(ArchiveError::io)?;
+        }
+        debug_assert!(
+            parts
+                .iter()
+                .enumerate()
+                .all(|(index, (name, _))| parts[..index]
+                    .iter()
+                    .all(|(other, _)| !other.eq_ignore_ascii_case(name))),
+            "new part names differ in more than case"
+        );
+        for (name, content) in parts {
+            writer
+                .start_file(name.trim_start_matches('/'), deflated())
+                .map_err(ArchiveError::zip)?;
+            content.write(&mut writer).map_err(ArchiveError::io)?;
         }
         let output = writer.finish().map_err(ArchiveError::zip)?;
         Ok(output.into_inner())
@@ -233,6 +256,25 @@ impl Package {
     pub(crate) fn declared_size(&self, name: &str) -> Option<u64> {
         self.entry(name).map(|entry| entry.size)
     }
+
+    /// Number of entries, directories included, as [`Limits::max_parts`] counts them.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used by part edits, which no edit uses yet")
+    )]
+    pub(crate) fn entry_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Sum of the decompressed sizes the archive declares, as
+    /// [`Limits::max_total_bytes`] counts it.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used by part edits, which no edit uses yet")
+    )]
+    pub(crate) fn declared_total(&self) -> u64 {
+        self.total
+    }
 }
 
 /// Names of the parts of a package, in archive order; see [`Package::part_names`].
@@ -261,11 +303,49 @@ impl DoubleEndedIterator for PartNames<'_> {
 
 impl FusedIterator for PartNames<'_> {}
 
-/// Reads names and declared sizes of all entries without decompressing any of them.
+/// What saving writes as a part; see `Package::save_with`.
+pub(crate) enum Content<'a> {
+    /// The part's bytes, held in memory.
+    Bytes(&'a [u8]),
+    /// Writes the part's bytes as a stream, for a part too large to hold.
+    Stream(Box<StreamPart<'a>>),
+}
+
+/// Writes the bytes of a streamed part.
+pub(crate) type StreamPart<'a> = dyn FnOnce(&mut dyn Write) -> io::Result<()> + 'a;
+
+impl Content<'_> {
+    /// Bytes held in memory, or zero for a stream.
+    fn len(&self) -> usize {
+        match self {
+            Self::Bytes(bytes) => bytes.len(),
+            Self::Stream(_) => 0,
+        }
+    }
+
+    fn write(self, out: &mut dyn Write) -> io::Result<()> {
+        match self {
+            Self::Bytes(bytes) => out.write_all(bytes),
+            Self::Stream(write) => write(out),
+        }
+    }
+}
+
+/// Options of a part written anew: deflated, dated 1980-01-01. The date is set rather
+/// than left to `zip`, whose default becomes the current time when another crate in the
+/// build turns on its `time` feature.
+fn deflated() -> SimpleFileOptions {
+    SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .last_modified_time(DateTime::default())
+}
+
+/// Reads names and declared sizes of all entries without decompressing any of them, and
+/// the sum of the sizes.
 fn read_directory(
     archive: &mut ZipArchive<Cursor<&[u8]>>,
     limits: &Limits,
-) -> Result<Vec<Entry>, OpenError> {
+) -> Result<(Vec<Entry>, u64), OpenError> {
     let mut entries = Vec::with_capacity(archive.len());
     let mut seen = HashSet::with_capacity(archive.len());
     let mut total: u64 = 0;
@@ -297,5 +377,93 @@ fn read_directory(
             limit: limits.max_total_bytes(),
         });
     }
-    Ok(entries)
+    Ok((entries, total))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An archive whose entries carry a time and permissions that a written part must
+    /// keep, one of them stored rather than deflated.
+    fn archive() -> Vec<u8> {
+        let time = DateTime::from_date_and_time(2026, 12, 2, 10, 30, 0).expect("a valid time");
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, method, content) in [
+            ("[Content_Types].xml", CompressionMethod::Deflated, "types"),
+            ("word/document.xml", CompressionMethod::Deflated, "document"),
+            ("docProps/app.xml", CompressionMethod::Stored, "app"),
+        ] {
+            let options = SimpleFileOptions::default()
+                .compression_method(method)
+                .last_modified_time(time)
+                .unix_permissions(0o600);
+            writer.start_file(name, options).expect("starts an entry");
+            writer
+                .write_all(content.as_bytes())
+                .expect("writes an entry");
+        }
+        writer.finish().expect("finishes").into_inner()
+    }
+
+    #[test]
+    fn a_written_part_keeps_its_place_and_a_new_part_comes_last() {
+        let source = archive();
+        let package = Package::open(source.clone()).expect("opens");
+        let saved = package
+            .save_with(vec![
+                ("/WORD/Document.xml", Content::Bytes(b"edited")),
+                ("word/media/image1.png", Content::Bytes(b"picture")),
+                (
+                    "customXml/item1.xml",
+                    Content::Stream(Box::new(|out: &mut dyn Write| out.write_all(b"item"))),
+                ),
+            ])
+            .expect("saves");
+
+        let mut before = ZipArchive::new(Cursor::new(source.as_slice())).expect("reads");
+        let mut after = ZipArchive::new(Cursor::new(saved.as_slice())).expect("reads");
+        let reopened = Package::open(saved.clone()).expect("reopens");
+        assert_eq!(
+            reopened.part_names().collect::<Vec<_>>(),
+            [
+                "[Content_Types].xml",
+                "word/document.xml",
+                "docProps/app.xml",
+                "word/media/image1.png",
+                "customXml/item1.xml",
+            ]
+        );
+        // Deflating the same bytes again would give the same method, CRC and size; only
+        // the compressed bytes show a copy.
+        let raw = |archive: &mut ZipArchive<Cursor<&[u8]>>, index| {
+            let mut entry = archive.by_index_raw(index).expect("an entry");
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).expect("reads raw");
+            (entry.compression(), entry.crc32(), bytes)
+        };
+        for index in [0, 2] {
+            let (old, new) = (raw(&mut before, index), raw(&mut after, index));
+            assert_eq!(old, new, "entry {index} is copied as stored");
+        }
+        let old = before.by_index_raw(1).expect("an entry");
+        let new = after.by_index_raw(1).expect("an entry");
+        assert_eq!(new.last_modified(), old.last_modified());
+        assert_eq!(new.unix_mode(), old.unix_mode());
+        drop((old, new));
+        for index in [3, 4] {
+            let new = after.by_index_raw(index).expect("an entry");
+            assert_eq!(new.compression(), CompressionMethod::Deflated);
+            assert_eq!(new.last_modified(), Some(DateTime::default()));
+        }
+
+        for (name, content) in [
+            ("word/document.xml", "edited"),
+            ("docProps/app.xml", "app"),
+            ("word/media/image1.png", "picture"),
+            ("customXml/item1.xml", "item"),
+        ] {
+            assert_eq!(reopened.read_part(name).expect("reads"), content.as_bytes());
+        }
+    }
 }
