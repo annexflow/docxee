@@ -9,6 +9,8 @@
 
 mod archive;
 mod container;
+#[cfg(feature = "markdown")]
+mod markdown;
 mod markup;
 mod pictures;
 mod relationships;

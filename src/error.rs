@@ -105,6 +105,17 @@ pub enum OpenError {
         /// Name of the main part.
         name: String,
     },
+    /// A Markdown text to write a new document from is longer than
+    /// [`Limits::max_markdown_bytes`](crate::Limits::max_markdown_bytes). It is refused
+    /// before it is parsed.
+    #[error("the Markdown text is {size} bytes, more than the limit of {limit}")]
+    #[non_exhaustive]
+    MarkdownTooLarge {
+        /// Length of the text.
+        size: u64,
+        /// The limit in force.
+        limit: u64,
+    },
     /// An XML part could not be parsed safely.
     #[error("part {name}: {error}")]
     #[non_exhaustive]
@@ -486,6 +497,7 @@ impl OpenError {
             Self::NoMainDocument => "no_main_document",
             Self::AmbiguousRelationship { .. } => "ambiguous_relationship",
             Self::NotWordDocument { .. } => "not_word_document",
+            Self::MarkdownTooLarge { .. } => "markdown_too_large",
             Self::Xml { error, .. } => error.code(),
         }
     }
@@ -683,6 +695,7 @@ mod tests {
             OpenError::NotWordDocument {
                 name: String::new(),
             },
+            OpenError::MarkdownTooLarge { size: 0, limit: 0 },
         ];
         // A new variant stops this match compiling: add it to the list above, then here.
         for error in &all {
@@ -698,6 +711,7 @@ mod tests {
                 | OpenError::NoMainDocument
                 | OpenError::AmbiguousRelationship { .. }
                 | OpenError::NotWordDocument { .. }
+                | OpenError::MarkdownTooLarge { .. }
                 // Its codes are those of `XmlError`, listed on their own.
                 | OpenError::Xml { .. } => {}
             }
@@ -907,6 +921,7 @@ mod tests {
                 "no_main_document",
                 "ambiguous_relationship",
                 "not_word_document",
+                "markdown_too_large",
                 "xml_not_utf8",
                 "xml_dtd",
                 "xml_too_deep",

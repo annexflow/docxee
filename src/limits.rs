@@ -2,7 +2,9 @@
 ///
 /// Every check runs before the work it guards: part sizes and the part count are read from
 /// the archive directory before anything is decompressed, and the XML depth is checked by a
-/// streaming pass before a part becomes a tree.
+/// streaming pass before a part becomes a tree. With the `markdown` feature, the length of
+/// a Markdown text is checked before it is parsed, and the parts written from it are held
+/// to the same bounds as the parts of a package that is opened.
 ///
 /// ```
 /// let limits = docxee::Limits::default().with_max_part_bytes(8 * 1024 * 1024);
@@ -15,6 +17,7 @@ pub struct Limits {
     max_parts: usize,
     max_xml_depth: usize,
     max_attributes: usize,
+    max_markdown_bytes: u64,
 }
 
 impl Limits {
@@ -32,6 +35,14 @@ impl Limits {
     /// included: 512. Word's busiest element, the root of the main part, declares a few
     /// dozen namespaces.
     pub const DEFAULT_MAX_ATTRIBUTES: usize = 512;
+    /// Longest Markdown text a new document is written from: 256 KiB.
+    ///
+    /// Parsing holds the structure of the whole text, which takes up to about 150 times the
+    /// text when nearly every character is markup, such as `*a* ` over and over: about
+    /// 36 MiB at this length. Prose takes between twice and ten times its size, more with
+    /// lists and tables, and 256 KiB of it is 50 to 85 pages. A caller that trusts its
+    /// text, or takes the longest answers a model gives, raises the limit.
+    pub const DEFAULT_MAX_MARKDOWN_BYTES: u64 = 256 * 1024;
 
     /// Largest decompressed size of one part, in bytes.
     pub fn max_part_bytes(&self) -> u64 {
@@ -56,6 +67,11 @@ impl Limits {
     /// Most attributes accepted on one element of a parsed XML part.
     pub fn max_attributes(&self) -> usize {
         self.max_attributes
+    }
+
+    /// Longest Markdown text accepted to write a new document from, in bytes.
+    pub fn max_markdown_bytes(&self) -> u64 {
+        self.max_markdown_bytes
     }
 
     /// Returns these limits with another bound on the size of one part.
@@ -92,6 +108,13 @@ impl Limits {
         self.max_attributes = attributes;
         self
     }
+
+    /// Returns these limits with another bound on the length of a Markdown text.
+    #[must_use]
+    pub fn with_max_markdown_bytes(mut self, bytes: u64) -> Self {
+        self.max_markdown_bytes = bytes;
+        self
+    }
 }
 
 impl Default for Limits {
@@ -102,6 +125,7 @@ impl Default for Limits {
             max_parts: Self::DEFAULT_MAX_PARTS,
             max_xml_depth: Self::DEFAULT_MAX_XML_DEPTH,
             max_attributes: Self::DEFAULT_MAX_ATTRIBUTES,
+            max_markdown_bytes: Self::DEFAULT_MAX_MARKDOWN_BYTES,
         }
     }
 }

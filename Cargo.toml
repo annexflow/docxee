@@ -23,7 +23,13 @@ include = [
     "/LICENSE-APACHE",
 ]
 
+[features]
+# `Document::from_markdown`: a new document written from Markdown.
+markdown = ["dep:pulldown-cmark"]
+
 [dependencies]
+# CommonMark events for the `markdown` feature, without the HTML renderer.
+pulldown-cmark = { version = "0.13.6", default-features = false, optional = true }
 # Streaming pass before the tree: depth limit and DTD refusal.
 quick-xml = "0.42.0"
 thiserror = "2.0.21"
@@ -40,6 +46,13 @@ crc32fast = "1.5.6"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 # Peak heap per phase in `examples/measure.rs`.
 peak_alloc = "0.3.0"
+
+[[example]]
+name = "markdown"
+required-features = ["markdown"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [lints.rust]
 unsafe_code = "forbid"

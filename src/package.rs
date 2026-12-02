@@ -336,7 +336,7 @@ impl Content<'_> {
 /// Options of a part written anew: deflated, dated 1980-01-01. The date is set rather
 /// than left to `zip`, whose default becomes the current time when another crate in the
 /// build turns on its `time` feature.
-fn deflated() -> SimpleFileOptions {
+pub(crate) fn deflated() -> SimpleFileOptions {
     SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
         .last_modified_time(DateTime::default())

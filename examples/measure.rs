@@ -3,11 +3,14 @@
 //! ```sh
 //! cargo run --release --example measure                 # synthetic documents
 //! cargo run --release --example measure -- big.docx     # one real document
+//! cargo run --release --example measure --features markdown   # and new ones from Markdown
 //! ```
 //!
 //! For every phase it prints the wall time, the peak heap above what was held when the
 //! phase started, and the heap the phase leaves held. Synthetic documents carry a
-//! 16 MiB incompressible image part next to the main part, as scanned contracts do.
+//! 16 MiB incompressible image part next to the main part, as scanned contracts do. With
+//! the `markdown` feature it also writes new documents from Markdown as long as the
+//! default limit allows.
 
 use std::io::{Cursor, Write};
 use std::time::Instant;
@@ -29,6 +32,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let bytes = synthetic(paragraphs, 16 << 20);
                 measure(&format!("synthetic, {paragraphs} paragraphs"), bytes)?;
             }
+            #[cfg(feature = "markdown")]
+            markdown()?;
         }
     }
     Ok(())
@@ -41,10 +46,7 @@ fn measure(name: &str, bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>>
         bytes.len() as f64 / MIB,
         main_size as f64 / MIB
     );
-    println!(
-        "  {:<10} {:>9} {:>12} {:>12}",
-        "phase", "time ms", "peak MiB", "held MiB"
-    );
+    header();
     let limits = Limits::default()
         .with_max_part_bytes(1 << 30)
         .with_max_total_bytes(1 << 30);
@@ -87,6 +89,50 @@ fn measure(name: &str, bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>>
     let saved = phase("save", || document.save())?;
     drop(saved);
     Ok(())
+}
+
+/// Writes new documents from Markdown up to the default limit on its length: prose, as a
+/// model writes a contract, and text that is markup in nearly every character, the
+/// parser's worst case.
+#[cfg(feature = "markdown")]
+fn markdown() -> Result<(), Box<dyn std::error::Error>> {
+    let limit = usize::try_from(Limits::DEFAULT_MAX_MARKDOWN_BYTES)?;
+    let mut prose = String::new();
+    for section in 1.. {
+        let next = format!(
+            concat!(
+                "## {section}. Delivery\n\n",
+                "The supplier shall deliver the goods **within thirty days** of the order, ",
+                "at its own cost and risk, as the [terms](https://example.com/terms) set out.\n\n",
+                "- the goods are packed;\n- the invoice is attached.\n\n",
+                "| Item | Sum |\n|---|--:|\n| Rent | 50 000 |\n\n"
+            ),
+            section = section
+        );
+        if prose.len() + next.len() > limit {
+            break;
+        }
+        prose.push_str(&next);
+    }
+    let markup = "*a* ".repeat(limit / 4);
+    for (name, text) in [
+        ("Markdown prose", prose),
+        ("Markdown, markup in every character", markup),
+    ] {
+        println!("\n{name}: {:.1} MiB", text.len() as f64 / MIB);
+        header();
+        let document = phase("write", || Document::from_markdown(&text))?;
+        let saved = phase("save", || document.save())?;
+        println!("  main part {:.1} MiB", main_part_size(&saved) as f64 / MIB);
+    }
+    Ok(())
+}
+
+fn header() {
+    println!(
+        "  {:<10} {:>9} {:>12} {:>12}",
+        "phase", "time ms", "peak MiB", "held MiB"
+    );
 }
 
 /// Runs one phase and prints its time, peak heap and the heap it leaves held.
