@@ -91,7 +91,9 @@ besides its archive. See [docs/performance.md](docs/performance.md).
   change, a hyperlink, ruby, inline markup, a page break or alternate content. And it is
   refused when the fragment has content between its ends that is not text, such as a
   symbol, a picture, a formula or a note reference, since replacing would move that
-  content. An edit that would change the text anywhere else is refused as well. See
+  content, and when a `w:t` it touches holds anything but text, such as an XML comment,
+  which writing the text anew would drop. An edit that would change the text anywhere
+  else is refused as well. See
   [ADR 0003](docs/adr/0003-edits-refuse-what-they-would-move.md).
 - **Format a fragment, and only it.** `format_text` turns bold, italic, a single
   underline or strikethrough on or off for a fragment found as `replace_text` finds it.

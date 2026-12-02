@@ -98,6 +98,75 @@ fn content_between_the_ends_that_is_not_text_refuses_the_edit() {
     }
 }
 
+/// One end of each fragment sits in a wrapper docxee does not know and the other outside
+/// it, or a `w:t` the fragment touches holds more than text. Replacing used to pull the
+/// new text into the wrapper when the fragment left it, and to drop what such a `w:t`
+/// held besides its text, as it was written anew or removed.
+#[test]
+fn a_wrapper_left_or_a_text_element_holding_more_than_text_refuses_the_edit() {
+    let cases = [
+        (
+            r#"<x:wrap><w:r><w:t>ab</w:t></w:r></x:wrap><w:r><w:t>cd</w:t></w:r>"#,
+            "bc",
+        ),
+        (
+            r#"<w:r><w:t>ab</w:t></w:r><x:wrap><w:r><w:t>cd</w:t></w:r></x:wrap>"#,
+            "bc",
+        ),
+        (r#"<w:r><w:t>ab<x:y k="1"/>cd</w:t></w:r>"#, "bc"),
+        (r#"<w:r><w:t>ab<!-- note -->cd</w:t></w:r>"#, "a"),
+        (
+            r#"<w:r><w:t>ab</w:t></w:r><w:r><w:t>c<?mark here?>d</w:t></w:r><w:r><w:t>ef</w:t></w:r>"#,
+            "bcde",
+        ),
+    ];
+    for (runs, fragment) in cases {
+        let mut document = open(&format!("<w:p>{runs}</w:p>"));
+        let before = saved_main(&document);
+        let error = document
+            .replace_text(&p1(), fragment, "XY")
+            .expect_err(runs);
+        assert!(
+            matches!(
+                error,
+                EditError::CutsBoundary {
+                    boundary: Boundary::InlineContent,
+                    ..
+                }
+            ),
+            "{runs}: {error:?}"
+        );
+        assert!(!document.is_edited(), "{runs}");
+        assert_eq!(saved_main(&document), before, "{runs}");
+    }
+}
+
+/// A wrapper docxee does not know that holds both ends of the fragment, and a `w:t`
+/// holding more than text that the fragment does not touch, let the edit through and stay
+/// as they were.
+#[test]
+fn a_wrapper_around_the_whole_fragment_or_an_untouched_text_element_is_kept() {
+    let cases = [
+        (
+            r#"<x:wrap><w:r><w:t>ab</w:t></w:r><w:r><w:t>cd</w:t></w:r></x:wrap>"#,
+            "<x:wrap><w:r><w:t>aXY</w:t></w:r><w:r><w:t>d</w:t></w:r></x:wrap>",
+        ),
+        (
+            r#"<w:r><w:t>ab<!-- note -->cd</w:t></w:r><w:r><w:t>ef</w:t></w:r>"#,
+            "<w:r><w:t>ab<!-- note -->cd</w:t></w:r><w:r><w:t>XY</w:t></w:r>",
+        ),
+    ];
+    for (runs, expected) in cases {
+        let mut document = open(&format!("<w:p>{runs}</w:p>"));
+        let fragment = if runs.contains("x:wrap") { "bc" } else { "ef" };
+        document
+            .replace_text(&p1(), fragment, "XY")
+            .unwrap_or_else(|error| panic!("{runs}: {error}"));
+        let saved = saved_main(&document);
+        assert!(saved.contains(&format!("<w:p>{expected}</w:p>")), "{saved}");
+    }
+}
+
 /// Text beside such content, inside one part of a ruby, or across a plain line break,
 /// proofing marks and rendering marks edits as before.
 #[test]

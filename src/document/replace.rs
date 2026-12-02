@@ -29,9 +29,9 @@ impl Document {
     /// The edit is refused, and the document left unchanged, when the fragment is empty,
     /// is absent, occurs more than once (overlapping occurrences count, as
     /// [`Document::find`] reports them), or would cut a [`Boundary`]: a field, a bookmark,
-    /// a link, a page break, or anything else between its ends that is not text, such as
-    /// a symbol, a picture or a note reference. Replacing would move such content or lose
-    /// what it is. An edit that would change the paragraph's text anywhere but in the
+    /// a link, a page break, or anything else that is not text between its ends or inside
+    /// the text elements it touches, such as a symbol, a picture, a note reference or an
+    /// XML comment. Replacing would move such content or lose what it is. An edit that would change the paragraph's text anywhere but in the
     /// fragment is refused as [`EditError::MalformedBlock`], and one that would grow the
     /// main part or the package past the [`Limits`](crate::Limits) the document was opened
     /// with as [`EditError::UnusablePart`], so that the saved file opens again.
@@ -142,10 +142,11 @@ impl ParagraphTree {
     /// A fragment cuts a break that is more than a line break, and alternate content,
     /// whose other branch it could not change. It cuts a wrapper (field, content control,
     /// tracked change, hyperlink, inline markup, ruby) when its ends sit in different
-    /// wrappers. Between its ends it cuts hidden text, which would stay while the visible
-    /// text around it moved; a marker (field character, bookmark, comment, permission
-    /// range, the start of a wrapper); and any other element that is not text, which would
-    /// end up after the new text.
+    /// wrappers, or leaves a wrapper docxee does not know. It cuts anything but text inside
+    /// a touched item, which is written anew or removed. Between its ends it cuts hidden
+    /// text, which would stay while the visible text around it moved; a marker (field
+    /// character, bookmark, comment, permission range, the start of a wrapper); and any
+    /// other element that is not text, which would end up after the new text.
     fn cut_boundary(&self, touched: &[Item], visibility: Visibility<'_>) -> Option<Boundary> {
         let (Some(first), Some(last)) = (touched.first(), touched.last()) else {
             return None;
@@ -185,6 +186,22 @@ impl ParagraphTree {
                 return Some(boundary);
             }
         }
+        // Every touched item is written anew or removed, and with it what it holds.
+        if touched.iter().any(|item| !self.holds_only_text(item.node)) {
+            return Some(Boundary::InlineContent);
+        }
+        // A wrapper that holds the first item but not the last starts before the first
+        // item, where the walk between the ends below does not look.
+        let left = self
+            .xot
+            .ancestors(first)
+            .skip(1)
+            .take_while(|&node| node != paragraph)
+            .filter(|&wrapper| !self.xot.ancestors(last).any(|node| node == wrapper))
+            .find_map(|wrapper| self.cut_between(wrapper));
+        if left.is_some() {
+            return left;
+        }
         if first == last {
             return None;
         }
@@ -201,10 +218,16 @@ impl ParagraphTree {
                 {
                     return Some(Boundary::HiddenText);
                 }
-                let name = self.name(node)?;
-                self.marker(name)
-                    .or_else(|| (!self.is_text_markup(name)).then_some(Boundary::InlineContent))
+                self.cut_between(node)
             })
+    }
+
+    /// The boundary that an element between a fragment's ends, or a wrapper it leaves,
+    /// makes for a replacement: a marker, or content that is not text.
+    fn cut_between(&self, node: Node) -> Option<Boundary> {
+        let name = self.name(node)?;
+        self.marker(name)
+            .or_else(|| (!self.is_text_markup(name)).then_some(Boundary::InlineContent))
     }
 
     fn marker(&self, name: NameId) -> Option<Boundary> {

@@ -43,7 +43,9 @@ Option 4, with these details:
   `cuts_inline_content`.
 - A fragment whose ends sit in different hyperlinks, smart tags, custom XML, ruby parts,
   fields, content controls or tracked changes cuts that boundary. A fragment in
-  `mc:AlternateContent` is refused: only the branch the text comes from could change.
+  `mc:AlternateContent` is refused: only the branch the text comes from could change. An
+  element docxee does not know that holds one end of the fragment but not the other
+  refuses it as `cuts_inline_content`, whichever end it holds.
 - A page or column break, or a break that clears floating objects, reads as a line feed
   like any `w:br` but may not be part of a fragment, since it would be written back as a
   plain `w:br`.
@@ -51,7 +53,10 @@ Option 4, with these details:
   has a character, so it is text rather than content. `w:sym` stays content: its character
   is a code point in the font's private area, not text.
 - The text around the fragment in the `w:t` elements it touches is kept as written. Only
-  the replacement is split into `w:t`, `w:tab`, `w:br` and `w:noBreakHyphen`.
+  the replacement is split into `w:t`, `w:tab`, `w:br` and `w:noBreakHyphen`. A touched
+  element that holds anything but text, such as an XML comment, refuses the edit as
+  `cuts_inline_content`: it is written anew or removed, and what it holds would go with
+  it. Formatting refuses the same for a `w:t` it splits.
 - The code of a complex field is left out of the text and flagged like hidden text
   ([ADR 0002](0002-hidden-text.md)). The fields open where each paragraph starts are
   recorded while indexing, since a field can begin in one paragraph and end in another.

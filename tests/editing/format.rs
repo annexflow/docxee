@@ -548,6 +548,18 @@ fn content_that_cannot_take_the_format_with_the_text_refuses_it() {
             "bc",
             "cuts_inline_content",
         ),
+        // A `w:t` split in two is written anew, which would drop what it holds besides
+        // its text.
+        (
+            r#"<w:r><w:t>ab<!-- note -->cd</w:t></w:r>"#,
+            "b",
+            "cuts_inline_content",
+        ),
+        (
+            r#"<w:r><w:t>ab</w:t></w:r><w:r><w:t>c<x:y k="1"/>d</w:t></w:r>"#,
+            "bc",
+            "cuts_inline_content",
+        ),
     ];
     for (runs, fragment, code) in cases {
         let mut document = open(&format!("<w:p>{runs}</w:p>"));
@@ -558,6 +570,21 @@ fn content_that_cannot_take_the_format_with_the_text_refuses_it() {
         assert_eq!(error.address(), Some(&parse("p1")), "{runs}");
         assert_unchanged(&document);
     }
+}
+
+/// A `w:t` that holds more than text moves whole when the fragment covers it, so formatting
+/// keeps what it holds.
+#[test]
+fn a_text_element_covered_whole_keeps_what_it_holds_besides_text() {
+    let mut document = open(r#"<w:p><w:r><w:t>ab<!-- note -->cd</w:t><w:t>ef</w:t></w:r></w:p>"#);
+    document
+        .format_text(&parse("p1"), "abcde", bold())
+        .expect("formats");
+    assert_eq!(
+        body(&saved_main(&document)),
+        "<w:p><w:r><w:rPr><w:b/><w:bCs/></w:rPr><w:t>ab<!-- note -->cd</w:t><w:t>e</w:t></w:r>\
+         <w:r><w:t>f</w:t></w:r></w:p>"
+    );
 }
 
 /// Run properties after a run's text are ignored, as Word ignores them. Splitting the run
