@@ -5,13 +5,18 @@ mod address;
 mod batch;
 mod blocks;
 mod builtin_styles;
+mod content_types;
 mod edit;
 mod format;
+mod image_size;
 mod index;
 mod names;
 mod paragraph;
 mod paragraph_style;
+mod part_xml;
 mod parts;
+mod picture;
+mod relationships;
 mod replace;
 mod search;
 mod styles;
@@ -36,6 +41,7 @@ pub use self::batch::{Edit, Revision};
 pub use self::blocks::{Block, BlockKind, Blocks, Match, Matches};
 pub use self::builtin_styles::ParagraphStyle;
 pub use self::format::Format;
+pub use self::picture::Picture;
 
 /// Package relationships part, where the main document is named.
 const PACKAGE_RELATIONSHIPS: &str = "_rels/.rels";
@@ -66,9 +72,10 @@ pub struct Document {
     index: Index,
     /// XML of edited paragraphs by paragraph index, in document order.
     edits: BTreeMap<usize, String>,
-    /// Bytes of parts other than the main part that edits replaced or added, by the name
-    /// the archive spells them with, or the name they were added under.
-    parts: BTreeMap<String, Vec<u8>>,
+    /// Bytes of parts other than the main part that edits replaced or added, and `None`
+    /// for a part an edit removed, by the name the archive spells them with, or the name
+    /// they were added under.
+    parts: BTreeMap<String, Option<Vec<u8>>>,
     /// Number of applied edits and batches; see [`Revision`].
     revision: u64,
     /// Which styles hide text.
@@ -169,8 +176,8 @@ impl Document {
     /// Without edits every part, the main part included, is copied from the source
     /// archive. After an edit the main part is written as its original bytes with the
     /// edited paragraphs in place of the old ones, a part an edit changed is written in
-    /// its place, and a part an edit added comes after the last one. The rest is copied
-    /// without recompression.
+    /// its place, a part an edit added comes after the last one, and a part an edit
+    /// removed is left out. The rest is copied without recompression.
     pub fn save(&self) -> Result<Vec<u8>, SaveError> {
         let mut parts = Vec::with_capacity(self.parts.len() + 1);
         if !self.edits.is_empty() {
@@ -181,11 +188,13 @@ impl Document {
             });
             parts.push((self.main.as_str(), Content::Stream(main)));
         }
-        parts.extend(
-            self.parts
-                .iter()
-                .map(|(name, bytes)| (name.as_str(), Content::Bytes(bytes))),
-        );
+        parts.extend(self.parts.iter().map(|(name, held)| {
+            let content = match held {
+                Some(bytes) => Content::Bytes(bytes),
+                None => Content::Removed,
+            };
+            (name.as_str(), content)
+        }));
         self.package.save_with(parts)
     }
 
@@ -286,12 +295,7 @@ fn read_hiding(
     main: &str,
     limits: &Limits,
 ) -> Result<(Hiding, Option<String>), OpenError> {
-    let (directory, file) = main
-        .rsplit_once('/')
-        .map_or(("", main), |(directory, file)| {
-            (&main[..directory.len() + 1], file)
-        });
-    let relationships = format!("{directory}_rels/{file}.rels");
+    let (relationships, directory) = relationships::part_of(main);
     if package.canonical_name(&relationships).is_none() {
         return Ok((Hiding::default(), None));
     }
@@ -300,7 +304,7 @@ fn read_hiding(
     };
     // A styles part that is named but cannot be found refuses the document: reading on
     // without it would show text its styles hide.
-    let name = resolve_target(directory, &target).ok_or_else(|| OpenError::MissingPart {
+    let name = resolve_target(&directory, &target).ok_or_else(|| OpenError::MissingPart {
         name: target.clone(),
     })?;
     let name = package

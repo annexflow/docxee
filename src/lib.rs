@@ -11,6 +11,8 @@
 //!   [`Document::replace_text`], formats a fragment of it with [`Document::format_text`]
 //!   and gives a block a built-in [`ParagraphStyle`] with
 //!   [`Document::set_paragraph_style`], parsing only the paragraphs it changes.
+//! - [`Document::insert_picture`] puts a [`Picture`] after a fragment of text, and
+//!   [`Document::replace_picture`] swaps the file behind a picture.
 //!
 //! Every error a call returns has a stable [`code`](EditError::code), such as
 //! `fragment_ambiguous`, for a program to branch on, and a message that is complete on its
@@ -34,7 +36,7 @@ mod xml;
 
 pub use document::{
     Address, Block, BlockKind, Blocks, Document, Edit, Format, Match, Matches, ParagraphStyle,
-    ParseAddressError, Revision,
+    ParseAddressError, Picture, Revision,
 };
 pub use error::{
     ArchiveError, BatchError, Boundary, EditError, OpenError, ReadError, SaveError, XmlError,

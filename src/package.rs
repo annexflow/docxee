@@ -129,14 +129,15 @@ impl Package {
         self.entry(name).map(|entry| entry.name.as_str())
     }
 
-    /// Writes the package back with `parts` written anew; every other entry is copied
-    /// without recompression.
+    /// Writes the package back with `parts` written anew or left out; every other entry is
+    /// copied without recompression.
     ///
     /// A part the package has, matched ignoring ASCII case, is written in its place in
-    /// the archive under its own spelling, keeping its time and permissions. A name the
-    /// package lacks is a new part, written after the last entry in the order given and
-    /// dated 1980-01-01, as Word dates its parts. Every written part is deflated. New
-    /// names must differ from each other in more than case.
+    /// the archive under its own spelling, keeping its time and permissions, or left out
+    /// when its content is [`Content::Removed`]. A name the package lacks is a new part,
+    /// written after the last entry in the order given and dated 1980-01-01, as Word dates
+    /// its parts; a removed one is not written. Every written part is deflated. New names
+    /// must differ from each other in more than case.
     pub(crate) fn save_with(
         &self,
         mut parts: Vec<(&str, Content<'_>)>,
@@ -167,6 +168,9 @@ impl Package {
                 continue;
             };
             let (_, content) = parts.remove(at);
+            if matches!(content, Content::Removed) {
+                continue;
+            }
             let mut options = deflated();
             if let Some(time) = source.last_modified() {
                 options = options.last_modified_time(time);
@@ -190,6 +194,9 @@ impl Package {
             "new part names differ in more than case"
         );
         for (name, content) in parts {
+            if matches!(content, Content::Removed) {
+                continue;
+            }
             writer
                 .start_file(name.trim_start_matches('/'), deflated())
                 .map_err(ArchiveError::zip)?;
@@ -301,17 +308,19 @@ pub(crate) enum Content<'a> {
     Bytes(&'a [u8]),
     /// Writes the part's bytes as a stream, for a part too large to hold.
     Stream(Box<StreamPart<'a>>),
+    /// Nothing: the part is left out of the archive.
+    Removed,
 }
 
 /// Writes the bytes of a streamed part.
 pub(crate) type StreamPart<'a> = dyn FnOnce(&mut dyn Write) -> io::Result<()> + 'a;
 
 impl Content<'_> {
-    /// Bytes held in memory, or zero for a stream.
+    /// Bytes held in memory, or zero for a stream or a removed part.
     fn len(&self) -> usize {
         match self {
             Self::Bytes(bytes) => bytes.len(),
-            Self::Stream(_) => 0,
+            Self::Stream(_) | Self::Removed => 0,
         }
     }
 
@@ -319,6 +328,7 @@ impl Content<'_> {
         match self {
             Self::Bytes(bytes) => out.write_all(bytes),
             Self::Stream(write) => write(out),
+            Self::Removed => Ok(()),
         }
     }
 }

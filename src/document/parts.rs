@@ -2,7 +2,7 @@
 //! media are small enough to hold. See ADR 0004.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use super::Document;
 use super::edit::{Journal, Overwritten};
@@ -13,12 +13,19 @@ impl Document {
     /// the package holds them.
     ///
     /// The name is matched ignoring ASCII case and may start with `/`. The main part is
-    /// refused, since it is never held whole, and so is a part the package lacks or one
-    /// that does not decompress.
+    /// refused, since it is never held whole, and so is a part the package lacks or an edit
+    /// removed, or one that does not decompress.
     pub(super) fn part(&self, name: &str) -> Result<Cow<'_, [u8]>, EditError> {
         let name = self.part_name(name)?;
-        if let Some(bytes) = self.parts.get(name) {
-            return Ok(Cow::Borrowed(bytes));
+        match self.parts.get(name) {
+            Some(Some(bytes)) => return Ok(Cow::Borrowed(bytes)),
+            Some(None) => {
+                return Err(EditError::UnusablePart {
+                    name: name.to_owned(),
+                    message: "an earlier edit removed it".to_owned(),
+                });
+            }
+            None => {}
         }
         self.package
             .read_part(name)
@@ -32,6 +39,36 @@ impl Document {
                     }
                 },
             })
+    }
+
+    /// Whether the document has a part of this name now: the package has it and no edit
+    /// removed it, or an edit added it. The name is matched as [`Document::part`] matches it.
+    pub(super) fn has_part(&self, name: &str) -> bool {
+        let name = self.kept_name(name);
+        match self.parts.get(name) {
+            Some(held) => held.is_some(),
+            None => self.package.canonical_name(name).is_some(),
+        }
+    }
+
+    /// Names of the parts the document has now: the package's in archive order without
+    /// those an edit removed, then those edits added.
+    pub(super) fn part_names_now(&self) -> Vec<&str> {
+        let removed = |name: &str| matches!(self.parts.get(name), Some(None));
+        let mut names: Vec<&str> = self
+            .package
+            .part_names()
+            .filter(|name| !removed(name))
+            .collect();
+        names.extend(
+            self.parts
+                .iter()
+                .filter(|(name, held)| {
+                    held.is_some() && self.package.canonical_name(name).is_none()
+                })
+                .map(|(name, _)| name.as_str()),
+        );
+        names
     }
 
     /// Replaces the bytes of a part other than the main part, or adds a part the package
@@ -51,14 +88,24 @@ impl Document {
         let size = bytes.len() as u64;
         let total = self.total_size(self.main_size, Some((&name, size)));
         self.check_size(&name, size, total)?;
-        let added = self
+        // Whether each part edits hold is there once this one is set; every other part
+        // is there as the archive has it.
+        let mut held: BTreeMap<&str, bool> = self
             .parts
-            .keys()
-            .chain(std::iter::once(&name))
-            .filter(|part| self.package.declared_size(part).is_none())
-            .collect::<BTreeSet<_>>()
-            .len();
-        let count = self.package.entry_count() + added;
+            .iter()
+            .map(|(part, bytes)| (part.as_str(), bytes.is_some()))
+            .collect();
+        held.insert(&name, true);
+        let original = |part: &str| self.package.declared_size(part).is_some();
+        let added = held
+            .iter()
+            .filter(|&(part, &there)| there && !original(part))
+            .count();
+        let removed = held
+            .iter()
+            .filter(|&(part, &there)| !there && original(part))
+            .count();
+        let count = self.package.entry_count() + added - removed;
         if count > self.limits.max_parts() {
             return Err(EditError::UnusablePart {
                 name,
@@ -68,23 +115,23 @@ impl Document {
                 ),
             });
         }
-        let previous = self.parts.insert(name.clone(), bytes);
+        let previous = self.parts.insert(name.clone(), Some(bytes));
         journal.push(Overwritten::Part {
             name,
-            bytes: previous,
+            held: previous,
         });
         Ok(())
     }
 
     /// Sum of the part sizes once the main part has `main_size` bytes and part `set`, if
-    /// given, holds that many: an edited part counts at its edited size, every other part
-    /// at the size the archive declares.
+    /// given, holds that many: an edited part counts at its edited size, a removed one at
+    /// nothing, every other part at the size the archive declares.
     pub(super) fn total_size(&self, main_size: u64, set: Option<(&str, u64)>) -> u64 {
         let declared = |part: &str| self.package.declared_size(part).unwrap_or(0);
         let mut held: BTreeMap<&str, u64> = self
             .parts
             .iter()
-            .map(|(part, bytes)| (part.as_str(), bytes.len() as u64))
+            .map(|(part, bytes)| (part.as_str(), bytes.as_ref().map_or(0, |b| b.len() as u64)))
             .collect();
         held.extend(set);
         held.insert(&self.main, main_size);
@@ -117,16 +164,35 @@ impl Document {
         })
     }
 
-    /// The name a part is kept under: the archive's spelling, then an added part's, then
-    /// the name as given, without a leading `/`. The main part is refused.
-    fn part_name<'a>(&'a self, name: &'a str) -> Result<&'a str, EditError> {
-        let name = name.trim_start_matches('/');
-        let kept = self.package.canonical_name(name).unwrap_or_else(|| {
-            self.parts
-                .keys()
-                .find(|added| added.eq_ignore_ascii_case(name))
-                .map_or(name, String::as_str)
+    /// Removes a part other than the main part, recording in `journal` what it
+    /// overwrote. Saving then leaves the part out of the archive.
+    ///
+    /// The name is matched as [`Document::set_part`] matches it. The main part is refused,
+    /// and so is a part the document does not have now.
+    pub(super) fn remove_part(
+        &mut self,
+        name: &str,
+        journal: &mut Journal,
+    ) -> Result<(), EditError> {
+        let name = self.part_name(name)?.to_owned();
+        if !self.has_part(&name) {
+            return Err(EditError::UnusablePart {
+                name,
+                message: "the document has no such part to remove".to_owned(),
+            });
+        }
+        let previous = self.parts.insert(name.clone(), None);
+        journal.push(Overwritten::Part {
+            name,
+            held: previous,
         });
+        Ok(())
+    }
+
+    /// The name a part is kept under, as [`Document::kept_name`] gives it. The main part is
+    /// refused.
+    fn part_name<'a>(&'a self, name: &'a str) -> Result<&'a str, EditError> {
+        let kept = self.kept_name(name);
         if kept == self.main {
             return Err(EditError::UnusablePart {
                 name: kept.to_owned(),
@@ -135,6 +201,18 @@ impl Document {
             });
         }
         Ok(kept)
+    }
+
+    /// The name a part is kept under: the archive's spelling, then an added part's, then
+    /// the name as given, without a leading `/`.
+    fn kept_name<'a>(&'a self, name: &'a str) -> &'a str {
+        let name = name.trim_start_matches('/');
+        self.package.canonical_name(name).unwrap_or_else(|| {
+            self.parts
+                .keys()
+                .find(|added| added.eq_ignore_ascii_case(name))
+                .map_or(name, String::as_str)
+        })
     }
 }
 
@@ -230,6 +308,58 @@ mod tests {
         }
         assert!(journal.is_empty());
         assert!(!document.is_edited());
+    }
+
+    /// A removed part reads as gone and is left out of the saved archive, an added part
+    /// removed again is not written at all, and a removed part frees its place under the
+    /// limit on parts. Undoing brings every part back as it was.
+    #[test]
+    fn a_removed_part_is_left_out_until_undone() {
+        let limits = Limits::default().with_max_parts(8);
+        let mut document = Document::open_with_limits(REPORT, &limits).expect("opens");
+        let mut journal = Journal::new();
+        assert!(
+            document
+                .set_part("word/media/a.png", b"a".to_vec(), &mut journal)
+                .is_err()
+        );
+        document
+            .remove_part("/DOCPROPS/Meta.xml", &mut journal)
+            .expect("removes");
+        document
+            .set_part("word/media/a.png", b"a".to_vec(), &mut journal)
+            .expect("an eighth part again");
+        document
+            .remove_part("word/media/a.png", &mut journal)
+            .expect("removes an added part");
+        assert!(!document.has_part("docProps/meta.xml"));
+        assert!(matches!(
+            document.part("docProps/meta.xml"),
+            Err(EditError::UnusablePart { ref message, .. }) if message.contains("removed")
+        ));
+        for name in ["docProps/meta.xml", "word/document.xml", "word/missing.xml"] {
+            assert!(matches!(
+                document.remove_part(name, &mut journal),
+                Err(EditError::UnusablePart { .. })
+            ));
+        }
+
+        let saved = Package::open(document.save().expect("saves")).expect("reopens");
+        let names: Vec<&str> = saved.part_names().collect();
+        let kept: Vec<&str> = document
+            .package()
+            .part_names()
+            .filter(|&name| name != "docProps/meta.xml")
+            .collect();
+        assert_eq!(names, kept);
+
+        document.undo(journal);
+        assert!(!document.is_edited());
+        assert!(document.has_part("docProps/meta.xml"));
+        assert_eq!(
+            document.save().expect("saves"),
+            document.package().save().expect("saves")
+        );
     }
 
     /// The fixture has eight parts of 16,077 bytes, the largest 9,111. Part edits keep

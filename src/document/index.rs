@@ -12,6 +12,7 @@ use std::ops::Range;
 use quick_xml::events::{BytesStart, Event};
 
 use super::names;
+use super::picture::drawing_id;
 use super::styles::{Hiding, RunFormat};
 use crate::xml::{
     Binding, Namespaces, ScanError, Scanned, Scanner, Space, reference_char, skip_byte_order_mark,
@@ -31,6 +32,9 @@ pub(super) struct Index {
     pub(super) word: &'static str,
     /// Bytes of the part, byte order mark included.
     pub(super) length: u64,
+    /// The largest drawing id in the part, zero when there is none; see
+    /// [`drawing_id`]. A new picture takes a larger one.
+    pub(super) drawing_ids: u64,
 }
 
 /// The body, a table cell or the content of a block-level content control.
@@ -160,6 +164,7 @@ impl Index {
             roles: Vec::new(),
             tables: Vec::new(),
             hiding,
+            drawing_ids: 0,
         }
         .run()
     }
@@ -306,6 +311,8 @@ struct Builder<'h, R> {
     /// What the style of each open table sets, innermost last.
     tables: Vec<Option<bool>>,
     hiding: &'h Hiding,
+    /// The largest drawing id seen so far.
+    drawing_ids: u64,
 }
 
 impl<R: BufRead> Builder<'_, R> {
@@ -316,6 +323,9 @@ impl<R: BufRead> Builder<'_, R> {
                 let scanned = self.scanner.next()?;
                 match scanned.event {
                     Event::Start(ref element) | Event::Empty(ref element) => {
+                        if let Some(id) = drawing_id(element) {
+                            self.drawing_ids = self.drawing_ids.max(id);
+                        }
                         let name = Name::of(element.local_name().as_ref());
                         Opened {
                             space: scanned.space,
@@ -361,6 +371,7 @@ impl<R: BufRead> Builder<'_, R> {
                 field_states: self.field_states,
                 word,
                 length,
+                drawing_ids: self.drawing_ids,
             }),
             _ => Err(IndexError::NotWordDocument),
         }
@@ -588,6 +599,12 @@ impl<R: BufRead> Builder<'_, R> {
             } else {
                 None
             };
+            // Drawings are skipped for their text, but not for their ids.
+            if let Event::Start(ref element) | Event::Empty(ref element) = event
+                && let Some(id) = drawing_id(element)
+            {
+                self.drawing_ids = self.drawing_ids.max(id);
+            }
             match event {
                 Event::Start(element) => {
                     if skipped > 0 {

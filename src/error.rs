@@ -311,6 +311,59 @@ pub enum EditError {
         /// The block that was edited.
         address: Address,
     },
+    /// The bytes of a picture are not a PNG, JPEG or GIF file, the formats whose size
+    /// docxee reads.
+    #[error("the picture is not a PNG, JPEG or GIF file")]
+    UnsupportedPicture,
+    /// The picture starts as a PNG, JPEG or GIF file does, but its header does not give its
+    /// size: it is cut short, out of order, or names a size of zero.
+    #[error("the picture cannot be read: {message}")]
+    #[non_exhaustive]
+    MalformedPicture {
+        /// What is wrong with the header.
+        message: String,
+    },
+    /// The picture cannot be shown at the size asked for or that its file gives: the width
+    /// is not a positive number, or the size is not one DrawingML can hold.
+    #[error("the picture cannot be sized: {message}")]
+    #[non_exhaustive]
+    InvalidPictureSize {
+        /// What size it would get and why that is refused.
+        message: String,
+    },
+    /// A picture would be inserted inside a structure that a new run must not join, such
+    /// as a hyperlink, a tracked change or the result of a field.
+    #[error("the insertion point in block {address} lies inside {boundary}")]
+    #[non_exhaustive]
+    InsideBoundary {
+        /// The block that was searched.
+        address: Address,
+        /// The structure around the insertion point.
+        boundary: Boundary,
+    },
+    /// The block has fewer pictures than the index asks for.
+    #[error("block {address} has {count} pictures, so there is no picture {index}")]
+    #[non_exhaustive]
+    NoSuchPicture {
+        /// The block that was searched.
+        address: Address,
+        /// The index that was asked for, from zero.
+        index: usize,
+        /// Pictures the block has.
+        count: usize,
+    },
+    /// The picture exists, but its file cannot be replaced: it is a VML or linked picture,
+    /// or its relationship does not lead to an image part inside the package.
+    #[error("picture {index} of block {address} cannot be replaced: {message}")]
+    #[non_exhaustive]
+    UnreplaceablePicture {
+        /// The block that holds the picture.
+        address: Address,
+        /// The picture's index in the block, from zero.
+        index: usize,
+        /// Why its file cannot be replaced.
+        message: String,
+    },
 }
 
 /// Why a batch of edits was refused. A refused batch leaves the document unchanged.
@@ -504,11 +557,17 @@ impl EditError {
             Self::StyleConflict { .. } => "style_conflict",
             Self::TableBlock { .. } => "table_block",
             Self::ChangesHiddenText { .. } => "changes_hidden_text",
+            Self::UnsupportedPicture => "unsupported_picture",
+            Self::MalformedPicture { .. } => "malformed_picture",
+            Self::InvalidPictureSize { .. } => "invalid_picture_size",
+            Self::InsideBoundary { .. } => "inside_boundary",
+            Self::NoSuchPicture { .. } => "no_such_picture",
+            Self::UnreplaceablePicture { .. } => "unreplaceable_picture",
         }
     }
 
     /// The block the refusal is about, for every refusal but those of the fragment, the
-    /// replacement or the format themselves and those of the document's parts.
+    /// replacement, the format or the picture themselves and those of the document's parts.
     pub fn address(&self) -> Option<&Address> {
         match self {
             Self::NoSuchBlock { address }
@@ -517,13 +576,19 @@ impl EditError {
             | Self::CutsBoundary { address, .. }
             | Self::MalformedBlock { address, .. }
             | Self::TableBlock { address }
-            | Self::ChangesHiddenText { address } => Some(address),
+            | Self::ChangesHiddenText { address }
+            | Self::InsideBoundary { address, .. }
+            | Self::NoSuchPicture { address, .. }
+            | Self::UnreplaceablePicture { address, .. } => Some(address),
             Self::EmptyFragment
             | Self::EmptyFormat
             | Self::InvalidCharacter { .. }
             | Self::UnusablePart { .. }
             | Self::NoStylesPart
-            | Self::StyleConflict { .. } => None,
+            | Self::StyleConflict { .. }
+            | Self::UnsupportedPicture
+            | Self::MalformedPicture { .. }
+            | Self::InvalidPictureSize { .. } => None,
         }
     }
 }
@@ -750,6 +815,29 @@ mod tests {
         });
         all.push(EditError::TableBlock { address: address() });
         all.push(EditError::ChangesHiddenText { address: address() });
+        all.extend([
+            EditError::UnsupportedPicture,
+            EditError::MalformedPicture {
+                message: String::new(),
+            },
+            EditError::InvalidPictureSize {
+                message: String::new(),
+            },
+            EditError::InsideBoundary {
+                address: address(),
+                boundary: Boundary::Hyperlink,
+            },
+            EditError::NoSuchPicture {
+                address: address(),
+                index: 1,
+                count: 1,
+            },
+            EditError::UnreplaceablePicture {
+                address: address(),
+                index: 0,
+                message: String::new(),
+            },
+        ]);
         for error in &all {
             match error {
                 EditError::NoSuchBlock { .. }
@@ -764,7 +852,13 @@ mod tests {
                 | EditError::NoStylesPart
                 | EditError::StyleConflict { .. }
                 | EditError::TableBlock { .. }
-                | EditError::ChangesHiddenText { .. } => {}
+                | EditError::ChangesHiddenText { .. }
+                | EditError::UnsupportedPicture
+                | EditError::MalformedPicture { .. }
+                | EditError::InvalidPictureSize { .. }
+                | EditError::InsideBoundary { .. }
+                | EditError::NoSuchPicture { .. }
+                | EditError::UnreplaceablePicture { .. } => {}
             }
         }
         all
@@ -845,6 +939,12 @@ mod tests {
                 "style_conflict",
                 "table_block",
                 "changes_hidden_text",
+                "unsupported_picture",
+                "malformed_picture",
+                "invalid_picture_size",
+                "inside_boundary",
+                "no_such_picture",
+                "unreplaceable_picture",
                 "stale_revision",
                 "invalid_address",
             ]
