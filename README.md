@@ -48,9 +48,9 @@ and carriage return in attributes and carriage return in text, which stay refere
 that a parser reads the same value back), and attribute quoting is unified.
 
 It is also small and fast: opening indexes the main part in one pass straight from the
-decompressor and keeps only the index and the archive, so a 2,000-page document opens in
-about 90 ms with a 16 MiB peak and holds 13 MiB besides its archive. See
-[docs/performance.md](docs/performance.md).
+decompressor and keeps only the index and the archive, so a document of 50,000 paragraphs,
+a main part of 39 MiB, opens in about 100 ms with a 16.6 MiB peak and holds 13.5 MiB
+besides its archive. See [docs/performance.md](docs/performance.md).
 
 ## What it does
 
@@ -96,8 +96,9 @@ about 90 ms with a 16 MiB peak and holds 13 MiB besides its archive. See
 - **Apply batches against a revision.** `apply(revision, edits)` applies all edits or none,
   and refuses a batch planned against an older revision of the document, so addresses
   read earlier cannot land on blocks that moved.
-- **Report errors as stable codes.** Every error has a `code()` such as
-  `fragment_ambiguous` or `cuts_bookmark` that never changes between releases.
+- **Report errors as stable codes.** Every error a call returns has a `code()` such as
+  `fragment_ambiguous` or `cuts_bookmark` that never changes between releases, and a
+  message that is complete on its own. An edit refusal names the block it is about.
 
 ## What it does not do
 

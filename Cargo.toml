@@ -18,6 +18,7 @@ include = [
     "/examples",
     "/Cargo.toml",
     "/README.md",
+    "/CHANGELOG.md",
     "/LICENSE-MIT",
     "/LICENSE-APACHE",
 ]
