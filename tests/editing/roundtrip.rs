@@ -21,19 +21,44 @@ fn saving_without_edits_copies_every_entry_without_recompression() {
     }
 }
 
-/// The main part goes through the tree and the serializer; a replacement of a character
-/// with itself must come out as the same XML, part for part.
+/// Every paragraph goes through the tree and the serializer once: replacing a character
+/// of its own with itself must give the same XML, part for part. On the fixtures that is
+/// every paragraph with text, among them `p9` of the Word-like fixture with its alternate
+/// content, drawings and references in attribute values.
 #[test]
-fn rewriting_the_main_part_keeps_every_element_attribute_declaration_and_text() {
-    for (name, bytes) in fixture::all() {
+fn rewriting_every_paragraph_keeps_every_element_attribute_declaration_and_text() {
+    let documents = fixture::bundled()
+        .into_iter()
+        .map(|document| (document, true));
+    let corpus = fixture::corpus()
+        .into_iter()
+        .map(|document| (document, false));
+    for ((name, bytes), bundled) in documents.chain(corpus) {
         let mut document =
             Document::open(bytes.as_slice()).unwrap_or_else(|error| panic!("{name}: {error}"));
-        let (address, character) = unique_character(&document)
-            .unwrap_or_else(|| panic!("{name}: no paragraph has a unique character"));
-        document
-            .replace_text(&address, &character, &character)
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
-        assert!(document.is_edited());
+        let paragraphs: Vec<(Address, String)> = document
+            .blocks()
+            .filter(|block| block.kind() == BlockKind::Paragraph)
+            .map(|block| (block.address().clone(), block.text().into_owned()))
+            .filter(|(_, text)| !text.trim().is_empty())
+            .collect();
+        let mut skipped = Vec::new();
+        for (address, text) in &paragraphs {
+            let Some(character) = unique_character(text) else {
+                skipped.push(format!("{address}: no character of its own"));
+                continue;
+            };
+            match document.replace_text(address, &character, &character) {
+                Ok(()) => {}
+                // An edit in alternate content is refused wherever it lies.
+                Err(error) if error.code() == "cuts_alternate_content" => {
+                    skipped.push(format!("{address}: {error}"));
+                }
+                Err(error) => panic!("{name}: {address}: {error}"),
+            }
+        }
+        assert!(!bundled || skipped.is_empty(), "{name}: {skipped:?}");
+        assert!(document.is_edited(), "{name}");
         let saved = document.save().expect("saves");
         let main = document.main_part_name().to_owned();
         for (part, status) in compare::compare(&bytes, &saved) {
@@ -60,15 +85,24 @@ fn an_edit_rewrites_the_main_part_and_copies_every_other_entry_as_it_was() {
 
     let before = compare::raw_entries(&bytes);
     let after = compare::raw_entries(&saved);
-    assert_eq!(
-        before.keys().collect::<Vec<_>>(),
-        after.keys().collect::<Vec<_>>()
+    assert!(
+        before.iter().all(|entry| entry.extra.is_some()),
+        "the fixture's entries carry extra fields to keep"
     );
-    for (part, entry) in &before {
-        if part == "word/document.xml" {
-            assert_ne!(after[part], *entry, "the edited part is written anew");
+    assert_eq!(
+        before.iter().map(|entry| &entry.name).collect::<Vec<_>>(),
+        after.iter().map(|entry| &entry.name).collect::<Vec<_>>(),
+        "entries keep their order"
+    );
+    for (before, after) in before.iter().zip(&after) {
+        if before.name == "word/document.xml" {
+            assert_ne!(
+                after.compressed, before.compressed,
+                "the edited part is written anew"
+            );
+            assert_eq!(after.modified, before.modified, "it keeps its time");
         } else {
-            assert_eq!(after[part], *entry, "{part} is copied as it was");
+            assert_eq!(after, before, "{} is copied as it was", before.name);
         }
     }
 
@@ -113,18 +147,12 @@ fn with_comment(mut bytes: Vec<u8>, comment: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// A non-whitespace character that occurs once in some paragraph: replacing it with itself
+/// A non-whitespace character that occurs once in `text`: replacing it with itself
 /// touches a single text element.
-fn unique_character(document: &Document) -> Option<(Address, String)> {
-    document
-        .blocks()
-        .filter(|block| block.kind() == BlockKind::Paragraph)
-        .find_map(|block| {
-            let text = block.text();
-            text.chars()
-                .find(|&c| !c.is_whitespace() && text.matches(c).count() == 1)
-                .map(|c| (block.address().clone(), c.to_string()))
-        })
+fn unique_character(text: &str) -> Option<String> {
+    text.chars()
+        .find(|&c| !c.is_whitespace() && text.matches(c).count() == 1)
+        .map(String::from)
 }
 
 fn address(text: &str) -> Address {

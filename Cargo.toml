@@ -10,7 +10,18 @@ repository = "https://github.com/annexflow/docxee"
 readme = "README.md"
 keywords = ["docx", "ooxml", "word", "wordprocessingml", "lossless"]
 categories = ["parser-implementations", "text-processing"]
-include = ["/src", "/Cargo.toml", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+# Tests and examples ship too: the unit tests read the fixtures, and the README points at
+# the examples. The `package` job in `.github/workflows/ci.yml` runs them from the package.
+include = [
+    "/src",
+    "/tests",
+    "/examples",
+    "/Cargo.toml",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE-MIT",
+    "/LICENSE-APACHE",
+]
 
 [dependencies]
 # Streaming pass before the tree: depth limit and DTD refusal.
@@ -33,6 +44,7 @@ peak_alloc = "0.3.0"
 [lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
+missing_debug_implementations = "warn"
 
 [lints.rustdoc]
 broken_intra_doc_links = "deny"

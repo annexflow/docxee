@@ -1,9 +1,10 @@
 # Working on docxee
 
 docxee is a public Rust library for lossless editing of DOCX files: an edit changes what it
-touches and nothing else. It is published on crates.io under `MIT OR Apache-2.0`. Its
-first consumer is a backend where an AI agent edits documents users upload; nothing about
-that application (storage, versions, plans, agent tools) belongs here.
+touches and nothing else. It is licensed `MIT OR Apache-2.0` and meant for crates.io, where
+it is not published yet; publishing a release is the owner's decision, never part of a
+change. Its first consumer is a backend where an AI agent edits documents users upload;
+nothing about that application (storage, versions, plans, agent tools) belongs here.
 
 `CLAUDE.md` is a symlink to this file and `.claude/` a symlink to `.agents/`. Everything in
 the repository — code, comments, documentation, commit messages — is in English.
@@ -31,6 +32,7 @@ Load the skill before the matching action:
 | `src/xml.rs`, `src/xml/` | the streaming scanner (`scan.rs`: namespaces, depth, DTD, references) and the serializer (`serialize.rs`) |
 | `src/document.rs` | opening through the package relationships, saving by splicing edited paragraphs into the streamed main part |
 | `src/document/index.rs` | the one streaming pass: block structure, paragraph ranges, scopes and text |
+| `src/document/names.rs` | interned element and attribute names, and the rules both readings of a paragraph share: what hides text, how a field character moves between code and result |
 | `src/document/address.rs` | the address grammar `p1`, `t1.r2.c3`, `sdt1.p2` |
 | `src/document/blocks.rs` | the lazy outline, what an address points at, block text, search |
 | `src/document/search.rs` | how a fragment is matched, the same for `find` and `replace_text`: overlapping occurrences, a carriage return as a line feed |
@@ -38,11 +40,12 @@ Load the skill before the matching action:
 | `src/document/styles.rs` | which styles hide text, read from `styles.xml`, and the rule for a run that both readers share |
 | `src/document/paragraph.rs` | one paragraph as a tree: parse with inherited namespaces, text items, write back |
 | `src/document/replace.rs` | text replacement and its refusals: what may lie between a fragment's ends |
-| `src/error.rs`, `src/limits.rs` | public error types and limits |
+| `src/error.rs`, `src/limits.rs` | public error types with their codes, and limits |
 | `tests/editing/` | round trips, replacement, block structure, hidden text, content between a fragment's ends (`inline.rs`); `compare.rs` compares packages part by part |
 | `tests/hostile/` | under an allocation cap: ZIP bombs, deep nesting, DTDs and a large document (`main.rs`), archives (`container.rs`), markup (`markup.rs`) and relationships (`relationships.rs`) that two readers could read differently |
 | `examples/measure.rs` | time and heap of each operation ([docs/performance.md](docs/performance.md)) |
-| `tests/fixtures/` | fixtures and how they were made ([README](tests/fixtures/README.md)) |
+| `tests/fixtures/` | fixtures and how they were made ([README](tests/fixtures/README.md)); they ship in the package with the tests and examples |
+| `CHANGELOG.md` | what each release changes for users |
 | `docs/adr/` | why a decision was taken and what was rejected |
 | `deny.toml` | dependency checks; every exception has a date and a reason |
 
@@ -54,8 +57,9 @@ Load the skill before the matching action:
    parts, or reserializes paragraphs no edit changed, breaks the promise of the crate.
 2. **An edited paragraph keeps everything the crate does not understand.** Unknown elements
    and attributes, namespace declarations and whitespace in `w:t` all survive. The
-   round-trip suite compares every element, attribute, declaration and text event with an
-   independent parser; it is the guard for this rule.
+   round-trip suite rewrites every paragraph of the fixtures and compares every element,
+   attribute, declaration and text event with an independent parser; it is the guard for
+   this rule.
 3. **No whole part in memory, and no tree of one.** The main part is indexed straight from
    the decompressor; only the paragraph an edit changes becomes a tree. A tree takes about
    fifteen times the XML it holds; the large-document test in `tests/hostile` caps memory
@@ -85,7 +89,8 @@ Load the skill before the matching action:
    reveal hidden text. A program reading for someone else must not see what that person
    cannot.
 9. **Error codes are a contract.** `code()` strings never change once released; the test
-   in `error.rs` lists them all.
+   in `error.rs` lists them all, and its matches without a wildcard stop a new variant
+   from compiling until it is listed.
 10. **What docxee reads is what Word reads, or the package is refused.** Where two readers
     could disagree — a name repeated in the archive, records past the declared count, two
     relationships of a kind there is one of, a target that names no part, a declared
@@ -103,9 +108,15 @@ Load the skill before the matching action:
 
 ## Rules for changes
 
-- Public API is semver: public enums and structs that may grow are `#[non_exhaustive]`; a
-  foreign type does not appear in a public signature (`ArchiveError` wraps `zip`'s error).
-- Errors are typed and say what was refused and where (part name, block address).
+- Public API is semver: public enums and structs that may grow are `#[non_exhaustive]`, and
+  so is every variant with fields; a foreign type does not appear in a public signature or
+  a public trait implementation (`ArchiveError` wraps `zip`'s error and converts from
+  nothing). A derive is a promise too: a public error derives at most `Clone` and
+  `PartialEq`, which a later variant can still keep.
+- Errors are typed and say what was refused and where (part name, block address). A
+  message is complete on its own: an error that wraps another includes its message and
+  returns no `source()`, so a reporter that walks the chain prints each message once.
+- A change that users see adds a line under "Unreleased" in `CHANGELOG.md`.
 - Before adding or updating a dependency, check the current version on crates.io rather than
   relying on memory. `zip` stays `default-features = false` with the deflate codec only.
 - Unsafe code is forbidden (`[lints.rust] unsafe_code = "forbid"`).
@@ -114,5 +125,7 @@ Load the skill before the matching action:
 ## Verification
 
 Run the [`check`](.agents/skills/check/SKILL.md) skill before finishing. CI
-(`.github/workflows/ci.yml`) runs formatting, clippy with `-D warnings`, tests, docs,
-`cargo deny` and a build with the minimum supported Rust version.
+(`.github/workflows/ci.yml`) runs formatting, clippy with `-D warnings`, tests on Linux,
+macOS and Windows (the README's example among the doc tests), docs, `cargo deny`, a build
+with the minimum supported Rust version, and the tests of the crate as it would be
+published, unpacked from `cargo package`.

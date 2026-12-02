@@ -5,7 +5,8 @@ All fixtures are made for this repository and fall under its licence.
 ## `word-like/`
 
 The parts of a Word-style document, kept as readable files and zipped by the tests
-(`tests/editing/fixture.rs`). The main part, `word/document.xml`, puts one structure that a
+(`tests/editing/fixture.rs`), every entry with a fixed time and an extended timestamp field
+that a save must keep. The main part, `word/document.xml`, puts one structure that a
 text replacement must respect into each paragraph:
 
 | Address | What it holds |

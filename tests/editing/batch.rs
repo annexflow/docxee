@@ -49,15 +49,20 @@ fn a_refused_edit_undoes_the_whole_batch() {
             ],
         )
         .expect_err("refused");
-    assert_eq!(
-        error,
-        BatchError::Refused {
-            index: 3,
-            error: EditError::CutsBoundary {
-                address: parse("p6"),
-                boundary: Boundary::ContentControl,
-            },
-        }
+    assert!(
+        matches!(
+            error,
+            BatchError::Refused {
+                index: 3,
+                error: EditError::CutsBoundary {
+                    ref address,
+                    boundary: Boundary::ContentControl,
+                    ..
+                },
+                ..
+            } if *address == parse("p6")
+        ),
+        "{error:?}"
     );
     assert_eq!(error.code(), "cuts_content_control");
     assert_eq!(document.revision(), base);
@@ -82,12 +87,13 @@ fn a_batch_planned_against_an_older_revision_is_refused() {
     let error = document
         .apply(planned, &[Edit::replace_text(parse("p3"), "4", "5")])
         .expect_err("refused");
-    assert_eq!(
-        error,
-        BatchError::StaleRevision {
-            base: Revision::from(0),
-            current: Revision::from(1),
-        }
+    assert!(
+        matches!(
+            error,
+            BatchError::StaleRevision { base, current, .. }
+                if base == Revision::from(0) && current == Revision::from(1)
+        ),
+        "{error:?}"
     );
     assert_eq!(error.code(), "stale_revision");
     assert_eq!(

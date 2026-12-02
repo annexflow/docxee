@@ -26,8 +26,10 @@ static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
 
 /// Memory an open may allocate on top of what is held when it starts.
 const BUDGET: usize = 32 << 20;
-/// Time an open may take, generous for unoptimized builds on slow CI machines.
-const DEADLINE: Duration = Duration::from_secs(2);
+/// Time an open may take. The slowest case takes under a second in an unoptimized build on
+/// a fast laptop, so this leaves room for CI machines several times slower; the slow paths
+/// it guards against took a minute.
+const DEADLINE: Duration = Duration::from_secs(5);
 
 /// Tests share the allocator, so each runs alone, building its input included.
 fn alone() -> MutexGuard<'static, ()> {
@@ -77,7 +79,7 @@ fn part_declaring_more_than_the_limit_is_refused_before_it_is_decompressed() {
     assert!(
         matches!(
             error,
-            OpenError::PartTooLarge { ref name, size, limit }
+            OpenError::PartTooLarge { ref name, size, limit, .. }
                 if name == "word/document.xml" && size == 512 << 20 && limit == Limits::DEFAULT_MAX_PART_BYTES
         ),
         "{error:?}"
@@ -108,7 +110,7 @@ fn parts_that_declare_too_much_together_are_refused() {
     }
     let error = open_bounded(&zip(&entries)).expect_err("refused");
     assert!(
-        matches!(error, OpenError::PackageTooLarge { size, limit }
+        matches!(error, OpenError::PackageTooLarge { size, limit, .. }
             if size > 300 << 20 && limit == Limits::DEFAULT_MAX_TOTAL_BYTES),
         "{error:?}"
     );
@@ -123,7 +125,7 @@ fn too_many_entries_are_refused_from_the_end_record() {
     }
     let error = open_bounded(&zip(&entries)).expect_err("refused");
     assert!(
-        matches!(error, OpenError::TooManyParts { count: 5003, limit } if limit == Limits::DEFAULT_MAX_PARTS),
+        matches!(error, OpenError::TooManyParts { count: 5003, limit, .. } if limit == Limits::DEFAULT_MAX_PARTS),
         "{error:?}"
     );
 }
@@ -141,7 +143,8 @@ fn repeated_names_are_refused_exact_or_differing_in_case() {
             error,
             OpenError::DuplicateEntries {
                 listed: 4,
-                distinct: 3
+                distinct: 3,
+                ..
             }
         ),
         "{error:?}"
@@ -151,7 +154,7 @@ fn repeated_names_are_refused_exact_or_differing_in_case() {
     entries.push(Entry::stored("Word/Document.XML", b"<w:document/>"));
     let error = open_bounded(&zip(&entries)).expect_err("refused");
     assert!(
-        matches!(error, OpenError::DuplicatePart { ref name } if name == "Word/Document.XML"),
+        matches!(error, OpenError::DuplicatePart { ref name, .. } if name == "Word/Document.XML"),
         "{error:?}"
     );
 }
@@ -169,7 +172,7 @@ fn deep_nesting_is_refused_before_a_tree_is_built() {
     xml.push_str("</w:p></w:body></w:document>");
     let error = open_bounded(&zip(&docx_parts(document(xml.as_bytes())))).expect_err("refused");
     assert!(
-        matches!(error, OpenError::Xml { error: XmlError::TooDeep { limit }, .. }
+        matches!(error, OpenError::Xml { error: XmlError::TooDeep { limit, .. }, .. }
             if limit == Limits::DEFAULT_MAX_XML_DEPTH),
         "{error:?}"
     );
@@ -189,7 +192,7 @@ fn entity_expansion_is_refused_with_the_document_type_declaration() {
     );
     let error = open_bounded(&zip(&docx_parts(document(xml.as_bytes())))).expect_err("refused");
     assert!(
-        matches!(error, OpenError::Xml { ref name, error: XmlError::Dtd } if name == "word/document.xml"),
+        matches!(error, OpenError::Xml { ref name, error: XmlError::Dtd, .. } if name == "word/document.xml"),
         "{error:?}"
     );
 }

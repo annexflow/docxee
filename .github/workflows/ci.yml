@@ -4,6 +4,7 @@
 #   (`.github/dependabot.yml`).
 # - The compiler and its components come from `rust-toolchain.toml`; every cargo command
 #   runs with `--locked`. The `msrv` job builds with the `rust-version` of `Cargo.toml`.
+# - Tests run on Linux, macOS and Windows; the other jobs on Linux.
 # - Tools come from `taiki-e/install-action` at pinned versions, without a fallback to
 #   `cargo-binstall`.
 
@@ -58,6 +59,27 @@ jobs:
 
   test:
     if: github.event_name != 'schedule'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, macos-26, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Unit, integration and doc tests, the README's examples among them; `tests/hostile`
+      # runs under an allocation cap.
+      - run: cargo test --locked
+
+  package:
+    # The crate as it would be published, tested from its own files: a test or example
+    # that needs a file the package leaves out fails here, not for whoever unpacks it.
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
@@ -67,8 +89,15 @@ jobs:
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # Unit, integration and doc tests; `tests/hostile` runs under an allocation cap.
-      - run: cargo test --locked
+      - run: cargo package --locked
+      # The package has no `rust-toolchain.toml`; the compiler is the one it names.
+      - name: Test the unpacked package
+        run: |
+          export RUSTUP_TOOLCHAIN="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+          mkdir "$RUNNER_TEMP/package"
+          tar -xzf target/package/docxee-*.crate -C "$RUNNER_TEMP/package"
+          cd "$RUNNER_TEMP"/package/docxee-*
+          cargo test --locked
 
   doc:
     if: github.event_name != 'schedule'
@@ -93,13 +122,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # `RUSTUP_TOOLCHAIN` overrides `rust-toolchain.toml` for every later step, so the
+      # cache is keyed on the compiler that builds, and nothing installs the pinned one.
       - name: Install the minimum supported Rust from Cargo.toml
         run: |
           msrv="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
           rustup toolchain install "$msrv" --profile minimal --no-self-update
-          echo "MSRV=$msrv" >> "$GITHUB_ENV"
+          echo "RUSTUP_TOOLCHAIN=$msrv" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo "+$MSRV" check --all-targets --locked
+      - run: cargo check --all-targets --locked
 
   deny:
     # The only job that also runs on schedule.

@@ -2,12 +2,13 @@ mod directory;
 
 use std::collections::HashSet;
 use std::io::{self, Cursor, Read, Write};
+use std::iter::FusedIterator;
 
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::error::ArchiveError;
-use crate::{Limits, OpenError, SaveError};
+use crate::{Limits, OpenError, ReadError, SaveError};
 
 /// An OPC package (the ZIP container of a DOCX file) held as its original bytes.
 ///
@@ -69,7 +70,7 @@ impl Package {
             return Err(too_many(usize::try_from(declared).unwrap_or(usize::MAX)));
         }
         let mut archive =
-            ZipArchive::new(Cursor::new(source.as_slice())).map_err(ArchiveError::from)?;
+            ZipArchive::new(Cursor::new(source.as_slice())).map_err(ArchiveError::zip)?;
         let count = archive.len();
         if count > limits.max_parts() {
             return Err(too_many(count));
@@ -89,11 +90,10 @@ impl Package {
     }
 
     /// Names of the parts in archive order, without a leading `/`.
-    pub fn part_names(&self) -> impl Iterator<Item = &str> {
-        self.entries
-            .iter()
-            .filter(|entry| !entry.is_dir)
-            .map(|entry| entry.name.as_str())
+    pub fn part_names(&self) -> PartNames<'_> {
+        PartNames {
+            entries: self.entries.iter(),
+        }
     }
 
     /// Decompresses a part and returns its bytes exactly as the archive holds them.
@@ -101,14 +101,14 @@ impl Package {
     /// The name may start with `/`; it is matched ignoring ASCII case, as OPC part names are.
     /// Decompression stops one byte past the size the archive declares, so a header that
     /// understates the size cannot make it exceed the limit checked on open.
-    pub fn read_part(&self, name: &str) -> Result<Vec<u8>, OpenError> {
-        let entry = self.entry(name).ok_or_else(|| OpenError::MissingPart {
+    pub fn read_part(&self, name: &str) -> Result<Vec<u8>, ReadError> {
+        let entry = self.entry(name).ok_or_else(|| ReadError::MissingPart {
             name: name.to_owned(),
         })?;
         self.read_entry(entry)
-            .map_err(|source| OpenError::CorruptPart {
+            .map_err(|error| ReadError::CorruptPart {
                 name: entry.name.clone(),
-                source,
+                error,
             })
     }
 
@@ -138,23 +138,23 @@ impl Package {
         F: FnOnce(&mut dyn Write) -> io::Result<()>,
     {
         let mut archive =
-            ZipArchive::new(Cursor::new(self.source.as_slice())).map_err(ArchiveError::from)?;
+            ZipArchive::new(Cursor::new(self.source.as_slice())).map_err(ArchiveError::zip)?;
         // Room for a main part that compresses a little worse than before: a buffer that
         // has to grow doubles and holds the old copy while it does.
         let capacity = self.source.len() + self.source.len() / 16 + 64 * 1024;
         let mut writer = ZipWriter::new(Cursor::new(Vec::with_capacity(capacity)));
         writer
             .set_raw_comment(archive.comment().into())
-            .map_err(ArchiveError::from)?;
+            .map_err(ArchiveError::zip)?;
         for entry in &self.entries {
             let source = archive
                 .by_index_raw(entry.index)
-                .map_err(ArchiveError::from)?;
+                .map_err(ArchiveError::zip)?;
             let content = match replaced.take() {
                 Some((name, content)) if name == entry.name => content,
                 other => {
                     replaced = other;
-                    writer.raw_copy_file(source).map_err(ArchiveError::from)?;
+                    writer.raw_copy_file(source).map_err(ArchiveError::zip)?;
                     continue;
                 }
             };
@@ -169,10 +169,10 @@ impl Package {
             drop(source);
             writer
                 .start_file(entry.name.as_str(), options)
-                .map_err(ArchiveError::from)?;
-            content(&mut writer).map_err(ArchiveError::from)?;
+                .map_err(ArchiveError::zip)?;
+            content(&mut writer).map_err(ArchiveError::io)?;
         }
-        let output = writer.finish().map_err(ArchiveError::from)?;
+        let output = writer.finish().map_err(ArchiveError::zip)?;
         Ok(output.into_inner())
     }
 
@@ -185,22 +185,23 @@ impl Package {
     }
 
     fn read_entry(&self, entry: &Entry) -> Result<Vec<u8>, ArchiveError> {
-        let mut archive = ZipArchive::new(Cursor::new(self.source.as_slice()))?;
-        let reader = archive.by_index(entry.index)?;
+        let mut archive =
+            ZipArchive::new(Cursor::new(self.source.as_slice())).map_err(ArchiveError::zip)?;
+        let reader = archive.by_index(entry.index).map_err(ArchiveError::zip)?;
         let mut bytes = Vec::with_capacity(usize::try_from(entry.size).unwrap_or(0));
         reader
             .take(entry.size.saturating_add(1))
-            .read_to_end(&mut bytes)?;
+            .read_to_end(&mut bytes)
+            .map_err(ArchiveError::io)?;
         if bytes.len() as u64 != entry.size {
-            return Err(io::Error::new(
+            return Err(ArchiveError::io(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
                     "decompresses to {} bytes, {} declared",
                     bytes.len(),
                     entry.size
                 ),
-            )
-            .into());
+            )));
         }
         Ok(bytes)
     }
@@ -214,13 +215,18 @@ impl Package {
         read: impl FnOnce(&mut dyn Read) -> io::Result<T>,
     ) -> Result<T, ArchiveError> {
         let entry = self.entry(name).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, format!("part {name} is missing"))
+            ArchiveError::io(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("part {name} is missing"),
+            ))
         })?;
-        let mut archive = ZipArchive::new(Cursor::new(self.source.as_slice()))?;
+        let mut archive =
+            ZipArchive::new(Cursor::new(self.source.as_slice())).map_err(ArchiveError::zip)?;
         let mut reader = archive
-            .by_index(entry.index)?
+            .by_index(entry.index)
+            .map_err(ArchiveError::zip)?
             .take(entry.size.saturating_add(1));
-        Ok(read(&mut reader)?)
+        read(&mut reader).map_err(ArchiveError::io)
     }
 
     /// Decompressed size the archive declares for a part.
@@ -228,6 +234,32 @@ impl Package {
         self.entry(name).map(|entry| entry.size)
     }
 }
+
+/// Names of the parts of a package, in archive order; see [`Package::part_names`].
+#[derive(Debug, Clone)]
+pub struct PartNames<'a> {
+    entries: std::slice::Iter<'a, Entry>,
+}
+
+impl<'a> Iterator for PartNames<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<&'a str> {
+        self.entries
+            .find(|entry| !entry.is_dir)
+            .map(|entry| entry.name.as_str())
+    }
+}
+
+impl DoubleEndedIterator for PartNames<'_> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.entries
+            .rfind(|entry| !entry.is_dir)
+            .map(|entry| entry.name.as_str())
+    }
+}
+
+impl FusedIterator for PartNames<'_> {}
 
 /// Reads names and declared sizes of all entries without decompressing any of them.
 fn read_directory(
@@ -238,8 +270,8 @@ fn read_directory(
     let mut seen = HashSet::with_capacity(archive.len());
     let mut total: u64 = 0;
     for index in 0..archive.len() {
-        let entry = archive.by_index_raw(index).map_err(ArchiveError::from)?;
-        let name = entry.name().map_err(ArchiveError::from)?.into_owned();
+        let entry = archive.by_index_raw(index).map_err(ArchiveError::zip)?;
+        let name = entry.name().map_err(ArchiveError::zip)?.into_owned();
         let size = entry.size();
         if size > limits.max_part_bytes() {
             return Err(OpenError::PartTooLarge {

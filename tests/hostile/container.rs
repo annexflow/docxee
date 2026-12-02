@@ -57,7 +57,8 @@ fn a_repeated_name_is_refused_however_the_archive_ends() {
                 error,
                 OpenError::DuplicateEntries {
                     listed: 4,
-                    distinct: 3
+                    distinct: 3,
+                    ..
                 }
             ),
             "{case}: {error:?}"
@@ -81,7 +82,8 @@ fn directory_records_past_the_declared_count_are_refused() {
             error,
             OpenError::DuplicateEntries {
                 listed: 4,
-                distinct: 3
+                distinct: 3,
+                ..
             }
         ),
         "{error:?}"
@@ -108,7 +110,7 @@ fn too_many_entries_behind_a_zip64_end_record_are_refused_before_they_are_parsed
     drop(entries);
     let error = bounded(1 << 20, move || Document::open(bytes)).expect_err("refused");
     assert!(
-        matches!(error, OpenError::TooManyParts { count: 20_003, limit } if limit == Limits::DEFAULT_MAX_PARTS),
+        matches!(error, OpenError::TooManyParts { count: 20_003, limit, .. } if limit == Limits::DEFAULT_MAX_PARTS),
         "{error:?}"
     );
 }

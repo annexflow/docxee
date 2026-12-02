@@ -17,8 +17,18 @@ cargo deny --locked check
 
 - **Tools** — the versions CI uses: `cargo install --locked cargo-deny@0.20.2`.
 - **Minimum supported Rust** — when a change touches dependencies or uses a recent language
-  feature, also build with the version in `Cargo.toml`:
-  `cargo +1.89 check --locked --all-targets` (after `rustup toolchain install 1.89 --profile minimal`).
+  feature, also build with the `rust-version` of `Cargo.toml`, as the `msrv` job does:
+
+  ```sh
+  msrv="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
+  rustup toolchain install "$msrv" --profile minimal
+  cargo "+$msrv" check --locked --all-targets
+  ```
+
+- **The package** — when a change adds a file that tests or examples read, or touches
+  `include` in `Cargo.toml`, run the tests from the package as the `package` job does:
+  `cargo package --locked`, unpack `target/package/docxee-*.crate` into a scratch
+  directory and run `cargo test --locked` there.
 - **External corpus** — when a change touches parsing, serialization or saving, run the
   round-trip tests over more documents than the fixtures. `DOCXEE_CORPUS` names a directory
   of `.docx` files that stay outside the repository:

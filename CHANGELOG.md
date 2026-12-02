@@ -1,0 +1,24 @@
+# Changelog
+
+What each release of docxee changes for its users. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[semantic versioning](https://semver.org/): before 1.0, a minor release may break the API.
+
+## Unreleased
+
+The first release, 0.1.0.
+
+### Added
+
+- `Package` opens the ZIP container of a DOCX file within `Limits`, reads parts on demand
+  and saves by copying every entry no edit replaced as it was stored.
+- `Document` indexes the main part in one streaming pass. It lists blocks with their
+  `Address`, kind and text, finds text with `find`, replaces text inside a block with
+  `replace_text`, and applies batches of `Edit`s as one against a `Revision`.
+- Packages that two readers could read differently are refused, and so are edits that
+  would cut a structure, move content that is not text or change text outside the
+  fragment.
+- Hidden text and the code of fields are left out of the text and flagged by
+  `has_hidden_text`.
+- Every error a call returns has a stable `code()` and a message that is complete on its
+  own.

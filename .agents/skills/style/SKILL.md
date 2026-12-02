@@ -27,8 +27,12 @@ submodules and re-exports public types.
 ## Public API
 
 - The crate is published: every public item has a doc comment, and changes follow semver.
-- Public enums and structs that may gain variants or fields are `#[non_exhaustive]`.
-- No foreign type in a public signature; wrap it (`ArchiveError` wraps `zip`'s error).
+- Public enums and structs that may gain variants or fields are `#[non_exhaustive]`, and so
+  is every enum variant with fields; give such a variant a constructor if callers build it
+  (`Edit::replace_text`).
+- No foreign type in a public signature or a public trait implementation; wrap it
+  (`ArchiveError` wraps `zip`'s error, and nothing converts into it outside the crate).
+- Every public type implements `Debug` (`missing_debug_implementations`).
 
 ## Doc comments (`///`)
 

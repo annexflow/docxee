@@ -27,9 +27,9 @@ allocated. The 16 MiB archive itself is allocated before opening and counts in n
 
 | Paragraphs | Main part | Open | Held after open | `blocks()` | `replace_text` | `save` |
 |---:|---:|---|---:|---|---|---|
-| 1,000 | 0.8 MiB | 2 ms, peak 0.5 MiB | 0.3 MiB | 0.1 ms | 0.2 ms | 3 ms, peak 17.5 MiB |
+| 1,000 | 0.8 MiB | 2 ms, peak 0.5 MiB | 0.3 MiB | 0.1 ms | 0.1 ms | 3 ms, peak 17.5 MiB |
 | 10,000 | 7.8 MiB | 20 ms, peak 3.6 MiB | 2.8 MiB | 0.6 ms | 0.4 ms | 13 ms, peak 17.8 MiB |
-| 50,000 | 39.2 MiB | 99 ms, peak 16.6 MiB | 13.5 MiB | 3 ms | 1.6 ms | 57 ms, peak 18.8 MiB |
+| 50,000 | 39.2 MiB | 102 ms, peak 16.6 MiB | 13.5 MiB | 3 ms | 1.6 ms | 57 ms, peak 18.8 MiB |
 
 The `blocks()` column is the whole outline with every block's text length. Reading from an
 open document costs little: on the 50,000-paragraph document one page of 50 blocks from
@@ -38,8 +38,11 @@ the middle takes 1 ms and every occurrence of a phrase 8 ms.
 Hidden-text detection reads the properties of every run and paragraph while indexing, and
 resolves the namespace of the attributes it reads. Measured back to back against the
 version without it, opening the 50,000-paragraph document went from 96 ms to 101 ms.
+Leaving field codes out of the text and the edit rules of
+[ADR 0003](adr/0003-edits-refuse-what-they-would-move.md), measured the same way, changed
+nothing measurable.
 
-Opening reads about 440 MiB of XML per second. On the 50,000-paragraph document the
+Opening reads about 380 MiB of XML per second. On the 50,000-paragraph document the
 time splits roughly into:
 - quick-xml reading events from the decompressor: 50 ms. A quarter of it is checking UTF-8
   and copying events out of the read buffer, the price of never holding the part whole.
@@ -48,17 +51,18 @@ time splits roughly into:
 - building the index: the rest.
 
 Saving an unedited document copies the archive in well under a millisecond; saving an
-edited one is dominated by recompressing the main part at the default level (47 ms of 55
-here; level 3 would take 20 ms for a 10% larger part).
+edited one is dominated by recompressing the main part at the default level, 6 (51 ms of
+57 here; level 3 takes 20 ms for a part 10% larger).
 
-Earlier designs, on the 50,000-paragraph document:
+Earlier designs, on the 50,000-paragraph document, each measured while it was current;
+runs on different days differ by a few per cent:
 
 | Design | Open | Peak | Held |
 |---|---|---|---|
 | A tree of the whole main part | 973 ms | 1.18 GiB | 597 MiB |
 | Index, after decompressing the part whole | 134 ms | 55 MiB | 13 MiB |
 | Index, streamed from the decompressor | 90 ms | 15.6 MiB | 13 MiB |
-| The same, with hidden text and its checks (current) | 99 ms | 16.6 MiB | 13.5 MiB |
+| The same, with hidden text, field codes and their checks (current) | 102 ms | 16.6 MiB | 13.5 MiB |
 
 A tree takes about fifteen times the XML it holds, and its arena doubles as it grows.
 

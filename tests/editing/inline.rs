@@ -87,13 +87,11 @@ fn content_between_the_ends_that_is_not_text_refuses_the_edit() {
     for (runs, fragment, boundary) in cases {
         let mut document = open(&format!("<w:p>{runs}</w:p>"));
         let before = saved_main(&document);
-        assert_eq!(
-            document.replace_text(&p1(), fragment, "x"),
-            Err(EditError::CutsBoundary {
-                address: p1(),
-                boundary
-            }),
-            "{runs}"
+        let error = document.replace_text(&p1(), fragment, "x").expect_err(runs);
+        assert!(
+            matches!(error, EditError::CutsBoundary { boundary: cut, ref address, .. }
+                if cut == boundary && *address == p1()),
+            "{runs}: {error:?}"
         );
         assert!(!document.is_edited(), "{runs}");
         assert_eq!(saved_main(&document), before, "{runs}");
