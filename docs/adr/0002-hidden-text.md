@@ -64,4 +64,7 @@ Some details decide whether hidden text can be smuggled past a reader:
   it was not checked.
 - Other ways to hide text are not detected: white text on a white background, tiny font
   sizes, text outside the page. A program that needs those must look at formatting itself.
+- Text in the code of a complex field is treated the same way: Word shows the field's
+  result, so a `w:t` between `fldChar begin` and `separate` is left out and flagged
+  ([ADR 0003](0003-edits-refuse-what-they-would-move.md)).
 - Reading properties costs about 5% of the time to open a document.
