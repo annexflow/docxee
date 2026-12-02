@@ -259,6 +259,54 @@ fn a_large_document_opens_edits_and_saves_within_the_size_of_its_xml() {
     );
 }
 
+/// Deleting a block reads its bytes as they stream past and keeps a count per kind of
+/// range, never the ids it meets: a table of bookmarked rows is deleted, and a paragraph
+/// of fifty thousand bookmarks that end in the next one is refused, within half the size
+/// of the main part, saving included (about 40% today). Keeping the ids took more.
+#[test]
+fn deleting_a_large_block_keeps_none_of_it() {
+    let _alone = alone();
+    let mut xml = String::from(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl>"#,
+    );
+    for index in 0..5_000 {
+        xml.push_str(&format!(
+            r#"<w:tr><w:tc><w:p><w:bookmarkStart w:id="{index}" w:name="row{index}"/><w:r><w:t>row {index}</w:t></w:r><w:bookmarkEnd w:id="{index}"/></w:p></w:tc></w:tr>"#
+        ));
+    }
+    xml.push_str("</w:tbl><w:p>");
+    for index in 5_000..55_000 {
+        xml.push_str(&format!(
+            r#"<w:bookmarkStart w:id="{index}" w:name="b{index}"/>"#
+        ));
+    }
+    xml.push_str("<w:r><w:t>starts</w:t></w:r></w:p><w:p>");
+    for index in 5_000..55_000 {
+        xml.push_str(&format!(r#"<w:bookmarkEnd w:id="{index}"/>"#));
+    }
+    xml.push_str("</w:p><w:p/></w:body></w:document>");
+    let budget = xml.len() / 2;
+    let bytes = zip(&docx_parts(Entry::deflated(
+        "word/document.xml",
+        xml.as_bytes(),
+    )));
+    drop(xml);
+
+    let saved = bounded(budget, move || {
+        let mut document = Document::open(bytes).expect("opens");
+        document
+            .delete_block(&"t1".parse().expect("an address"))
+            .expect("deletes the table");
+        let error = document
+            .delete_block(&"p1".parse().expect("an address"))
+            .expect_err("refused");
+        assert_eq!(error.code(), "cuts_bookmark");
+        document.save().expect("saves")
+    });
+    let reopened = Document::open(saved).expect("reopens");
+    assert_eq!(reopened.text(), "starts\n\n");
+}
+
 /// The parts of a minimal DOCX whose main part has a styles part.
 fn styled_docx(body: &str, styles: &str) -> Vec<u8> {
     const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";

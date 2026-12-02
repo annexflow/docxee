@@ -33,6 +33,11 @@ The first release, 0.1.0.
 - `insert_picture` puts a PNG, JPEG or GIF `Picture` inline after a fragment of text, and
   `replace_picture` swaps the file behind a block's picture by its index, each with its
   media part, relationship and content type; both are also `Edit`s.
+- `delete_block` and `Edit::delete_block` take out a paragraph, a table or a block-level
+  content control whole. A deletion is refused with the codes `cell_block`,
+  `required_block` and `section_break`, and with a `cuts_*` code when the block holds one
+  end of a bookmark, a permission range or a field, a comment or a tracked move. Every
+  address of a batch names a block of the revision the batch was planned against.
 - With the `markdown` feature, `Document::from_markdown` and
   `Document::from_markdown_with_limits` write a new document from CommonMark with tables
   and strikethrough: headings in Word's built-in heading styles, hyperlinks to the web and

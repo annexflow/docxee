@@ -267,11 +267,12 @@ pub enum EditError {
         /// Occurrences found, overlapping ones included.
         occurrences: usize,
     },
-    /// The fragment starts on one side of a structural boundary and ends on the other.
-    #[error("the fragment cuts {boundary} in block {address}")]
+    /// The fragment starts on one side of a structural boundary and ends on the other, or
+    /// the block to delete holds one end of a structure whose other end lies outside it.
+    #[error("the edit cuts {boundary} in block {address}")]
     #[non_exhaustive]
     CutsBoundary {
-        /// The block that was searched.
+        /// The block that was searched or is to be deleted.
         address: Address,
         /// The boundary the fragment crosses.
         boundary: Boundary,
@@ -389,6 +390,32 @@ pub enum EditError {
         /// Why its file cannot be replaced.
         message: String,
     },
+    /// The block to delete is a table cell. Rows and cells are not deleted one by one:
+    /// delete the table, or the blocks inside the cell.
+    #[error("block {address} is a table cell; delete its table or the blocks inside it")]
+    #[non_exhaustive]
+    CellBlock {
+        /// The cell that was addressed.
+        address: Address,
+    },
+    /// The block ends its container, which cannot do without it: deleting it would leave
+    /// the body, a table cell or a content control empty, or the body or a cell ending with
+    /// a table, where Word keeps a paragraph.
+    #[error("block {address} cannot be deleted: its container needs it")]
+    #[non_exhaustive]
+    RequiredBlock {
+        /// The block that was to be deleted.
+        address: Address,
+    },
+    /// The block holds a section break (`w:sectPr` in a paragraph's properties): deleting
+    /// it would merge the section the break ends into the next one and drop that section's
+    /// page setup, headers and footers.
+    #[error("block {address} holds a section break; deleting it would merge two sections")]
+    #[non_exhaustive]
+    SectionBreak {
+        /// The block that was to be deleted.
+        address: Address,
+    },
 }
 
 /// Why a batch of edits was refused. A refused batch leaves the document unchanged.
@@ -426,7 +453,8 @@ impl BatchError {
     }
 }
 
-/// A structure inside a paragraph that an edit must not cut.
+/// A structure that an edit must not cut: inside a paragraph, for an edit of its text, or
+/// between blocks, for a deletion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Boundary {
@@ -435,13 +463,15 @@ pub enum Boundary {
     Field,
     /// The start or end of a bookmark (`w:bookmarkStart`, `w:bookmarkEnd`).
     Bookmark,
-    /// The start or end of a comment range (`w:commentRangeStart`, `w:commentRangeEnd`).
+    /// The start or end of a comment range (`w:commentRangeStart`, `w:commentRangeEnd`),
+    /// or, for a deletion, the mark a comment is anchored to (`w:commentReference`).
     Comment,
     /// An inline content control (`w:sdt`).
     ContentControl,
     /// A tracked insertion, deletion or move (`w:ins`, `w:del`, `w:moveFrom`, `w:moveTo`),
     /// or, for a formatting edit, a run whose formatting is a tracked change
-    /// (`w:rPrChange`).
+    /// (`w:rPrChange`). For a deletion: a tracked move, whose other half lies elsewhere, or
+    /// one end of a tracked change to custom XML.
     TrackedChange,
     /// A run of hidden text between the ends of the fragment: the visible text around it
     /// would move or change while the hidden text stayed as it was.
@@ -590,6 +620,9 @@ impl EditError {
             Self::InsideBoundary { .. } => "inside_boundary",
             Self::NoSuchPicture { .. } => "no_such_picture",
             Self::UnreplaceablePicture { .. } => "unreplaceable_picture",
+            Self::CellBlock { .. } => "cell_block",
+            Self::RequiredBlock { .. } => "required_block",
+            Self::SectionBreak { .. } => "section_break",
         }
     }
 
@@ -606,7 +639,10 @@ impl EditError {
             | Self::ChangesHiddenText { address }
             | Self::InsideBoundary { address, .. }
             | Self::NoSuchPicture { address, .. }
-            | Self::UnreplaceablePicture { address, .. } => Some(address),
+            | Self::UnreplaceablePicture { address, .. }
+            | Self::CellBlock { address }
+            | Self::RequiredBlock { address }
+            | Self::SectionBreak { address } => Some(address),
             Self::EmptyFragment
             | Self::EmptyFormat
             | Self::InvalidCharacter { .. }
@@ -617,6 +653,36 @@ impl EditError {
             | Self::MalformedPicture { .. }
             | Self::InvalidPictureSize { .. } => None,
         }
+    }
+
+    /// The refusal of an edit that was made at another address than the caller gave: the
+    /// address of a batch's base revision in place of the one the edit ran at.
+    pub(crate) fn at(mut self, base: &Address) -> Self {
+        match &mut self {
+            Self::NoSuchBlock { address }
+            | Self::FragmentNotFound { address }
+            | Self::FragmentAmbiguous { address, .. }
+            | Self::CutsBoundary { address, .. }
+            | Self::MalformedBlock { address, .. }
+            | Self::TableBlock { address }
+            | Self::ChangesHiddenText { address }
+            | Self::InsideBoundary { address, .. }
+            | Self::NoSuchPicture { address, .. }
+            | Self::UnreplaceablePicture { address, .. }
+            | Self::CellBlock { address }
+            | Self::RequiredBlock { address }
+            | Self::SectionBreak { address } => base.clone_into(address),
+            Self::EmptyFragment
+            | Self::EmptyFormat
+            | Self::InvalidCharacter { .. }
+            | Self::UnusablePart { .. }
+            | Self::NoStylesPart
+            | Self::StyleConflict { .. }
+            | Self::UnsupportedPicture
+            | Self::MalformedPicture { .. }
+            | Self::InvalidPictureSize { .. } => {}
+        }
+        self
     }
 }
 
@@ -868,6 +934,9 @@ mod tests {
                 index: 0,
                 message: String::new(),
             },
+            EditError::CellBlock { address: address() },
+            EditError::RequiredBlock { address: address() },
+            EditError::SectionBreak { address: address() },
         ]);
         for error in &all {
             match error {
@@ -889,7 +958,10 @@ mod tests {
                 | EditError::InvalidPictureSize { .. }
                 | EditError::InsideBoundary { .. }
                 | EditError::NoSuchPicture { .. }
-                | EditError::UnreplaceablePicture { .. } => {}
+                | EditError::UnreplaceablePicture { .. }
+                | EditError::CellBlock { .. }
+                | EditError::RequiredBlock { .. }
+                | EditError::SectionBreak { .. } => {}
             }
         }
         all
@@ -978,6 +1050,9 @@ mod tests {
                 "inside_boundary",
                 "no_such_picture",
                 "unreplaceable_picture",
+                "cell_block",
+                "required_block",
+                "section_break",
                 "stale_revision",
                 "invalid_address",
             ]

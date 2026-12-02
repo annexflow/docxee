@@ -18,7 +18,8 @@ use std::str::FromStr;
 /// and take no step of their own.
 ///
 /// Addresses hold within one version of a document: an edit that adds or removes blocks
-/// renumbers the blocks after it.
+/// renumbers the blocks after it. In a batch, every address names a block of the revision
+/// the batch was planned against; see [`Document::apply`](crate::Document::apply).
 ///
 /// ```
 /// let address: docxee::Address = "t1.r2.c3.p1".parse()?;
@@ -53,6 +54,19 @@ impl Address {
 
     pub(crate) fn body() -> Self {
         Self { steps: Vec::new() }
+    }
+
+    /// The address of the container around this block, and the block's own step.
+    pub(crate) fn split_last(&self) -> Option<(Self, Step)> {
+        let (&last, parent) = self.steps.split_last()?;
+        let parent = Self {
+            steps: parent.to_vec(),
+        };
+        Some((parent, last))
+    }
+
+    pub(crate) fn from_steps(steps: Vec<Step>) -> Self {
+        Self { steps }
     }
 }
 

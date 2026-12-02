@@ -1,10 +1,11 @@
 //! Reading and editing documents: block structure, text, replacement, formatting,
-//! paragraph styles, pictures, new documents from Markdown and what an edit leaves
-//! untouched.
+//! paragraph styles, pictures, deleted blocks, new documents from Markdown and what an
+//! edit leaves untouched.
 
 mod batch;
 mod blocks;
 mod compare;
+mod delete;
 mod fixture;
 mod format;
 mod hidden;
