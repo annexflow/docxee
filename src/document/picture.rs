@@ -160,30 +160,33 @@ impl Document {
     /// Inserts `picture` inline, in a run of its own right after the only occurrence of
     /// `after` in the block at `address`.
     ///
-    /// `after` is found as [`Document::replace_text`] finds a fragment. When it ends
-    /// inside a run, the run is split there and both halves keep its properties; the
-    /// picture's run takes them too, so that it shows where the text before it shows. The
-    /// picture adds no text: [`Document::block_text`] reads the same before and after.
+    /// `after` is found as [`Document::replace_text`] finds a fragment, and like any
+    /// fragment it may not span hidden text or the code of a field. When it ends inside a
+    /// run, the run is split there and both halves keep its properties; the picture's run
+    /// takes them too, so that it shows where the text before it shows. The picture adds
+    /// no text: [`Document::block_text`] reads the same before and after.
     ///
     /// The picture is shown `picture`'s width wide with the height following its aspect
     /// ratio, or at its pixels and the resolution its header names, 96 DPI when it names
     /// none. Its file becomes a new part `media/image<N>.png` (`.jpeg`, `.gif`) beside the
     /// main part, with the smallest `N` that no part uses, named by a new relationship of
-    /// the main part. The relationships and content types parts gain one element each,
-    /// every other byte of them kept; the relationships part is created when the main part
-    /// has none, and a content type is added only when the package has none for the
-    /// extension. The drawing's id is larger than any drawing id of the main part, its
-    /// headers, footers, notes and comments, and the drawing declares the namespaces it
-    /// uses that are not in scope.
+    /// the main part whose id no reference in the main part names, not even one that
+    /// names no relationship. The relationships and content types parts gain one element
+    /// each, every other byte of them kept; the relationships part is created when the
+    /// main part has none, and a content type is added only when the package has none for
+    /// the extension. The drawing's id is larger than any drawing id of the main part, its
+    /// headers, footers, notes and comments, and below 2^31; the drawing declares the
+    /// namespaces it uses that are not in scope.
     ///
     /// The edit is refused, and the document left unchanged, when the file is not PNG,
     /// JPEG or GIF ([`EditError::UnsupportedPicture`]), its header does not give its size
     /// ([`EditError::MalformedPicture`]), the size is not one DrawingML can hold
     /// ([`EditError::InvalidPictureSize`]), the description holds a character XML does
-    /// not allow, `after` is empty, absent or occurs more than once, the insertion point
-    /// lies inside a hyperlink, a tracked change, a content control, a field or other
-    /// markup around runs ([`EditError::InsideBoundary`]), or the new parts would break
-    /// the limits the document was opened with.
+    /// not allow, `after` is empty, absent or occurs more than once, spans hidden text or
+    /// the start of a field ([`EditError::CutsBoundary`]), the insertion point lies inside
+    /// a hyperlink, a tracked change, a content control, a field or other markup around
+    /// runs ([`EditError::InsideBoundary`]), or the new parts would break the limits the
+    /// document was opened with.
     ///
     /// ```
     /// # fn run(document: &mut docxee::Document) -> Result<(), Box<dyn std::error::Error>> {
@@ -219,13 +222,13 @@ impl Document {
             return Err(EditError::EmptyFragment);
         }
         check_characters(&after, false)?;
-        let (id, end) = self.only_occurrence(address, &after)?;
+        let (id, range) = self.locate(address, &after)?;
 
         let (relationships_name, directory) = relationships::part_of(&self.main);
         let relationships = self.relationships(&relationships_name)?;
         let types = self.content_types()?;
         let (media, target) = self.media_name(&directory, header.format, &relationships, &types);
-        let relationship = relationships.unused_id();
+        let relationship = self.new_relationship_id(&relationships)?;
         let vocabulary = Vocabulary::of(self.index.word);
         let drawing = Drawing {
             vocabulary,
@@ -236,7 +239,13 @@ impl Document {
             extent,
         };
         self.edit_paragraph(address, id, journal, |tree, text, visibility| {
-            tree.insert_drawing(text, end, visibility, &drawing)
+            if let Some(boundary) = tree.hidden_between(text, range.clone(), visibility) {
+                return Err(EditError::CutsBoundary {
+                    address: address.clone(),
+                    boundary,
+                });
+            }
+            tree.insert_drawing(text, range.end, visibility, &drawing)
                 .map_err(|boundary| EditError::InsideBoundary {
                     address: address.clone(),
                     boundary,
@@ -255,37 +264,6 @@ impl Document {
             self.set_part(content_types::PART, bytes, journal)?;
         }
         Ok(())
-    }
-
-    /// The paragraph that holds the only occurrence of `fragment` in the block at
-    /// `address`, and the offset in its text where the occurrence ends.
-    fn only_occurrence(
-        &self,
-        address: &Address,
-        fragment: &str,
-    ) -> Result<(usize, usize), EditError> {
-        let paragraphs = self
-            .block_paragraphs(address)
-            .ok_or_else(|| EditError::NoSuchBlock {
-                address: address.clone(),
-            })?;
-        let mut hits = Vec::new();
-        for id in paragraphs {
-            let text = search::line_feeds_in_text(&self.index.paragraphs[id].text);
-            for start in search::occurrences(&text, fragment) {
-                hits.push((id, start + fragment.len()));
-            }
-        }
-        match hits[..] {
-            [] => Err(EditError::FragmentNotFound {
-                address: address.clone(),
-            }),
-            [hit] => Ok(hit),
-            _ => Err(EditError::FragmentAmbiguous {
-                address: address.clone(),
-                occurrences: hits.len(),
-            }),
-        }
     }
 
     /// A name for a new media part in `format` beside the main part, and the target that
@@ -363,8 +341,9 @@ impl Document {
             }
             largest = largest.max(self.part_drawing_ids(&name)?);
         }
-        // Drawing ids are `xsd:unsignedInt`.
-        if largest >= u64::from(u32::MAX) {
+        // Drawing ids are `xsd:unsignedInt`, but a new one stays a signed 32-bit number,
+        // in case a reader takes them as signed.
+        if largest >= i32::MAX as u64 {
             return Err(EditError::UnusablePart {
                 name: self.main.clone(),
                 message: format!("its drawing ids reach {largest}, leaving none for a new one"),

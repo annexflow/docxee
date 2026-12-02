@@ -82,6 +82,22 @@ impl ContentTypes {
         (!markup.is_empty()).then(|| self.xml.appended(&self.bytes, &markup))
     }
 
+    /// The part's bytes without the `Override` elements that name part `name`, matched
+    /// ignoring ASCII case, or `None` when there is none.
+    pub(super) fn without_override(&self, name: &str) -> Option<Vec<u8>> {
+        let name = name.trim_start_matches('/');
+        let ranges: Vec<_> = self
+            .elements("Override")
+            .filter(|child| {
+                child.attribute("PartName").is_some_and(|part| {
+                    percent_decode(part.trim_start_matches('/')).eq_ignore_ascii_case(name)
+                })
+            })
+            .map(|child| child.range.clone())
+            .collect();
+        (!ranges.is_empty()).then(|| PartXml::without(&self.bytes, &ranges))
+    }
+
     fn elements<'a>(&'a self, local: &'a str) -> impl Iterator<Item = &'a super::part_xml::Child> {
         self.xml
             .children

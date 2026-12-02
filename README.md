@@ -117,7 +117,8 @@ besides its archive. See [docs/performance.md](docs/performance.md).
   counted as a reader sees them; the picture keeps its width, and only it changes, even
   when Word made one relationship serve several copies. The media part, its relationship
   and its content type are added by splicing; a media part nothing names anymore is left
-  out of the saved file.
+  out of the saved file, with its `Override`. A picture that Word shows from a second
+  file, such as an SVG version, is refused rather than half replaced.
 - **Apply batches against a revision.** `apply(revision, edits)` applies all edits or none,
   and refuses a batch planned against an older revision of the document, so addresses
   read earlier cannot land on blocks that moved.

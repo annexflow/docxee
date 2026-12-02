@@ -419,6 +419,22 @@ mod tests {
         assert_eq!(extent(&gif), (1_828_800, 914_400));
     }
 
+    /// Huffman and arithmetic tables and the reserved `JPG` marker share the range of the
+    /// frame headers' markers but carry no size; a size is read from the frame header that
+    /// follows them.
+    #[test]
+    fn tables_before_the_frame_header_carry_no_size() {
+        let mut bytes = vec![0xff, 0xd8];
+        for marker in [0xc4, 0xc8, 0xcc] {
+            // Read as a frame header, each would make the picture 1 by 1 pixel.
+            bytes.extend_from_slice(&[0xff, marker, 0, 7, 8, 0, 1, 0, 1]);
+        }
+        bytes.extend_from_slice(&[0xff, 0xc0, 0, 11, 8, 0, 150, 1, 44, 1, 1, 0x11, 0]);
+        bytes.extend_from_slice(&[0xff, 0xd9]);
+        // 300 by 150 pixels at 96 DPI.
+        assert_eq!(extent(&bytes), (2_857_500, 1_428_750));
+    }
+
     /// A width in points sets the extent; the height follows the shown aspect ratio, which
     /// a non-square density changes.
     #[test]

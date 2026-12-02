@@ -35,6 +35,10 @@ pub(super) struct Index {
     /// The largest drawing id in the part, zero when there is none; see
     /// [`drawing_id`]. A new picture takes a larger one.
     pub(super) drawing_ids: u64,
+    /// The largest `<n>` of a reference `rId<n>` to a relationship in the part, zero when
+    /// there is none. A new relationship takes a larger one, so that a reference that
+    /// names no relationship never comes to name it.
+    pub(super) relationship_ids: u64,
 }
 
 /// The body, a table cell or the content of a block-level content control.
@@ -372,6 +376,7 @@ impl<R: BufRead> Builder<'_, R> {
                 word,
                 length,
                 drawing_ids: self.drawing_ids,
+                relationship_ids: self.scanner.relationship_ids(),
             }),
             _ => Err(IndexError::NotWordDocument),
         }

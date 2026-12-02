@@ -9,11 +9,12 @@ use zip::write::SimpleFileOptions;
 use crate::compare::{self, Status};
 use crate::fixture;
 
-const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+pub(crate) const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
-const HEADER: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header";
+pub(crate) const HEADER: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header";
 /// Namespaces a document with pictures declares on its root.
-const DRAWING_NAMESPACES: &str = concat!(
+pub(crate) const DRAWING_NAMESPACES: &str = concat!(
     r#"xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" "#,
     r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" "#,
     r#"xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" "#,
@@ -22,17 +23,17 @@ const DRAWING_NAMESPACES: &str = concat!(
     r#"xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006""#
 );
 
-fn address(text: &str) -> Address {
+pub(crate) fn address(text: &str) -> Address {
     text.parse().expect("an address")
 }
 
-fn text(bytes: &[u8]) -> String {
+pub(crate) fn text(bytes: &[u8]) -> String {
     String::from_utf8(bytes.to_vec()).expect("UTF-8")
 }
 
 /// A PNG of `width` by `height` grey pixels that decoders read: its image data deflated in
 /// stored blocks, with real checksums. `pixels_per_metre` adds a `pHYs` chunk.
-fn png(width: u32, height: u32, pixels_per_metre: Option<u32>) -> Vec<u8> {
+pub(crate) fn png(width: u32, height: u32, pixels_per_metre: Option<u32>) -> Vec<u8> {
     let row = width as usize + 1;
     let mut raw = Vec::with_capacity(row * height as usize);
     for _ in 0..height {
@@ -101,7 +102,7 @@ fn adler32(bytes: &[u8]) -> u32 {
 }
 
 /// The start of a JPEG file at 72 DPI, up to its frame header: all docxee reads of one.
-fn jpeg(width: u16, height: u16) -> Vec<u8> {
+pub(crate) fn jpeg(width: u16, height: u16) -> Vec<u8> {
     let mut bytes = vec![0xff, 0xd8, 0xff, 0xe0, 0, 16];
     bytes.extend_from_slice(b"JFIF\0\x01\x02\x01\0\x48\0\x48\0\0");
     bytes.extend_from_slice(&[0xff, 0xc0, 0, 11, 8]);
@@ -114,7 +115,7 @@ fn jpeg(width: u16, height: u16) -> Vec<u8> {
 /// A DOCX whose main part holds `body`, with the namespaces of drawings declared on its
 /// root, `relationships` (the `Relationship` elements of the main part) and `parts`
 /// besides. The content types give PNG files their type and nothing else.
-fn docx(body: &str, relationships: &str, parts: &[(&str, &[u8])]) -> Vec<u8> {
+pub(crate) fn docx(body: &str, relationships: &str, parts: &[(&str, &[u8])]) -> Vec<u8> {
     let document = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{W}" {DRAWING_NAMESPACES}><w:body>{body}</w:body></w:document>"#
     );
@@ -140,7 +141,7 @@ fn docx(body: &str, relationships: &str, parts: &[(&str, &[u8])]) -> Vec<u8> {
     zip(&all)
 }
 
-fn zip(parts: &[(&str, &[u8])]) -> Vec<u8> {
+pub(crate) fn zip(parts: &[(&str, &[u8])]) -> Vec<u8> {
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     for (name, bytes) in parts {
@@ -155,7 +156,7 @@ fn zip(parts: &[(&str, &[u8])]) -> Vec<u8> {
 
 /// An inline picture whose `a:blip` names relationship `id`, `cx` by `cy` EMU, with drawing
 /// id `drawing`.
-fn inline(id: &str, drawing: u32, (cx, cy): (u64, u64)) -> String {
+pub(crate) fn inline(id: &str, drawing: u32, (cx, cy): (u64, u64)) -> String {
     format!(
         concat!(
             r#"<w:drawing><wp:inline><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{drawing}" name="Picture {drawing}"/>"#,
@@ -173,13 +174,13 @@ fn inline(id: &str, drawing: u32, (cx, cy): (u64, u64)) -> String {
     )
 }
 
-fn image_relationship(id: &str, target: &str) -> String {
+pub(crate) fn image_relationship(id: &str, target: &str) -> String {
     format!(r#"<Relationship Id="{id}" Type="{IMAGE}" Target="{target}"/>"#)
 }
 
 /// The document is as it was opened: nothing recorded, the revision where it was, and
 /// saving copies the package.
-fn assert_unchanged(document: &Document, revision: Revision) {
+pub(crate) fn assert_unchanged(document: &Document, revision: Revision) {
     assert!(!document.is_edited());
     assert_eq!(document.revision(), revision);
     assert_eq!(

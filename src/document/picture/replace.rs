@@ -44,10 +44,11 @@ impl Document {
     /// [`Document::insert_picture`] refuses one, the block has no picture `index`
     /// ([`EditError::NoSuchPicture`]), the picture cannot be replaced
     /// ([`EditError::UnreplaceablePicture`]: it is VML or linked, it lies inside alternate
-    /// content whose other branch would keep the old file, or its relationship is
-    /// missing, external or not an image relationship, or names no part, the main part or
-    /// a part that is not typed as an image), its new height is out of range, or the new
-    /// parts would break the limits the document was opened with.
+    /// content whose other branch would keep the old file, its `a:blip` names another file
+    /// as well, such as an SVG version, its frame and its shape have different extents, or
+    /// its relationship is missing, external or not an image relationship, or names no
+    /// part, the main part or a part that is not typed as an image), its new height is out
+    /// of range, or the new parts would break the limits the document was opened with.
     ///
     /// ```
     /// # fn run(document: &mut docxee::Document) -> Result<(), Box<dyn std::error::Error>> {
@@ -91,6 +92,11 @@ impl Document {
                 "it lies inside alternate content, whose other branch would keep the old file",
             ));
         }
+        if located.other_file {
+            return Err(refused(
+                "its blip names another file, such as an SVG version, that readers would keep showing",
+            ));
+        }
         let (relationships_name, directory) = relationships::part_of(&self.main);
         let relationships = self.relationships(&relationships_name)?;
         let named: Vec<_> = relationships
@@ -128,13 +134,22 @@ impl Document {
                 "its target {old} has content type {old_type:?}, not an image"
             )));
         }
+        if located.shown.is_some_and(|shown| !shown.agrees) {
+            return Err(refused(
+                "its frame and its shape have different extents, so no one height keeps the new file unstretched",
+            ));
+        }
         let new_type = header.format.content_type();
         let height = match located.shown {
             Some(shown) => Some(header.height_for(shown.width, shown.kept)?)
                 .filter(|&height| height != shown.height),
             None => None,
         };
-        let own = (self.relationship_users(&relationship)? > 1).then(|| relationships.unused_id());
+        let own = if self.relationship_users(&relationship)? > 1 {
+            Some(self.new_relationship_id(&relationships)?)
+        } else {
+            None
+        };
 
         if height.is_some() || own.is_some() {
             let (paragraph, local) = (located.paragraph, located.local);
@@ -168,6 +183,9 @@ impl Document {
         }
         if own.is_none() && self.relationships_targeting(&old)? == 0 {
             self.remove_part(&old, journal)?;
+            if let Some(bytes) = self.content_types()?.without_override(&old) {
+                self.set_part(content_types::PART, bytes, journal)?;
+            }
         }
         Ok(())
     }

@@ -1,6 +1,7 @@
 //! A small XML part held whole, read for the children of its root: the relationships and
 //! content types parts. An edit adds a child by splicing its markup before the root's end
-//! tag and changes an attribute by splicing its value, so every other byte stays as it was.
+//! tag, removes one by cutting out its bytes and changes an attribute by splicing its
+//! value, so every other byte stays as it was.
 
 use std::ops::Range;
 
@@ -21,6 +22,8 @@ pub(super) struct PartXml {
 /// A child element of the root, in the root's namespace.
 pub(super) struct Child {
     pub(super) local: String,
+    /// The bytes of the part the element takes, from its `<` to the end of its last tag.
+    pub(super) range: Range<usize>,
     /// Unprefixed attributes: name, value as a parser reads it, and the bytes of the part
     /// where the value is written.
     attributes: Vec<(String, String, Range<usize>)>,
@@ -67,10 +70,17 @@ impl PartXml {
         let mut depth = 0usize;
         // The root's qualified name and the bindings it declares.
         let mut opened: Option<(String, Vec<Binding>)> = None;
-        let mut children = Vec::new();
+        let mut children: Vec<Child> = Vec::new();
         let mut end = None;
+        // The child whose start tag is open, and the one whose last tag was the last event,
+        // whose range ends where the next event starts.
+        let mut open_child = None;
+        let mut closed_child: Option<usize> = None;
         loop {
             let start = offset + scanner.position() as usize;
+            if let Some(index) = closed_child.take() {
+                children[index].range.end = start;
+            }
             let Scanned {
                 event, declared, ..
             } = scanner.next().map_err(scan_message)?;
@@ -103,8 +113,15 @@ impl PartXml {
                         if resolve(prefix, declared, root_bindings) == Some(namespace) {
                             children.push(Child {
                                 local: local.to_owned(),
+                                range: start..start,
                                 attributes: attributes(element, bytes, start)?,
                             });
+                            let index = Some(children.len() - 1);
+                            if empty {
+                                closed_child = index;
+                            } else {
+                                open_child = index;
+                            }
                         }
                     }
                     if !empty {
@@ -115,6 +132,8 @@ impl PartXml {
                     depth -= 1;
                     if depth == 0 {
                         end = Some(End::Tag(start));
+                    } else if depth == 1 {
+                        closed_child = open_child.take();
                     }
                 }
                 Event::Text(ref text) if depth == 0 && !text.trim_ascii().is_empty() => {
@@ -143,6 +162,21 @@ impl PartXml {
             Some((prefix, _)) => format!("{prefix}:{local}"),
             None => local.to_owned(),
         }
+    }
+
+    /// `bytes`, the part this was read from, without the bytes of the children at `ranges`,
+    /// which do not overlap.
+    pub(super) fn without(bytes: &[u8], ranges: &[Range<usize>]) -> Vec<u8> {
+        let mut ranges = ranges.to_vec();
+        ranges.sort_by_key(|range| range.start);
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut from = 0;
+        for range in ranges {
+            out.extend_from_slice(&bytes[from..range.start]);
+            from = range.end;
+        }
+        out.extend_from_slice(&bytes[from..]);
+        out
     }
 
     /// `bytes`, the part this was read from, with `markup` added after the last child of

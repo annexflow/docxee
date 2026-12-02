@@ -51,7 +51,7 @@ Load the skill before the matching action:
 | `src/document/paragraph_style.rs` | paragraph styles by built-in name: the style found in or added to the styles part, `w:pStyle` set on a block's paragraphs, and the refusals |
 | `src/document/builtin_styles.rs` | the catalogue of Word's built-in paragraph styles: names, usual ids and docxee's own definitions, for setting a style and for writing new documents |
 | `src/error.rs`, `src/limits.rs` | public error types with their codes, and limits |
-| `tests/editing/` | round trips, replacement, formatting (`format.rs`), paragraph styles (`styles.rs`), block structure, hidden text, content between a fragment's ends (`inline.rs`), pictures (`pictures.rs`); `compare.rs` compares packages part by part |
+| `tests/editing/` | round trips, replacement, formatting (`format.rs`), paragraph styles (`styles.rs`), block structure, hidden text, content between a fragment's ends (`inline.rs`), pictures (`pictures.rs`, and what a picture edit must leave alone in `picture_edges.rs`); `compare.rs` compares packages part by part |
 | `tests/hostile/` | under an allocation cap: ZIP bombs, deep nesting, DTDs and a large document (`main.rs`), archives (`container.rs`), markup (`markup.rs`) and relationships (`relationships.rs`) that two readers could read differently, and pictures that declare vast sizes or hide in large blocks (`pictures.rs`) |
 | `examples/measure.rs` | time and heap of each operation ([docs/performance.md](docs/performance.md)) |
 | `tests/fixtures/` | fixtures and how they were made ([README](tests/fixtures/README.md)); they ship in the package with the tests and examples |
@@ -132,11 +132,14 @@ Load the skill before the matching action:
     ([ADR 0004](docs/adr/0004-one-editing-core.md)); `tests/editing/styles.rs` holds the
     cases.
 13. **A picture edit changes that picture and nothing else.** A relationship that other
-    content of the main part uses is never pointed elsewhere, a media part that another
-    relationship names is never overwritten, and a new drawing's id is larger than every
-    drawing id of the main part, its headers, footers, notes and comments. Word gives
+    content of the main part uses is never pointed elsewhere, a new relationship's id is
+    one that no reference of the main part names, even a broken one, a media part that
+    another relationship names is never overwritten, and a new drawing's id is larger than
+    every drawing id of the main part, its headers, footers, notes and comments. A picture
+    whose blip names a second file, such as an SVG version, is not replaced. Word gives
     copies of one picture one relationship, and refuses a document whose drawing ids
-    repeat. `tests/editing/pictures.rs` holds the cases.
+    repeat. `tests/editing/pictures.rs` and `tests/editing/picture_edges.rs` hold the
+    cases.
 
 ## Rules for changes
 

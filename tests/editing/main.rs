@@ -8,6 +8,7 @@ mod fixture;
 mod format;
 mod hidden;
 mod inline;
+mod picture_edges;
 mod pictures;
 mod replace;
 mod roundtrip;

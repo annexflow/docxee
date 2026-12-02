@@ -2,6 +2,7 @@
 //! split there, and a run holding the drawing goes between its halves.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use xot::{NameId, NamespaceId, Node, PrefixId, Xot};
 
@@ -25,6 +26,40 @@ pub(super) struct Drawing<'a> {
 }
 
 impl ParagraphTree {
+    /// What lies between the ends of the fragment at `range` of `text`, this paragraph's
+    /// text, that an edit may not span: the start of a field, whose code follows it, or
+    /// text in a hidden run. Nothing in the fragment changes, but an edit spans what it
+    /// names. The end of a field may lie there: its result is text like any other.
+    pub(super) fn hidden_between(
+        &self,
+        text: &ParagraphText,
+        range: Range<usize>,
+        visibility: Visibility<'_>,
+    ) -> Option<Boundary> {
+        let mut touched = text
+            .items
+            .iter()
+            .filter(|item| item.range.start < range.end && item.range.end > range.start);
+        let (first, last) = (touched.next()?.node, touched.next_back()?.node);
+        let names = &self.names;
+        let paragraph_style = self.paragraph_style(visibility.hiding);
+        self.walk(|name| names.hides_structure(name))
+            .into_iter()
+            .skip_while(|&node| node != first)
+            .skip(1)
+            .take_while(|&node| node != last)
+            .find_map(|node| {
+                if self.name(node) == Some(names.fld_char)
+                    && self.xot.get_attribute(node, names.fld_char_type) == Some("begin")
+                {
+                    return Some(Boundary::Field);
+                }
+                let run = self.text_run(node)?;
+                (self.has_text(node) && self.run_hidden(run, visibility, paragraph_style))
+                    .then_some(Boundary::HiddenText)
+            })
+    }
+
     /// Puts a run holding `drawing` right after byte `end` of `text`, this paragraph's
     /// text, which must end a fragment. The run that holds the fragment's last character
     /// is split after it when its content goes on; both halves and the new run take its

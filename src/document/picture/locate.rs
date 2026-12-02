@@ -28,23 +28,26 @@ pub(super) enum Kind {
     Vml,
 }
 
-/// The size of a DrawingML picture: the extent of its frame in EMU, and the share of its
-/// file's width and height that its crop keeps.
+/// The size of a DrawingML picture: the extent of its frame in EMU, the share of its
+/// file's width and height that its crop keeps, and whether the extent of its shape, when
+/// it has one, is the same.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Shown {
     pub(super) width: u64,
     pub(super) height: u64,
     pub(super) kept: (f64, f64),
+    pub(super) agrees: bool,
 }
 
 /// A picture of a block: the paragraph that holds it, its position among that paragraph's
-/// pictures, what it shows, whether it lies inside alternate content, and its size when it
-/// is a DrawingML picture.
+/// pictures, what it shows, whether it lies inside alternate content, whether its `a:blip`
+/// names another file besides its own, and its size when it is a DrawingML picture.
 pub(super) struct Located {
     pub(super) paragraph: usize,
     pub(super) local: usize,
     pub(super) kind: Kind,
     pub(super) alternate: bool,
+    pub(super) other_file: bool,
     pub(super) shown: Option<Shown>,
 }
 
@@ -112,11 +115,13 @@ impl Document {
                         std::iter::successors(Some(node), |&node| tree.xot.parent(node))
                             .take_while(|&node| node != tree.paragraph)
                             .any(|node| tree.name(node) == Some(tree.names.alternate_content));
+                    let other_file = tree.names_other_file(&names, node);
                     return Ok(Ok(Located {
                         paragraph: id,
                         local: index - count,
                         kind,
                         alternate,
+                        other_file,
                         shown,
                     }));
                 }
@@ -292,6 +297,23 @@ impl ParagraphTree {
         }
     }
 
+    /// Whether an element inside `blip` names a file through a relationship of its own,
+    /// such as the SVG picture (`asvg:svgBlip`) that Word shows in place of the blip's
+    /// file, or the layer of an artistic effect.
+    fn names_other_file(&self, picture: &PictureNames, blip: Node) -> bool {
+        let namespaces = picture.embed.map(|name| self.xot.namespace_for_name(name));
+        self.xot
+            .descendants(blip)
+            .skip(1)
+            .filter(|&node| self.xot.is_element(node))
+            .any(|node| {
+                self.xot
+                    .attributes(node)
+                    .iter()
+                    .any(|(name, _)| namespaces.contains(&self.xot.namespace_for_name(name)))
+            })
+    }
+
     /// The frame of a DrawingML picture whose `a:blip` is `blip`: `pic:blipFill` in
     /// `pic:pic` in `a:graphicData` in `a:graphic` in `wp:inline` or `wp:anchor`. A blip
     /// anywhere else, such as the fill of a shape, has none.
@@ -318,15 +340,18 @@ impl ParagraphTree {
     fn shown(&self, picture: &PictureNames, blip: Node) -> Option<Shown> {
         let frame = self.frame(picture, blip)?;
         let extent = self.child_of(frame.frame, &picture.extent)?;
-        let number = |name| {
+        let number = |element, name| {
             self.xot
-                .get_attribute(extent, name)?
+                .get_attribute(element, name)?
                 .trim()
                 .parse::<u64>()
                 .ok()
                 .filter(|&number| number > 0)
         };
-        let (width, height) = (number(picture.cx)?, number(picture.cy)?);
+        let (width, height) = (number(extent, picture.cx)?, number(extent, picture.cy)?);
+        let agrees = self.shape_extent(picture, &frame).is_none_or(|ext| {
+            number(ext, picture.cx) == Some(width) && number(ext, picture.cy) == Some(height)
+        });
         let kept = match self.child_of(frame.fill, &picture.source_rect) {
             None => (1.0, 1.0),
             Some(rectangle) => {
@@ -343,7 +368,15 @@ impl ParagraphTree {
             width,
             height,
             kept,
+            agrees,
         })
+    }
+
+    /// The extent of a DrawingML picture's shape: `a:ext` in `a:xfrm` in `pic:spPr`.
+    fn shape_extent(&self, picture: &PictureNames, frame: &Frame) -> Option<Node> {
+        self.child_of(frame.picture, &picture.shape)
+            .and_then(|shape| self.child_of(shape, &picture.transform))
+            .and_then(|transform| self.child_of(transform, &picture.ext))
     }
 
     /// Changes picture `local` of the paragraph, as [`ParagraphTree::pictures`] counts
@@ -378,10 +411,7 @@ impl ParagraphTree {
             return false;
         };
         let extent = self.child_of(frame.frame, &names.extent);
-        let ext = self
-            .child_of(frame.picture, &names.shape)
-            .and_then(|shape| self.child_of(shape, &names.transform))
-            .and_then(|transform| self.child_of(transform, &names.ext));
+        let ext = self.shape_extent(&names, &frame);
         for element in [extent, ext].into_iter().flatten() {
             self.xot
                 .set_attribute(element, names.cy, height.to_string());

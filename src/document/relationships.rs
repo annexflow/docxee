@@ -114,17 +114,17 @@ impl Relationships {
     }
 
     /// An `Id` no relationship of the part has, compared ignoring ASCII case: `rId` and the
-    /// smallest number that makes one.
-    pub(super) fn unused_id(&self) -> String {
+    /// smallest number larger than `above` that makes one. `None` when the numbers past
+    /// `above` run out.
+    pub(super) fn unused_id(&self, above: u64) -> Option<String> {
         let used: HashSet<String> = self
             .list
             .iter()
             .map(|relationship| relationship.id.to_ascii_lowercase())
             .collect();
-        (1u64..)
+        (above.checked_add(1)?..=u64::MAX)
             .map(|number| format!("rId{number}"))
             .find(|id| !used.contains(&id.to_ascii_lowercase()))
-            .expect("a part has fewer relationships than there are numbers")
     }
 
     /// The part's bytes with a new internal relationship added after the others, or a new
@@ -188,6 +188,23 @@ impl Document {
             name: name.to_owned(),
             message,
         })
+    }
+
+    /// An `Id` for a new relationship of the main part, which `relationships` holds: one
+    /// that no relationship has and no reference in the main part names.
+    pub(super) fn new_relationship_id(
+        &self,
+        relationships: &Relationships,
+    ) -> Result<String, EditError> {
+        let above = self.index.relationship_ids;
+        relationships
+            .unused_id(above)
+            .ok_or_else(|| EditError::UnusablePart {
+                name: self.main.clone(),
+                message: format!(
+                    "its relationship ids reach rId{above}, leaving none for a new one"
+                ),
+            })
     }
 
     /// How many internal relationships, in every relationships part of the document, target
@@ -259,7 +276,9 @@ mod tests {
         );
         let relationships =
             Relationships::read(xml.as_bytes().to_vec(), &Limits::default()).expect("reads");
-        assert_eq!(relationships.unused_id(), "rId2");
+        assert_eq!(relationships.unused_id(0).as_deref(), Some("rId2"));
+        assert_eq!(relationships.unused_id(2).as_deref(), Some("rId4"));
+        assert_eq!(relationships.unused_id(u64::MAX), None);
         let retargeted = relationships
             .retargeted("rId3", "media/c'd.png")
             .expect("found");
