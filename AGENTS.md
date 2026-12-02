@@ -77,7 +77,8 @@ Load the skill before the matching action:
    before decompression, the entry count from the end records before the ZIP reader
    parses the directory, reading stops one byte past the declared size, and the scanner
    checks depth, DTDs, attribute counts, attributes and references before anything is
-   built from a part.
+   built from a part. An edit keeps the document within the limits it was opened with,
+   so that the saved file opens again.
 6. **A refused edit changes nothing, and a refused batch neither.** A paragraph edit goes
    through `Document::edit_paragraph`, which writes nothing until every check passed; the
    tree is discarded on refusal. A batch records what each edit overwrote, paragraphs and

@@ -72,6 +72,9 @@ impl Document {
             ));
         }
         let xml = tree.to_xml().map_err(malformed)?;
+        let main_size = self.main_size - self.paragraph_length(id) as u64 + xml.len() as u64;
+        self.check_size(&self.main, main_size, self.total_size(main_size, None))?;
+        self.main_size = main_size;
         let paragraph = &mut self.index.paragraphs[id];
         let text = mem::replace(&mut paragraph.text, after.text.into_boxed_str());
         let hidden = mem::replace(&mut paragraph.hidden, after.hidden);
@@ -95,6 +98,11 @@ impl Document {
                     hidden,
                     xml,
                 } => {
+                    let length = xml
+                        .as_ref()
+                        .map_or(self.index.paragraphs[id].range.len(), String::len);
+                    self.main_size =
+                        self.main_size + length as u64 - self.paragraph_length(id) as u64;
                     let paragraph = &mut self.index.paragraphs[id];
                     paragraph.text = text;
                     paragraph.hidden = hidden;
@@ -111,6 +119,13 @@ impl Document {
                 }
             }
         }
+    }
+
+    /// Length of a paragraph's current XML: as edited, or as in the original main part.
+    fn paragraph_length(&self, id: usize) -> usize {
+        self.edits
+            .get(&id)
+            .map_or(self.index.paragraphs[id].range.len(), String::len)
     }
 
     /// The current XML of a paragraph parsed as a tree: the edited XML, or the original

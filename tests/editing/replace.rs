@@ -1,7 +1,7 @@
 //! Replacing text inside a block: what changes, what keeps its formatting, and what is
 //! refused.
 
-use docxee::{Address, Document, EditError};
+use docxee::{Address, Document, Edit, EditError, Limits, Package};
 
 use crate::compare::{self, Status};
 use crate::fixture;
@@ -223,6 +223,69 @@ fn hidden_text_cannot_be_targeted_and_survives_edits_around_it() {
 }
 
 /// The main document part of a saved package as text.
+/// The saved file must open again under the limits the document was opened with: an edit
+/// that would grow the main part or the package past them is refused, and a refused batch
+/// gives back the room its edits took.
+#[test]
+fn an_edit_that_would_break_the_limits_is_refused() {
+    // Rewriting the paragraphs once first makes each later edit grow the main part by
+    // exactly the bytes of text it adds.
+    let mut document = Document::open(fixture::textutil("report-en.docx")).expect("opens");
+    let (p1, p2) = (parse("p1"), parse("p2"));
+    document
+        .replace_text(&p1, "Quarterly", "Quarterly")
+        .expect("rewrites");
+    document
+        .replace_text(&p2, "operations", "operations")
+        .expect("rewrites");
+    let bytes = document.save().expect("saves");
+    let package = Package::open(bytes.as_slice()).expect("opens");
+    let size = |name: &str| package.read_part(name).expect("reads").len() as u64;
+    let main = size("word/document.xml");
+    let total: u64 = package.part_names().map(size).sum();
+    let unusable = |result: Result<(), EditError>| {
+        let error = result.expect_err("refused");
+        assert_eq!(error.code(), "unusable_part", "{error}");
+        error.to_string()
+    };
+
+    let limits = Limits::default().with_max_part_bytes(main + 4);
+    let mut document = Document::open_with_limits(bytes.as_slice(), &limits).expect("opens");
+    unusable(document.replace_text(&p1, "Quarterly", "Quarterly+++++"));
+    assert!(!document.is_edited());
+    document
+        .replace_text(&p1, "Quarterly", "Quarterly++++")
+        .expect("up to the limit");
+    let refused = document.apply(
+        document.revision(),
+        &[
+            Edit::replace_text(p1.clone(), "Quarterly++++", "Quarterly"),
+            Edit::replace_text(p2.clone(), "operations", "operations++++++++"),
+        ],
+    );
+    assert!(refused.is_err());
+    unusable(document.replace_text(&p2, "operations", "operations++++"));
+    document
+        .replace_text(&p1, "Quarterly++++", "Quarterly")
+        .expect("shrinks");
+    document
+        .replace_text(&p2, "operations", "operations++++")
+        .expect("up to the limit again");
+    Document::open_with_limits(document.save().expect("saves"), &limits)
+        .expect("opens again within the limits");
+
+    let limits = Limits::default().with_max_total_bytes(total + 2);
+    let mut document = Document::open_with_limits(bytes.as_slice(), &limits).expect("opens");
+    let message = unusable(document.replace_text(&p1, "Quarterly", "Quarterly+++"));
+    assert!(
+        message.contains(&format!("{} bytes", total + 3)),
+        "{message}"
+    );
+    document
+        .replace_text(&p1, "Quarterly", "Quarterly++")
+        .expect("up to the limit");
+}
+
 fn main_xml(docx: &[u8]) -> String {
     let bytes = compare::parts(docx)
         .remove("word/document.xml")

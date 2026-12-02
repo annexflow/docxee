@@ -32,7 +32,9 @@ impl Document {
     /// a link, a page break, or anything else between its ends that is not text, such as
     /// a symbol, a picture or a note reference. Replacing would move such content or lose
     /// what it is. An edit that would change the paragraph's text anywhere but in the
-    /// fragment is refused as [`EditError::MalformedBlock`].
+    /// fragment is refused as [`EditError::MalformedBlock`], and one that would grow the
+    /// main part or the package past the [`Limits`](crate::Limits) the document was opened
+    /// with as [`EditError::UnusablePart`], so that the saved file opens again.
     ///
     /// ```
     /// # fn run(document: &mut docxee::Document) -> Result<(), Box<dyn std::error::Error>> {

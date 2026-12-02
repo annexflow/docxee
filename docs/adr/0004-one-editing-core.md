@@ -35,16 +35,17 @@ Option 3:
 
 - **A paragraph edit is one call.** `Document::edit_paragraph` parses the paragraph's
   current XML, checks that it reads as the index does, hands the tree to the edit,
-  checks that the paragraph then reads as the edit says, writes it, and records what it
-  overwrote. `replace_text` and `format_text` are built on it; paragraph styles and
-  inline pictures are the next.
+  checks that the paragraph then reads as the edit says and that the main part and the
+  package stay within the limits the document was opened with, writes it, and records
+  what it overwrote. `replace_text` and `format_text` are built on it; paragraph styles
+  and inline pictures are the next.
 - **Other parts are edited whole.** Styles, relationships, content types and media are
   small, so an edit replaces such a part's bytes in memory, and a name the package lacks
   is a new part. The main part is never held whole (`AGENTS.md`, rule 3): reading or
   writing it as a part is refused, since a relationship of a hostile document can name
   it. A part edit that would make the package break the limits it was opened with is
-  refused, so that the saved file opens again. Every such refusal is
-  `EditError::UnusablePart`.
+  refused, as a paragraph edit is, so that the saved file opens again. Every such
+  refusal is `EditError::UnusablePart`.
 - **The package writes several parts.** A replaced part keeps its place, time and
   permissions in the archive. A new part comes after the last entry. Every other entry
   is copied as it was stored.
@@ -64,8 +65,6 @@ What the core does not do:
   for its own text, but the index records the fields open where each later paragraph
   starts, so an edit that would add or remove a field character refuses instead.
 - **It does not remove parts.** A part an edit no longer needs stays in the package.
-- **It does not hold paragraph edits to the limits.** The main part counts at its
-  original size, so a long replacement can grow it past `Limits::max_part_bytes`.
 
 Inserting and deleting blocks is not decided here, because no edit of this decision
 needs it. It changes the block structure, so it has to keep these:

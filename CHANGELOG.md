@@ -22,6 +22,8 @@ The first release, 0.1.0.
 - Packages that two readers could read differently are refused, and so are edits that
   would cut a structure, move content that is not text or change text outside the
   fragment.
+- An edit that would make the saved file break the `Limits` the document was opened with
+  is refused, so the file opens again under them.
 - Hidden text and the code of fields are left out of the text and flagged by
   `has_hidden_text`.
 - Every error a call returns has a stable `code()` and a message that is complete on its
