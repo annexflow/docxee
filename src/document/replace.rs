@@ -66,35 +66,7 @@ impl Document {
         }
         check_characters(&fragment)?;
         check_characters(&replacement)?;
-        let paragraphs = self
-            .block_paragraphs(address)
-            .ok_or_else(|| EditError::NoSuchBlock {
-                address: address.clone(),
-            })?;
-
-        let mut hits = Vec::new();
-        for id in paragraphs {
-            let text = search::line_feeds_in_text(&self.index.paragraphs[id].text);
-            for start in search::occurrences(&text, &fragment) {
-                hits.push((id, start));
-            }
-        }
-        let (id, start) = match hits.as_slice() {
-            [] => {
-                return Err(EditError::FragmentNotFound {
-                    address: address.clone(),
-                });
-            }
-            [hit] => *hit,
-            _ => {
-                return Err(EditError::FragmentAmbiguous {
-                    address: address.clone(),
-                    occurrences: hits.len(),
-                });
-            }
-        };
-
-        let range = start..start + fragment.len();
+        let (id, range) = self.locate(address, &fragment)?;
         self.edit_paragraph(address, id, journal, |tree, text, visibility| {
             if let Some(boundary) = tree.replace(text, range.clone(), &replacement, visibility) {
                 return Err(EditError::CutsBoundary {
@@ -317,7 +289,7 @@ impl ParagraphTree {
     }
 
     /// The closest ancestor of `node` below `paragraph` whose name is one of `kinds`.
-    fn nearest(&self, node: Node, paragraph: Node, kinds: &[NameId]) -> Option<Node> {
+    pub(super) fn nearest(&self, node: Node, paragraph: Node, kinds: &[NameId]) -> Option<Node> {
         let xot = &self.xot;
         std::iter::successors(xot.parent(node), |&ancestor| xot.parent(ancestor))
             .take_while(|&ancestor| ancestor != paragraph)
@@ -372,7 +344,7 @@ impl ParagraphTree {
     /// Replaces the content of a `w:t` with `text`, marking it to preserve spaces when
     /// Word would otherwise trim or collapse them: white space at either end, or two
     /// spaces in a row.
-    fn set_element_text(&mut self, element: Node, text: &str) {
+    pub(super) fn set_element_text(&mut self, element: Node, text: &str) {
         let xot = &mut self.xot;
         let children: Vec<Node> = xot.children(element).collect();
         for child in children {
@@ -481,7 +453,7 @@ fn joined(before: &str, replacement: &str, after: &str) -> Vec<Piece> {
 }
 
 /// Refuses characters outside the XML 1.0 `Char` production.
-fn check_characters(text: &str) -> Result<(), EditError> {
+pub(super) fn check_characters(text: &str) -> Result<(), EditError> {
     match text
         .chars()
         .find(|&c| !matches!(c, '\t' | '\n' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..))
