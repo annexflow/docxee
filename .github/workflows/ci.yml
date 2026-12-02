@@ -56,6 +56,7 @@ jobs:
         run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo clippy --all-targets --all-features --locked -- -D warnings
 
   test:
     if: github.event_name != 'schedule'
@@ -74,7 +75,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Unit, integration and doc tests, the README's examples among them; `tests/hostile`
       # runs under an allocation cap.
-      - run: cargo test --locked
+      - run: cargo test --all-features --locked
 
   package:
     # The crate as it would be published, tested from its own files: a test or example
@@ -97,7 +98,7 @@ jobs:
           mkdir "$RUNNER_TEMP/package"
           tar -xzf target/package/docxee-*.crate -C "$RUNNER_TEMP/package"
           cd "$RUNNER_TEMP"/package/docxee-*
-          cargo test --locked
+          cargo test --all-features --locked
 
   doc:
     if: github.event_name != 'schedule'
@@ -110,7 +111,7 @@ jobs:
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo doc --no-deps --locked
+      - run: cargo doc --no-deps --all-features --locked
         env:
           RUSTDOCFLAGS: -Dwarnings
 
@@ -130,7 +131,7 @@ jobs:
           rustup toolchain install "$msrv" --profile minimal --no-self-update
           echo "RUSTUP_TOOLCHAIN=$msrv" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo check --all-targets --locked
+      - run: cargo check --all-targets --all-features --locked
 
   deny:
     # The only job that also runs on schedule.

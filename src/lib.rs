@@ -13,6 +13,8 @@
 //!   [`Document::set_paragraph_style`], parsing only the paragraphs it changes.
 //! - [`Document::insert_picture`] puts a [`Picture`] after a fragment of text, and
 //!   [`Document::replace_picture`] swaps the file behind a picture.
+//! - With the `markdown` feature, `Document::from_markdown` writes a new document from
+//!   Markdown.
 //!
 //! Every error a call returns has a stable [`code`](EditError::code), such as
 //! `fragment_ambiguous`, for a program to branch on, and a message that is complete on its
@@ -31,6 +33,8 @@
 mod document;
 mod error;
 mod limits;
+#[cfg(feature = "markdown")]
+mod markdown;
 mod package;
 mod xml;
 

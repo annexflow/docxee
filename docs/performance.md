@@ -66,6 +66,25 @@ runs on different days differ by a few per cent:
 
 A tree takes about fifteen times the XML it holds, and its arena doubles as it grows.
 
+### New documents from Markdown
+
+Measured on 2026-12-03 on the same machine with
+`cargo run --release --example measure --features markdown`, on 256 KiB of Markdown, the
+default limit on its length:
+
+| Text | Main part written | `from_markdown` | Held after |
+|---|---:|---|---:|
+| Prose: headings, paragraphs with bold text and a link, a short list and a table | 1.9 MiB | 9 ms, peak 6.9 MiB | 2.0 MiB |
+| `*a* ` over and over: markup in nearly every character | 7.3 MiB | 38 ms, peak 45.2 MiB | 2.0 MiB |
+
+The parser's first pass is the largest share of each peak: measured alone, 2.3 MiB for the
+prose and 36 MiB for the markup; the rest is the main part as it is written and the
+archive. Both grow in proportion to the text: at 1 MiB, the first default, the markup
+peaked at 181 MiB. The new document then holds its archive and index, like one opened from a file,
+and saving it before an edit copies the archive. Why the writer streams, and why the text
+is bounded before parsing, is in
+[ADR 0005](adr/0005-markdown-written-as-it-is-parsed.md).
+
 ## What keeps it this way
 
 - `tests/hostile` opens, edits and saves a 10,000-paragraph document under an allocation
@@ -76,5 +95,11 @@ A tree takes about fifteen times the XML it holds, and its arena doubles as it g
   namespace within its memory cap. It refuses an element with a million attributes within
   the cap, and opens 40,000 paragraphs under 50,000 namespace declarations within the
   deadline (looking prefixes up by searching took a minute there).
-- `cargo run --release --example measure` reproduces the table above, and
-  `cargo run --release --example measure -- file.docx` measures one real document.
+- With the `markdown` feature, the same suite refuses before parsing a text over the limit
+  and tables the parser would pad past their text (sixty small tables of 240 KiB held
+  2.1 GiB of its memory), stops the writer at the part limit, writes a table padded up to
+  65,536 cells and 50,000 nested quotes, lists and emphasis under its memory cap, and
+  keeps the XML as shallow as a plain paragraph.
+- `cargo run --release --example measure` reproduces the tables above (the Markdown one
+  with `--features markdown`), and `cargo run --release --example measure -- file.docx`
+  measures one real document.

@@ -33,5 +33,13 @@ The first release, 0.1.0.
 - `insert_picture` puts a PNG, JPEG or GIF `Picture` inline after a fragment of text, and
   `replace_picture` swaps the file behind a block's picture by its index, each with its
   media part, relationship and content type; both are also `Edit`s.
+- With the `markdown` feature, `Document::from_markdown` and
+  `Document::from_markdown_with_limits` write a new document from CommonMark with tables
+  and strikethrough: headings in Word's built-in heading styles, hyperlinks to the web and
+  to mail, list markers as text, quotes with a bar on their left, line breaks from an
+  inline `<br>`, monospace code and tables with a repeating header.
+  `Limits::max_markdown_bytes` bounds the text before it is parsed; a longer one is
+  refused with the code `markdown_too_large`, and one whose tables the parser could pad
+  with more empty cells than the text has bytes with `markdown_tables_too_sparse`.
 - Every error a call returns has a stable `code()` and a message that is complete on its
   own.
