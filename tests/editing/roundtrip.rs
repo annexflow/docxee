@@ -1,5 +1,7 @@
 //! What survives opening, editing and saving.
 
+use std::io::Cursor;
+
 use docxee::{Address, BlockKind, Document};
 
 use crate::compare::{self, Status};
@@ -75,6 +77,40 @@ fn an_edit_rewrites_the_main_part_and_copies_every_other_entry_as_it_was() {
         reopened.block_text(&address("p2")).as_deref(),
         Some("Delivery is due within 30 days of signing.")
     );
+}
+
+/// The archive comment belongs to the archive, and a save keeps it, with and without edits.
+#[test]
+fn saving_keeps_the_archive_comment() {
+    let comment = b"Prepared for review";
+    let bytes = with_comment(fixture::word_like(), comment);
+    let comment_of = |bytes: &[u8]| {
+        zip::ZipArchive::new(Cursor::new(bytes))
+            .expect("a saved package is an archive")
+            .comment()
+            .to_vec()
+    };
+    let mut document = Document::open(bytes.as_slice()).expect("opens");
+    assert_eq!(comment_of(&document.save().expect("saves")), comment);
+    document
+        .replace_text(&address("p2"), "15 days", "30 days")
+        .expect("replaces");
+    assert_eq!(comment_of(&document.save().expect("saves")), comment);
+}
+
+/// `bytes` with `comment` as the archive comment. The fixture archive has none, so it ends
+/// in a plain end record whose last two bytes are the comment length.
+fn with_comment(mut bytes: Vec<u8>, comment: &[u8]) -> Vec<u8> {
+    let end = bytes.len();
+    assert_eq!(
+        bytes[end - 22..end - 18],
+        [0x50, 0x4b, 0x05, 0x06],
+        "the fixture archive ends in an end record without a comment"
+    );
+    let length = u16::try_from(comment.len()).expect("a short comment");
+    bytes[end - 2..].copy_from_slice(&length.to_le_bytes());
+    bytes.extend_from_slice(comment);
+    bytes
 }
 
 /// A non-whitespace character that occurs once in some paragraph: replacing it with itself

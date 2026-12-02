@@ -1,3 +1,5 @@
+mod directory;
+
 use std::collections::HashSet;
 use std::io::{self, Cursor, Read, Write};
 
@@ -12,7 +14,10 @@ use crate::{Limits, OpenError, SaveError};
 /// Opening reads only the archive directory, within [`Limits`]; a part is decompressed
 /// when it is read. Saving writes the entries in their original order; an entry that was
 /// not replaced is copied from the source archive without decompressing it, so its
-/// compressed bytes, compression method and timestamp stay as they were.
+/// compressed bytes, compression method, CRC, timestamp, name and extra fields stay as they
+/// were, and the archive comment is kept. Local headers are written anew from the central
+/// directory, which drops data descriptors, and bytes outside the entries (such as data
+/// prepended to the archive) are not carried over.
 ///
 /// ```
 /// # fn run(bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
@@ -52,29 +57,30 @@ impl Package {
     /// directory; no entry is decompressed.
     pub fn open_with_limits(bytes: impl Into<Vec<u8>>, limits: &Limits) -> Result<Self, OpenError> {
         let source = bytes.into();
-        let listed = listed_entries(&source);
-        if let Some(count) = listed
-            && count > limits.max_parts()
+        let too_many = |count: usize| OpenError::TooManyParts {
+            count,
+            limit: limits.max_parts(),
+        };
+        // The ZIP reader parses every directory record before it can be asked how many
+        // there are, so the count the end records declare is checked first.
+        if let Some(declared) = directory::declared_entries(&source)
+            && declared > limits.max_parts() as u64
         {
-            return Err(OpenError::TooManyParts {
-                count,
-                limit: limits.max_parts(),
-            });
+            return Err(too_many(usize::try_from(declared).unwrap_or(usize::MAX)));
         }
         let mut archive =
             ZipArchive::new(Cursor::new(source.as_slice())).map_err(ArchiveError::from)?;
         let count = archive.len();
         if count > limits.max_parts() {
-            return Err(OpenError::TooManyParts {
-                count,
-                limit: limits.max_parts(),
-            });
+            return Err(too_many(count));
         }
-        if let Some(listed) = listed
-            && listed != count
-        {
+        // The ZIP reader keys entries by name, so an exact repeat hides one entry, and it
+        // reads only as many records as the end record declares. Counting the records in
+        // the directory exposes both.
+        let records = directory::count_records(&source, archive.central_directory_start());
+        if archive.has_duplicate_names() || records != count {
             return Err(OpenError::DuplicateEntries {
-                listed,
+                listed: records.max(count),
                 distinct: count,
             });
         }
@@ -106,7 +112,8 @@ impl Package {
             })
     }
 
-    /// Writes the package back. Every entry is copied from the source archive as it is.
+    /// Writes the package back, every entry copied from the source archive as the type's
+    /// documentation describes.
     pub fn save(&self) -> Result<Vec<u8>, SaveError> {
         self.write(None::<(&str, fn(&mut dyn Write) -> io::Result<()>)>)
     }
@@ -136,6 +143,9 @@ impl Package {
         // has to grow doubles and holds the old copy while it does.
         let capacity = self.source.len() + self.source.len() / 16 + 64 * 1024;
         let mut writer = ZipWriter::new(Cursor::new(Vec::with_capacity(capacity)));
+        writer
+            .set_raw_comment(archive.comment().into())
+            .map_err(ArchiveError::from)?;
         for entry in &self.entries {
             let source = archive
                 .by_index_raw(entry.index)
@@ -256,25 +266,4 @@ fn read_directory(
         });
     }
     Ok(entries)
-}
-
-/// Entry count from the end-of-central-directory record, when the archive has a plain one.
-///
-/// The ZIP reader keys entries by name, so an exact repeat of a name silently hides one
-/// entry. Comparing this count with the number of distinct names exposes it. ZIP64
-/// archives store the count elsewhere and report `None`.
-fn listed_entries(bytes: &[u8]) -> Option<usize> {
-    const SIGNATURE: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
-    const RECORD: usize = 22;
-    let last = bytes.len().checked_sub(RECORD)?;
-    let first = last.saturating_sub(usize::from(u16::MAX));
-    (first..=last).rev().find_map(|start| {
-        let record = &bytes[start..start + RECORD];
-        let comment = usize::from(u16::from_le_bytes([record[20], record[21]]));
-        if record[..4] != SIGNATURE || start + RECORD + comment != bytes.len() {
-            return None;
-        }
-        let total = u16::from_le_bytes([record[10], record[11]]);
-        Some((total != u16::MAX).then_some(usize::from(total)))
-    })?
 }

@@ -14,6 +14,7 @@ pub struct Limits {
     max_total_bytes: u64,
     max_parts: usize,
     max_xml_depth: usize,
+    max_attributes: usize,
 }
 
 impl Limits {
@@ -27,6 +28,10 @@ impl Limits {
     ///
     /// Word documents stay far below it even with tables nested in tables.
     pub const DEFAULT_MAX_XML_DEPTH: usize = 256;
+    /// Most attributes on one element of a parsed XML part, namespace declarations
+    /// included: 512. Word's busiest element, the root of the main part, declares a few
+    /// dozen namespaces.
+    pub const DEFAULT_MAX_ATTRIBUTES: usize = 512;
 
     /// Largest decompressed size of one part, in bytes.
     pub fn max_part_bytes(&self) -> u64 {
@@ -46,6 +51,11 @@ impl Limits {
     /// Deepest element nesting accepted in a parsed XML part.
     pub fn max_xml_depth(&self) -> usize {
         self.max_xml_depth
+    }
+
+    /// Most attributes accepted on one element of a parsed XML part.
+    pub fn max_attributes(&self) -> usize {
+        self.max_attributes
     }
 
     /// Returns these limits with another bound on the size of one part.
@@ -75,6 +85,13 @@ impl Limits {
         self.max_xml_depth = depth;
         self
     }
+
+    /// Returns these limits with another bound on the attributes of one element.
+    #[must_use]
+    pub fn with_max_attributes(mut self, attributes: usize) -> Self {
+        self.max_attributes = attributes;
+        self
+    }
 }
 
 impl Default for Limits {
@@ -84,6 +101,7 @@ impl Default for Limits {
             max_total_bytes: Self::DEFAULT_MAX_TOTAL_BYTES,
             max_parts: Self::DEFAULT_MAX_PARTS,
             max_xml_depth: Self::DEFAULT_MAX_XML_DEPTH,
+            max_attributes: Self::DEFAULT_MAX_ATTRIBUTES,
         }
     }
 }

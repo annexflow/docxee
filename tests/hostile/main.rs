@@ -1,5 +1,6 @@
-//! Hostile packages are refused quickly and within a fixed memory budget, and large
-//! documents open within a small multiple of their size.
+//! Hostile packages are refused quickly and within a fixed memory budget, packages that
+//! two readers could read differently are refused, and large documents open within a small
+//! multiple of their size.
 //!
 //! Every open runs under an allocation cap a little above what the test binary already
 //! holds. Code that decompressed a bomb, built a tree for a deeply nested part or held a
@@ -7,6 +8,9 @@
 //! binary: the suite fails loudly instead of measuring after the fact.
 
 mod archive;
+mod container;
+mod markup;
+mod relationships;
 
 use std::alloc::System;
 use std::sync::{Mutex, MutexGuard, PoisonError};

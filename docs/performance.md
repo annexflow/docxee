@@ -69,6 +69,8 @@ A tree takes about fifteen times the XML it holds, and its arena doubles as it g
   whole, or a tree of it, would abort the test binary.
 - The same suite opens ZIP bombs, lying headers and deeply nested parts under a fixed cap,
   a chain of 20,000 styles within its deadline, and 100,000 table rows that each declare a
-  namespace within its memory cap.
+  namespace within its memory cap. It refuses an element with a million attributes within
+  the cap, and opens 40,000 paragraphs under 50,000 namespace declarations within the
+  deadline (looking prefixes up by searching took a minute there).
 - `cargo run --release --example measure` reproduces the table above, and
   `cargo run --release --example measure -- file.docx` measures one real document.

@@ -26,7 +26,7 @@ Load the skill before the matching action:
 
 | Path | What it owns |
 |---|---|
-| `src/package.rs` | the ZIP container: limits on open, lazy reads, raw copy on save |
+| `src/package.rs`, `src/package/` | the ZIP container: limits on open, lazy reads, raw copy on save; `directory.rs` reads the declared entry count and counts the directory records from the bytes |
 | `src/xml.rs`, `src/xml/` | the streaming scanner (`scan.rs`: namespaces, depth, DTD, references) and the serializer (`serialize.rs`) |
 | `src/document.rs` | opening through the package relationships, saving by splicing edited paragraphs into the streamed main part |
 | `src/document/index.rs` | the one streaming pass: block structure, paragraph ranges, scopes and text |
@@ -38,7 +38,7 @@ Load the skill before the matching action:
 | `src/document/replace.rs` | text replacement and its refusals |
 | `src/error.rs`, `src/limits.rs` | public error types and limits |
 | `tests/editing/` | round trips, replacement, block structure; `compare.rs` compares packages part by part |
-| `tests/hostile/` | ZIP bombs, deep nesting, DTDs and a large document under an allocation cap |
+| `tests/hostile/` | under an allocation cap: ZIP bombs, deep nesting, DTDs and a large document (`main.rs`), archives (`container.rs`), markup (`markup.rs`) and relationships (`relationships.rs`) that two readers could read differently |
 | `examples/measure.rs` | time and heap of each operation ([docs/performance.md](docs/performance.md)) |
 | `tests/fixtures/` | fixtures and how they were made ([README](tests/fixtures/README.md)) |
 | `docs/adr/` | why a decision was taken and what was rejected |
@@ -62,8 +62,10 @@ Load the skill before the matching action:
    found in the index and cut in the tree; both follow `names::hides_text`, and a unit
    test in `index.rs` compares them on the fixture.
 5. **Limits run before the work they guard.** Sizes are read from the archive directory
-   before decompression, reading stops one byte past the declared size, and the scanner
-   checks depth, DTDs, attributes and references before anything is built from a part.
+   before decompression, the entry count from the end records before the ZIP reader
+   parses the directory, reading stops one byte past the declared size, and the scanner
+   checks depth, DTDs, attribute counts, attributes and references before anything is
+   built from a part.
 6. **A refused edit changes nothing, and a refused batch neither.** Every check happens
    before the first mutation of the tree, and the tree is discarded on refusal. A batch
    records what each edit overwrote and undoes it, latest first, when a later edit is
@@ -80,6 +82,13 @@ Load the skill before the matching action:
    cannot.
 9. **Error codes are a contract.** `code()` strings never change once released; the test
    in `error.rs` lists them all.
+10. **What docxee reads is what Word reads, or the package is refused.** Where two readers
+    could disagree — a name repeated in the archive, records past the declared count, two
+    relationships of a kind there is one of, a target that names no part, a declared
+    encoding other than UTF-8, a second byte order mark, text outside the root — docxee
+    refuses instead of picking one reading. Relationship types are compared whole. The
+    cases live in `tests/hostile`; a check that accepts one of them again lets a document
+    show the person one thing and the program another.
 
 ## Rules for changes
 
