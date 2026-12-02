@@ -31,6 +31,11 @@ allocated. The 16 MiB archive itself is allocated before opening and counts in n
 | 10,000 | 7.8 MiB | 19 ms, peak 3.4 MiB | 2.7 MiB | 0.8 ms | 0.4 ms | 12 ms, peak 17.8 MiB |
 | 50,000 | 39.2 MiB | 90 ms, peak 15.6 MiB | 13 MiB | 4 ms | 1.9 ms | 55 ms, peak 18.8 MiB |
 
+Reading from an open document costs little. On the 50,000-paragraph document: the whole
+outline with every block's text length, 3.5 ms; one page of 50 blocks from the middle,
+1 ms; every occurrence of a phrase, 6 ms. Hidden-text detection, which reads run and
+paragraph properties while indexing, did not change the opening time.
+
 Opening reads about 440 MiB of XML per second. On the 50,000-paragraph document the
 time splits roughly into:
 - quick-xml reading events from the decompressor: 50 ms. A quarter of it is checking UTF-8
