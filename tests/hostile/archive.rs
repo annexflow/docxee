@@ -89,8 +89,26 @@ pub fn docx_parts(document: Entry) -> Vec<Entry> {
     ]
 }
 
+/// How an archive ends, beyond its entries.
+#[derive(Default)]
+pub struct Ending<'a> {
+    /// Write a ZIP64 end record and locator, with the plain record deferring to them.
+    pub zip64: bool,
+    /// The entry count the end records declare, when it should not be the true one.
+    pub declared: Option<u16>,
+    /// The archive comment.
+    pub comment: &'a [u8],
+    /// Bytes after the end record.
+    pub trailing: &'a [u8],
+}
+
 /// Writes local headers, data, the central directory and the end record.
 pub fn zip(entries: &[Entry]) -> Vec<u8> {
+    zip_with(entries, &Ending::default())
+}
+
+/// Like [`zip`], ending the archive as `ending` says.
+pub fn zip_with(entries: &[Entry], ending: &Ending<'_>) -> Vec<u8> {
     let mut out = Vec::new();
     let mut directory = Vec::new();
     for entry in entries {
@@ -129,17 +147,46 @@ pub fn zip(entries: &[Entry]) -> Vec<u8> {
         directory.extend_from_slice(&offset.to_le_bytes());
         directory.extend_from_slice(name);
     }
-    let directory_offset = u32::try_from(out.len()).expect("a small archive");
-    let directory_size = u32::try_from(directory.len()).expect("a small directory");
-    let count = u16::try_from(entries.len()).expect("fewer than 65535 entries");
+    let directory_offset = out.len() as u64;
+    let directory_size = directory.len() as u64;
+    let true_count = entries.len() as u64;
+    let count = ending.declared.map_or(true_count, u64::from);
     out.extend_from_slice(&directory);
+    if ending.zip64 {
+        let record = out.len() as u64;
+        out.extend_from_slice(&0x0606_4b50_u32.to_le_bytes());
+        out.extend_from_slice(&44u64.to_le_bytes()); // size of the rest of the record
+        out.extend_from_slice(&45u16.to_le_bytes()); // version made by
+        out.extend_from_slice(&45u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&[0; 8]); // disk numbers
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&directory_size.to_le_bytes());
+        out.extend_from_slice(&directory_offset.to_le_bytes());
+        out.extend_from_slice(&0x0706_4b50_u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes()); // disk with the ZIP64 record
+        out.extend_from_slice(&record.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes()); // total disks
+    }
+    let (count, size, offset) = if ending.zip64 {
+        (u16::MAX, u32::MAX, u32::MAX)
+    } else {
+        (
+            u16::try_from(count).expect("fewer than 65535 entries"),
+            u32::try_from(directory_size).expect("a small directory"),
+            u32::try_from(directory_offset).expect("a small archive"),
+        )
+    };
     out.extend_from_slice(&0x0605_4b50_u32.to_le_bytes());
     out.extend_from_slice(&[0; 4]); // disk numbers
     out.extend_from_slice(&count.to_le_bytes());
     out.extend_from_slice(&count.to_le_bytes());
-    out.extend_from_slice(&directory_size.to_le_bytes());
-    out.extend_from_slice(&directory_offset.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes()); // comment length
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&offset.to_le_bytes());
+    let comment_length = u16::try_from(ending.comment.len()).expect("a short comment");
+    out.extend_from_slice(&comment_length.to_le_bytes());
+    out.extend_from_slice(ending.comment);
+    out.extend_from_slice(ending.trailing);
     out
 }
 

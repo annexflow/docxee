@@ -13,8 +13,10 @@ use quick_xml::events::{BytesStart, Event};
 
 use super::names;
 use super::styles::{Hiding, RunFormat};
-use crate::XmlError;
-use crate::xml::{Binding, Namespaces, ScanError, Scanned, Scanner, Space, reference_char};
+use crate::xml::{
+    Binding, Namespaces, ScanError, Scanned, Scanner, Space, reference_char, skip_byte_order_mark,
+};
+use crate::{Limits, XmlError};
 
 pub(super) struct Index {
     pub(super) body: Container,
@@ -119,19 +121,13 @@ impl Index {
     /// tells which runs are hidden; their text is left out.
     pub(super) fn build(
         mut input: impl BufRead,
-        max_depth: usize,
+        limits: &Limits,
         hiding: &Hiding,
     ) -> Result<Self, IndexError> {
-        const BOM: &[u8] = b"\xef\xbb\xbf";
-        let offset = if input.fill_buf().map_err(IndexError::Io)?.starts_with(BOM) {
-            input.consume(BOM.len());
-            BOM.len()
-        } else {
-            0
-        };
+        let offset = skip_byte_order_mark(&mut input)? as usize;
         Builder {
             offset,
-            scanner: Scanner::new(input, max_depth),
+            scanner: Scanner::new(input, limits),
             frames: Vec::new(),
             partials: Vec::new(),
             body: None,
@@ -317,6 +313,14 @@ impl<R: BufRead> Builder<'_, R> {
                         continue;
                     }
                     Event::Eof => break,
+                    Event::Text(ref text)
+                        if self.frames.is_empty() && !text.trim_ascii().is_empty() =>
+                    {
+                        return Err(outside_root());
+                    }
+                    Event::CData(_) | Event::GeneralRef(_) if self.frames.is_empty() => {
+                        return Err(outside_root());
+                    }
                     _ => continue,
                 }
             };
@@ -681,6 +685,13 @@ impl ParagraphReader<'_> {
     }
 }
 
+/// Text before or after the root element, which a tree parser refuses.
+fn outside_root() -> IndexError {
+    IndexError::Xml(XmlError::Malformed {
+        message: "text outside the root element".to_owned(),
+    })
+}
+
 /// The context of a WordprocessingML element and what closing it completes.
 fn classify(parent: Context, name: Name, has_body: bool) -> (Context, Completes) {
     match (parent, name) {
@@ -719,7 +730,7 @@ mod tests {
     const WORD_LIKE_STYLES: &str = include_str!("../../tests/fixtures/word-like/word/styles.xml");
 
     fn styles() -> Hiding {
-        Hiding::read(WORD_LIKE_STYLES.as_bytes(), 256)
+        Hiding::read(WORD_LIKE_STYLES.as_bytes(), &Limits::default())
             .expect("styles read")
             .0
     }
@@ -729,7 +740,7 @@ mod tests {
     #[test]
     fn streamed_text_equals_tree_text_for_every_paragraph() {
         let hiding = styles();
-        let index = Index::build(WORD_LIKE.as_bytes(), 256, &hiding)
+        let index = Index::build(WORD_LIKE.as_bytes(), &Limits::default(), &hiding)
             .ok()
             .expect("indexes");
         assert_eq!(index.paragraphs.len(), 27);
@@ -752,7 +763,7 @@ mod tests {
             "\u{feff}<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">",
             "<w:body><w:p><w:r><w:t>one</w:t></w:r></w:p><w:p/></w:body></w:document>"
         );
-        let index = Index::build(xml.as_bytes(), 256, &Hiding::default())
+        let index = Index::build(xml.as_bytes(), &Limits::default(), &Hiding::default())
             .ok()
             .expect("indexes");
         let ranges: Vec<&str> = index
@@ -770,7 +781,7 @@ mod tests {
             "<w:body><w:tbl xmlns:x=\"urn:x\"><w:tr><w:tc><w:p x:a=\"1\"/></w:tc></w:tr></w:tbl>",
             "<w:p/></w:body></w:document>"
         );
-        let index = Index::build(xml.as_bytes(), 256, &Hiding::default())
+        let index = Index::build(xml.as_bytes(), &Limits::default(), &Hiding::default())
             .ok()
             .expect("indexes");
         let scope = |id: usize| index.bindings(index.paragraphs[id].scope);

@@ -64,15 +64,25 @@ pub enum OpenError {
         /// Distinct names among them.
         distinct: usize,
     },
-    /// A part the document needs is absent.
+    /// A part the document needs is absent, or its relationship target names no part.
     #[error("part {name} is missing")]
     MissingPart {
-        /// Name of the missing part.
+        /// Name of the missing part, or the relationship target as written when it cannot
+        /// name a part.
         name: String,
     },
     /// The package relationships name no main document.
     #[error("the package relationships name no main document")]
     NoMainDocument,
+    /// A relationships part names more than one target of a kind that must be unique,
+    /// such as two main documents: readers could disagree on which one is meant.
+    #[error("part {part} names more than one {kind} relationship")]
+    AmbiguousRelationship {
+        /// The relationships part.
+        part: String,
+        /// The relationship type, as its last path segment (`officeDocument`, `styles`).
+        kind: String,
+    },
     /// The main part is not a WordprocessingML document with a body.
     #[error("part {name} is not a WordprocessingML document with a body")]
     NotWordDocument {
@@ -103,6 +113,13 @@ pub enum XmlError {
     /// Elements nest deeper than [`Limits::max_xml_depth`](crate::Limits::max_xml_depth).
     #[error("XML nests elements deeper than the limit of {limit}")]
     TooDeep {
+        /// The limit in force.
+        limit: usize,
+    },
+    /// An element has more attributes than
+    /// [`Limits::max_attributes`](crate::Limits::max_attributes).
+    #[error("an XML element has more attributes than the limit of {limit}")]
+    TooManyAttributes {
         /// The limit in force.
         limit: usize,
     },
@@ -266,6 +283,7 @@ impl OpenError {
             Self::DuplicateEntries { .. } => "duplicate_entries",
             Self::MissingPart { .. } => "missing_part",
             Self::NoMainDocument => "no_main_document",
+            Self::AmbiguousRelationship { .. } => "ambiguous_relationship",
             Self::NotWordDocument { .. } => "not_word_document",
             Self::Xml { error, .. } => error.code(),
         }
@@ -279,6 +297,7 @@ impl XmlError {
             Self::NotUtf8 => "xml_not_utf8",
             Self::Dtd => "xml_dtd",
             Self::TooDeep { .. } => "xml_too_deep",
+            Self::TooManyAttributes { .. } => "xml_too_many_attributes",
             Self::Malformed { .. } => "xml_malformed",
         }
     }
@@ -368,6 +387,11 @@ mod tests {
             }
             .code(),
             OpenError::NoMainDocument.code(),
+            OpenError::AmbiguousRelationship {
+                part: String::new(),
+                kind: String::new(),
+            }
+            .code(),
             OpenError::NotWordDocument {
                 name: String::new(),
             }
@@ -375,6 +399,7 @@ mod tests {
             XmlError::NotUtf8.code(),
             XmlError::Dtd.code(),
             XmlError::TooDeep { limit: 0 }.code(),
+            XmlError::TooManyAttributes { limit: 0 }.code(),
             XmlError::Malformed {
                 message: String::new(),
             }
@@ -439,10 +464,12 @@ mod tests {
                 "duplicate_entries",
                 "missing_part",
                 "no_main_document",
+                "ambiguous_relationship",
                 "not_word_document",
                 "xml_not_utf8",
                 "xml_dtd",
                 "xml_too_deep",
+                "xml_too_many_attributes",
                 "xml_malformed",
                 "archive_unwritable",
                 "serialization_failed",

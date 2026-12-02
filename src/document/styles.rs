@@ -6,7 +6,8 @@ use std::io::BufRead;
 
 use quick_xml::events::Event;
 
-use crate::xml::{ScanError, Scanned, Scanner};
+use crate::Limits;
+use crate::xml::{ScanError, Scanned, Scanner, skip_byte_order_mark};
 
 /// The styles of a document that decide whether text is hidden.
 ///
@@ -53,18 +54,9 @@ impl RunFormat {
 impl Hiding {
     /// Reads a styles part and returns what it says with the number of bytes read, byte
     /// order mark included.
-    pub(super) fn read(
-        mut input: impl BufRead,
-        max_depth: usize,
-    ) -> Result<(Self, u64), ScanError> {
-        const BOM: &[u8] = b"\xef\xbb\xbf";
-        let offset = if input.fill_buf().map_err(ScanError::Io)?.starts_with(BOM) {
-            input.consume(BOM.len());
-            BOM.len() as u64
-        } else {
-            0
-        };
-        let mut scanner = Scanner::new(input, max_depth);
+    pub(super) fn read(mut input: impl BufRead, limits: &Limits) -> Result<(Self, u64), ScanError> {
+        let offset = skip_byte_order_mark(&mut input)?;
+        let mut scanner = Scanner::new(input, limits);
         let mut styles: Vec<RawStyle> = Vec::new();
         let mut document_default = None;
         // Local names from the root down, for the WordprocessingML elements that matter.
@@ -334,7 +326,9 @@ mod tests {
         let xml = format!(
             r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:x="urn:x">{styles}</w:styles>"#
         );
-        Hiding::read(xml.as_bytes(), 32).expect("reads").0
+        Hiding::read(xml.as_bytes(), &Limits::default())
+            .expect("reads")
+            .0
     }
 
     const PLAIN: RunFormat = RunFormat {

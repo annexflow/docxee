@@ -3,14 +3,14 @@
 //! through a buffer, so a part never has to be in memory whole.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead};
 
 use quick_xml::events::attributes::Attributes;
 use quick_xml::events::{BytesRef, BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
-use crate::XmlError;
+use crate::{Limits, XmlError};
 
 /// WordprocessingML main namespace, transitional conformance.
 pub(crate) const W_TRANSITIONAL: &str =
@@ -89,27 +89,34 @@ impl From<XmlError> for ScanError {
 
 /// Events of a part with the namespace of each element.
 ///
-/// Every element counts toward the depth limit, a DTD ends the scan with
-/// [`XmlError::Dtd`], and malformed attributes, undeclared prefixes, unknown entities and
-/// invalid UTF-8 end it as well, so that a part the scanner accepts also parses as a tree.
+/// Every element counts toward the depth and attribute limits, and a DTD, a declared
+/// encoding other than UTF-8, invalid UTF-8, malformed or repeated attributes, undeclared
+/// prefixes and unknown entities end the scan. These are the faults that would make a
+/// reader see something other than what docxee sees. The scanner is not a validator:
+/// other malformations, such as a character XML forbids, pass here and are caught when an
+/// edit parses the paragraph as a tree, which refuses it with
+/// [`EditError::MalformedBlock`](crate::EditError::MalformedBlock).
 pub(crate) struct Scanner<R> {
     reader: Reader<R>,
     buf: Vec<u8>,
     depth: usize,
     max_depth: usize,
+    max_attributes: usize,
     namespaces: Namespaces,
     /// The last event was an empty tag whose bindings leave scope before the next event.
     leave_pending: bool,
 }
 
 impl<R: BufRead> Scanner<R> {
-    /// A scanner over `input`, which must not start with a byte order mark.
-    pub(crate) fn new(input: R, max_depth: usize) -> Self {
+    /// A scanner over `input`, after [`skip_byte_order_mark`], within the depth and
+    /// attribute limits of `limits`.
+    pub(crate) fn new(input: R, limits: &Limits) -> Self {
         Self {
             reader: Reader::from_reader(input),
             buf: Vec::with_capacity(1024),
             depth: 0,
-            max_depth,
+            max_depth: limits.max_xml_depth(),
+            max_attributes: limits.max_attributes(),
             namespaces: Namespaces::default(),
             leave_pending: false,
         }
@@ -146,7 +153,9 @@ impl<R: BufRead> Scanner<R> {
                     self.depth = depth;
                 }
                 declared_from = Some(self.namespaces.enter());
-                space = self.namespaces.check_element(element)?;
+                space = self
+                    .namespaces
+                    .check_element(element, self.max_attributes)?;
                 self.leave_pending = empty;
             }
             Event::End(_) => {
@@ -157,6 +166,16 @@ impl<R: BufRead> Scanner<R> {
                 reference_char(reference)?;
             }
             Event::DocType(_) => return Err(XmlError::Dtd.into()),
+            // The bytes are read as UTF-8 whatever the declaration says, so a part that
+            // declares another encoding would read differently here and in its reader.
+            Event::Decl(declaration) => {
+                if let Some(encoding) = declaration.encoding() {
+                    let encoding = encoding.map_err(malformed)?;
+                    if !matches!(encoding.to_ascii_lowercase().as_str(), "utf-8" | "utf8") {
+                        return Err(XmlError::NotUtf8.into());
+                    }
+                }
+            }
             Event::Eof if self.depth > 0 => {
                 return Err(XmlError::Malformed {
                     message: "the part ends inside an element".to_owned(),
@@ -178,18 +197,25 @@ impl<R: BufRead> Scanner<R> {
     }
 }
 
-/// Namespace bindings in scope, with a cache of the prefixes in use.
+/// Namespace bindings in scope, found by prefix in constant time, with a small cache in
+/// front for the few prefixes a document uses most.
 #[derive(Default)]
 pub(crate) struct Namespaces {
     /// Bindings in scope, innermost last.
     bindings: Vec<Binding>,
     /// Length of `bindings` outside each open element.
     frames: Vec<usize>,
-    /// Prefixes resolved since `bindings` last changed, in order of first use. Word uses a
-    /// handful of prefixes against dozens of declarations, so a hit comes within a few
-    /// comparisons.
+    /// Positions in `bindings` of each prefix's declarations, innermost last.
+    by_prefix: HashMap<Box<str>, Vec<usize>>,
+    /// Prefixes resolved since `bindings` last changed, in order of first use, at most
+    /// [`CACHED_PREFIXES`] of them: Word uses a handful of prefixes, so most lookups end
+    /// here without hashing, and a document with thousands of prefixes cannot make the
+    /// cache a linear search.
     cache: Vec<(Box<str>, Space)>,
 }
+
+/// How many prefixes [`Namespaces`] caches.
+const CACHED_PREFIXES: usize = 8;
 
 impl Namespaces {
     /// The value of the attribute of `element` whose local name is `local` and whose
@@ -219,11 +245,17 @@ impl Namespaces {
         if prefix == "xml" {
             return Some(Space::Other);
         }
-        self.bindings
-            .iter()
-            .rev()
-            .find(|binding| same(&binding.prefix, prefix))
-            .map(|binding| binding.space)
+        let index = *self.by_prefix.get(prefix)?.last()?;
+        Some(self.bindings[index].space)
+    }
+
+    fn bind(&mut self, binding: Binding) {
+        self.by_prefix
+            .entry(binding.prefix.clone())
+            .or_default()
+            .push(self.bindings.len());
+        self.bindings.push(binding);
+        self.cache.clear();
     }
 
     /// Opens an element's scope and returns where its own bindings will start.
@@ -233,32 +265,49 @@ impl Namespaces {
     }
 
     fn leave(&mut self) {
-        if let Some(length) = self.frames.pop()
-            && length != self.bindings.len()
-        {
-            self.bindings.truncate(length);
-            self.cache.clear();
+        let Some(length) = self.frames.pop() else {
+            return;
+        };
+        if length == self.bindings.len() {
+            return;
         }
+        for binding in self.bindings.drain(length..) {
+            if let Some(positions) = self.by_prefix.get_mut(&binding.prefix) {
+                positions.pop();
+                if positions.is_empty() {
+                    self.by_prefix.remove(&binding.prefix);
+                }
+            }
+        }
+        self.cache.clear();
     }
 
     /// Takes the element's namespace declarations, then checks every attribute: syntax,
     /// repetition, prefixes and references. Returns the element's namespace.
-    fn check_element(&mut self, element: &BytesStart<'_>) -> Result<Space, XmlError> {
+    fn check_element(
+        &mut self,
+        element: &BytesStart<'_>,
+        max_attributes: usize,
+    ) -> Result<Space, XmlError> {
         let mut keys = Keys::default();
         for attribute in unchecked_attributes(element) {
             let attribute = attribute.map_err(malformed)?;
             let key = attribute.key.into_inner();
+            if keys.count() == max_attributes {
+                return Err(XmlError::TooManyAttributes {
+                    limit: max_attributes,
+                });
+            }
             keys.insert(key)?;
             if let Some(prefix) = binding_prefix(key) {
                 let uri = attribute
                     .normalized_value(XmlVersion::Implicit1_0)
                     .map_err(malformed)?;
-                self.bindings.push(Binding {
+                self.bind(Binding {
                     prefix: prefix.into(),
                     space: Space::of(&uri),
                     uri: uri.into(),
                 });
-                self.cache.clear();
             } else if attribute.value.contains('&') {
                 attribute
                     .normalized_value(XmlVersion::Implicit1_0)
@@ -287,13 +336,8 @@ impl Namespaces {
         if let Some((_, space)) = self.cache.iter().find(|(cached, _)| same(cached, prefix)) {
             return Ok(*space);
         }
-        let space = match self
-            .bindings
-            .iter()
-            .rev()
-            .find(|binding| &*binding.prefix == prefix)
-        {
-            Some(binding) => binding.space,
+        let space = match self.space_of_prefix(prefix) {
+            Some(space) => space,
             None if prefix.is_empty() => Space::Other,
             None => {
                 return Err(XmlError::Malformed {
@@ -301,7 +345,9 @@ impl Namespaces {
                 });
             }
         };
-        self.cache.push((prefix.into(), space));
+        if self.cache.len() < CACHED_PREFIXES {
+            self.cache.push((prefix.into(), space));
+        }
         Ok(space)
     }
 }
@@ -347,6 +393,10 @@ impl<'a> Keys<'a> {
         Ok(())
     }
 
+    fn count(&self) -> usize {
+        self.count + self.extra.len()
+    }
+
     fn names(&self) -> impl Iterator<Item = &'a str> + '_ {
         self.inline[..self.count].iter().chain(&self.extra).copied()
     }
@@ -367,6 +417,24 @@ fn binding_prefix(key: &str) -> Option<&str> {
 #[inline]
 fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).all(|(x, y)| x == y)
+}
+
+/// Consumes a UTF-8 byte order mark at the start of `input` and returns its length. A
+/// second mark is refused: the XML reader would drop it without counting it, and byte
+/// offsets into the part would be off.
+pub(crate) fn skip_byte_order_mark(input: &mut impl BufRead) -> Result<u64, ScanError> {
+    const MARK: &[u8] = b"\xef\xbb\xbf";
+    if !input.fill_buf().map_err(ScanError::Io)?.starts_with(MARK) {
+        return Ok(0);
+    }
+    input.consume(MARK.len());
+    if input.fill_buf().map_err(ScanError::Io)?.starts_with(MARK) {
+        return Err(XmlError::Malformed {
+            message: "the part starts with two byte order marks".to_owned(),
+        }
+        .into());
+    }
+    Ok(MARK.len() as u64)
 }
 
 /// The character a reference stands for: a character reference or one of the five
@@ -409,7 +477,8 @@ mod tests {
     use super::*;
 
     fn scan(text: &str, max_depth: usize) -> Result<(), XmlError> {
-        let mut scanner = Scanner::new(text.as_bytes(), max_depth);
+        let limits = Limits::default().with_max_xml_depth(max_depth);
+        let mut scanner = Scanner::new(text.as_bytes(), &limits);
         loop {
             match scanner.next() {
                 Ok(Scanned {
@@ -460,7 +529,7 @@ mod tests {
 
     #[test]
     fn invalid_utf8_is_reported_as_such() {
-        let mut scanner = Scanner::new(&b"<a>\xff</a>"[..], 8);
+        let mut scanner = Scanner::new(&b"<a>\xff</a>"[..], &Limits::default());
         let error = loop {
             match scanner.next() {
                 Ok(Scanned {
@@ -483,7 +552,7 @@ mod tests {
             r#"<m:x xmlns:m="http://schemas.openxmlformats.org/markup-compatibility/2006"/>"#,
             r#"<w:body xmlns:w="urn:other"/></w:document>"#
         );
-        let mut scanner = Scanner::new(text.as_bytes(), 8);
+        let mut scanner = Scanner::new(text.as_bytes(), &Limits::default());
         let mut spaces = Vec::new();
         loop {
             let scanned = scanner.next().expect("scans");

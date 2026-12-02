@@ -20,7 +20,7 @@ use quick_xml::events::{BytesStart, Event};
 use self::index::{Index, IndexError};
 use self::styles::Hiding;
 use crate::error::ArchiveError;
-use crate::xml::{ScanError, Scanned, Scanner, Space};
+use crate::xml::{ScanError, Scanned, Scanner, Space, skip_byte_order_mark};
 use crate::{Limits, OpenError, Package, SaveError, XmlError};
 
 pub use self::address::{Address, ParseAddressError};
@@ -87,7 +87,7 @@ impl Document {
         let index = package
             .stream_part(&main, |input| {
                 let input = BufReader::with_capacity(64 * 1024, input);
-                Ok(Index::build(input, limits.max_xml_depth(), &hiding))
+                Ok(Index::build(input, limits, &hiding))
             })
             .map_err(corrupt)?
             .map_err(|error| match error {
@@ -220,17 +220,31 @@ fn copy_exact(input: &mut dyn Read, out: &mut dyn Write, count: u64) -> io::Resu
     Ok(())
 }
 
-/// Finds the main document part through the package relationships: the relationship whose
-/// type ends in `/officeDocument`, in transitional and strict conformance alike.
+/// Finds the main document part through the package relationships: the `officeDocument`
+/// relationship, in transitional and strict conformance alike.
 fn main_part_name(package: &Package, limits: &Limits) -> Result<String, OpenError> {
-    let target = relationship_target(package, PACKAGE_RELATIONSHIPS, "/officeDocument", limits)?
+    let target = relationship_target(package, PACKAGE_RELATIONSHIPS, &OFFICE_DOCUMENT, limits)?
         .ok_or(OpenError::NoMainDocument)?;
-    let target = resolve_target("", &target);
+    let name = resolve_target("", &target).ok_or_else(|| OpenError::MissingPart {
+        name: target.clone(),
+    })?;
     package
-        .canonical_name(&target)
+        .canonical_name(&name)
         .map(str::to_owned)
-        .ok_or(OpenError::MissingPart { name: target })
+        .ok_or(OpenError::MissingPart { name })
 }
+
+/// The relationship type of the main document, transitional and strict.
+const OFFICE_DOCUMENT: [&str; 2] = [
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument",
+    "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument",
+];
+
+/// The relationship type of a styles part, transitional and strict.
+const STYLES: [&str; 2] = [
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles",
+    "http://purl.oclc.org/ooxml/officeDocument/relationships/styles",
+];
 
 /// Reads the styles part of the main part, if it has one, for what its styles hide.
 fn read_hiding(package: &Package, main: &str, limits: &Limits) -> Result<Hiding, OpenError> {
@@ -243,19 +257,21 @@ fn read_hiding(package: &Package, main: &str, limits: &Limits) -> Result<Hiding,
     if package.canonical_name(&relationships).is_none() {
         return Ok(Hiding::default());
     }
-    let Some(target) = relationship_target(package, &relationships, "/styles", limits)? else {
+    let Some(target) = relationship_target(package, &relationships, &STYLES, limits)? else {
         return Ok(Hiding::default());
     };
     // A styles part that is named but cannot be found refuses the document: reading on
     // without it would show text its styles hide.
-    let name = resolve_target(directory, &target);
+    let name = resolve_target(directory, &target).ok_or_else(|| OpenError::MissingPart {
+        name: target.clone(),
+    })?;
     let name = package
         .canonical_name(&name)
         .ok_or(OpenError::MissingPart { name })?;
     let (hiding, length) = package
         .stream_part(name, |input| {
             let input = BufReader::with_capacity(64 * 1024, input);
-            Ok(Hiding::read(input, limits.max_xml_depth()))
+            Ok(Hiding::read(input, limits))
         })
         .map_err(|source| OpenError::CorruptPart {
             name: name.to_owned(),
@@ -276,12 +292,14 @@ fn read_hiding(package: &Package, main: &str, limits: &Limits) -> Result<Hiding,
     Ok(hiding)
 }
 
-/// The target of the first internal relationship in part `relationships` whose type ends
-/// in `kind`.
+/// The target of the internal relationship in part `relationships` whose type is one of
+/// `kinds`, compared whole: a type that only ends like a known one names some other
+/// relationship. More than one such relationship is refused, since readers could pick
+/// different ones.
 fn relationship_target(
     package: &Package,
     relationships: &str,
-    kind: &str,
+    kinds: &[&str],
     limits: &Limits,
 ) -> Result<Option<String>, OpenError> {
     let relationships_error = |error: XmlError| OpenError::Xml {
@@ -289,8 +307,9 @@ fn relationship_target(
         error,
     };
     let bytes = package.read_part(relationships)?;
-    let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-    let mut scanner = Scanner::new(text, limits.max_xml_depth());
+    let mut text = bytes.as_slice();
+    skip_byte_order_mark(&mut text).map_err(|error| scan_failure(relationships, error))?;
+    let mut scanner = Scanner::new(text, limits);
     let mut target = None;
     loop {
         let Scanned { space, event, .. } = scanner
@@ -298,15 +317,25 @@ fn relationship_target(
             .map_err(|error| scan_failure(relationships, error))?;
         match event {
             Event::Start(element) | Event::Empty(element)
-                if target.is_none()
-                    && space == Space::Relationships
+                if space == Space::Relationships
                     && element.local_name().as_ref() == "Relationship" =>
             {
                 let value = |name| attribute(&element, name).map_err(relationships_error);
-                let matches = value("Type")?.is_some_and(|value| value.ends_with(kind));
-                if matches && value("TargetMode")?.as_deref() != Some("External") {
-                    target = value("Target")?;
+                let Some(kind) = value("Type")? else {
+                    continue;
+                };
+                if !kinds.contains(&kind.as_str())
+                    || value("TargetMode")?.as_deref() == Some("External")
+                {
+                    continue;
                 }
+                if target.is_some() {
+                    return Err(OpenError::AmbiguousRelationship {
+                        part: relationships.to_owned(),
+                        kind: kind.rsplit('/').next().unwrap_or_default().to_owned(),
+                    });
+                }
+                target = Some(value("Target")?.unwrap_or_default());
             }
             Event::Eof => return Ok(target),
             _ => {}
@@ -315,28 +344,36 @@ fn relationship_target(
 }
 
 /// The part a relationship target names: relative to `directory` (the source part's
-/// folder, with its trailing `/`), or to the package root when it starts with `/`.
+/// folder, with its trailing `/`), or to the package root when it starts with `/`; `None`
+/// when the target cannot name a part.
 ///
-/// The target is a URI: a fragment or query is dropped and `%XX` escapes are decoded, as a
-/// reader that follows the relationship would.
-fn resolve_target(directory: &str, target: &str) -> String {
+/// The target is a URI: a fragment or query is dropped and each segment's `%XX` escapes
+/// are decoded, as a reader that follows the relationship would. A segment that decodes to
+/// a separator, an empty segment, and `..` above the package root name no part.
+fn resolve_target(directory: &str, target: &str) -> Option<String> {
     let target = target.split(['#', '?']).next().unwrap_or_default();
-    let target = percent_decode(target);
-    let joined = match target.strip_prefix('/') {
-        Some(absolute) => absolute.to_owned(),
-        None => format!("{directory}{target}"),
+    let (base, relative) = match target.strip_prefix('/') {
+        Some(absolute) => ("", absolute),
+        None => (directory, target),
     };
-    let mut segments: Vec<&str> = Vec::new();
-    for segment in joined.split('/') {
-        match segment {
-            "" | "." => {}
+    let mut segments: Vec<String> = base
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .map(str::to_owned)
+        .collect();
+    for segment in relative.split('/') {
+        let segment = percent_decode(segment);
+        match segment.as_ref() {
+            "" => return None,
+            "." => {}
             ".." => {
-                segments.pop();
+                segments.pop()?;
             }
-            segment => segments.push(segment),
+            segment if segment.contains(['/', '\\']) => return None,
+            segment => segments.push(segment.to_owned()),
         }
     }
-    segments.join("/")
+    Some(segments.join("/"))
 }
 
 fn scan_failure(name: &str, error: ScanError) -> OpenError {
