@@ -165,10 +165,11 @@ impl Document {
     /// Whether any paragraph holds text that Word does not show; see
     /// [`Block::has_hidden_text`].
     pub fn has_hidden_text(&self) -> bool {
-        self.index
-            .paragraphs
+        let mut paragraphs = Vec::new();
+        container_paragraphs(&self.index.body, &mut paragraphs);
+        paragraphs
             .iter()
-            .any(|paragraph| paragraph.hidden)
+            .any(|&id| self.index.paragraphs[id].hidden)
     }
 
     /// Text of the body: one line per paragraph, including paragraphs in tables and
@@ -401,7 +402,7 @@ impl<'a> Iterator for Blocks<'a> {
 
 /// Per-kind numbering of the blocks of one container, from 1.
 #[derive(Clone, Default)]
-struct Counts {
+pub(super) struct Counts {
     paragraphs: usize,
     tables: usize,
     content_controls: usize,
@@ -409,7 +410,7 @@ struct Counts {
 
 impl Counts {
     /// The step of the next block of the container.
-    fn step(&mut self, block: &BlockNode) -> Step {
+    pub(super) fn step(&mut self, block: &BlockNode) -> Step {
         match block {
             BlockNode::Paragraph(_) => {
                 self.paragraphs += 1;
@@ -427,11 +428,64 @@ impl Counts {
     }
 }
 
+impl Container {
+    /// The position in [`Container::blocks`] of the block that `step` names.
+    pub(super) fn position(&self, step: Step) -> Option<usize> {
+        let mut counts = Counts::default();
+        self.blocks
+            .iter()
+            .position(|block| counts.step(block) == step)
+    }
+
+    /// The container that `steps`, relative to this one, name: this one when there are
+    /// none, a table cell or the content of a content control.
+    pub(super) fn container(&self, steps: &[Step]) -> Option<&Container> {
+        let mut container = self;
+        let mut steps = steps.iter();
+        while let Some(&step) = steps.next() {
+            container = match &container.blocks[container.position(step)?] {
+                BlockNode::ContentControl(control) => &control.content,
+                BlockNode::Table(table) => {
+                    let Some(&Step::Cell { row, column }) = steps.next() else {
+                        return None;
+                    };
+                    let row = table.rows.get(row.checked_sub(1)?)?;
+                    row.cells.get(column.checked_sub(1)?)?
+                }
+                BlockNode::Paragraph(_) => return None,
+            };
+        }
+        Some(container)
+    }
+
+    /// The container that `steps` name, to change its blocks; see
+    /// [`Container::container`].
+    pub(super) fn container_mut(&mut self, steps: &[Step]) -> Option<&mut Container> {
+        let mut container = self;
+        let mut steps = steps.iter();
+        while let Some(&step) = steps.next() {
+            let position = container.position(step)?;
+            container = match &mut container.blocks[position] {
+                BlockNode::ContentControl(control) => &mut control.content,
+                BlockNode::Table(table) => {
+                    let Some(&Step::Cell { row, column }) = steps.next() else {
+                        return None;
+                    };
+                    let row = table.rows.get_mut(row.checked_sub(1)?)?;
+                    row.cells.get_mut(column.checked_sub(1)?)?
+                }
+                BlockNode::Paragraph(_) => return None,
+            };
+        }
+        Some(container)
+    }
+}
+
 fn target(block: &BlockNode) -> Target<'_> {
     match block {
         BlockNode::Paragraph(id) => Target::Paragraph(*id),
         BlockNode::Table(table) => Target::Table(table),
-        BlockNode::ContentControl(content) => Target::Container(content),
+        BlockNode::ContentControl(control) => Target::Container(&control.content),
     }
 }
 
@@ -440,7 +494,9 @@ fn container_paragraphs(container: &Container, paragraphs: &mut Vec<usize>) {
         match block {
             BlockNode::Paragraph(id) => paragraphs.push(*id),
             BlockNode::Table(table) => table_paragraphs(table, paragraphs),
-            BlockNode::ContentControl(content) => container_paragraphs(content, paragraphs),
+            BlockNode::ContentControl(control) => {
+                container_paragraphs(&control.content, paragraphs);
+            }
         }
     }
 }

@@ -134,6 +134,20 @@ impl<R: BufRead> Scanner<R> {
         }
     }
 
+    /// A scanner over one element cut out of a part, with `bindings` (prefix and URI) in
+    /// scope around it as they were in the part.
+    pub(crate) fn within(input: R, limits: &Limits, bindings: &[(String, String)]) -> Self {
+        let mut scanner = Self::new(input, limits);
+        for (prefix, uri) in bindings {
+            scanner.namespaces.bind(Binding {
+                prefix: prefix.as_str().into(),
+                space: Space::of(uri),
+                uri: uri.as_str().into(),
+            });
+        }
+        scanner
+    }
+
     /// The largest number `<n>` of an attribute value `rId<n>`, compared ignoring ASCII
     /// case, among the attributes that name a relationship in the elements scanned so far;
     /// zero when there is none. A new relationship takes a larger number, so that it never

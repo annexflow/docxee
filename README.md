@@ -22,9 +22,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 **Status:** early. The API is `0.x` and will change. It reads the block structure and
-text, searches it, replaces and formats text inside blocks, sets paragraph styles, and
-inserts and replaces pictures, one edit at a time or in atomic batches checked against a
-revision. With the `markdown` feature it also writes a new document from Markdown.
+text, searches it, replaces and formats text inside blocks, sets paragraph styles,
+inserts and replaces pictures and deletes blocks, one edit at a time or in atomic batches
+checked against a revision. With the `markdown` feature it also writes a new document
+from Markdown.
 
 ## How it differs
 
@@ -38,7 +39,8 @@ docxee does not have a document model. It keeps:
   archive without decompressing it: same compressed bytes, compression method, CRC and
   timestamp. The archive comment is kept as well.
 - **every untouched paragraph as its original bytes.** The main part is written back as
-  the original bytes with only the edited paragraphs spliced in.
+  the original bytes with only the edited paragraphs spliced in and the deleted blocks
+  left out.
 - **the edited paragraph as an XML tree** ([`xot`](https://crates.io/crates/xot)), not as a
   model. Elements, attributes and namespace declarations the crate does not understand
   are kept where they were.
@@ -50,7 +52,7 @@ that a parser reads the same value back), and attribute quoting is unified.
 
 It is also small and fast: opening indexes the main part in one pass straight from the
 decompressor and keeps only the index and the archive, so a document of 50,000 paragraphs,
-a main part of 39 MiB, opens in about 100 ms with a 16.6 MiB peak and holds 13.5 MiB
+a main part of 39 MiB, opens in about 100 ms with a 14.7 MiB peak and holds 11.6 MiB
 besides its archive. See [docs/performance.md](docs/performance.md).
 
 ## What it does
@@ -119,6 +121,13 @@ besides its archive. See [docs/performance.md](docs/performance.md).
   and its content type are added by splicing; a media part nothing names anymore is left
   out of the saved file, with its `Override`. A picture that Word shows from a second
   file, such as an SVG version, is refused rather than half replaced.
+- **Delete blocks whole.** `delete_block` takes out a paragraph, a table or a block-level
+  content control with everything inside it, and saving leaves its bytes out of the main
+  part. It is refused when the block holds one end of a bookmark, a permission range or
+  a field, a comment, a tracked move or a section break, and when it would leave the
+  body, a cell or a content control empty, or the body or a cell ending with a table. A
+  block that lies wholly inside a range may go. See
+  [ADR 0006](docs/adr/0006-blocks-deleted-whole.md).
 - **Write a new document from Markdown.** With the `markdown` feature,
   `Document::from_markdown` writes a document from CommonMark with tables and
   strikethrough and opens it for editing. Headings take Word's built-in heading styles,
@@ -135,7 +144,9 @@ besides its archive. See [docs/performance.md](docs/performance.md).
   ```
 - **Apply batches against a revision.** `apply(revision, edits)` applies all edits or none,
   and refuses a batch planned against an older revision of the document, so addresses
-  read earlier cannot land on blocks that moved.
+  read earlier cannot land on blocks that moved. Every address of a batch names a block
+  of that revision: deleting a block early in the batch does not renumber the blocks that
+  later edits name.
 - **Report errors as stable codes.** Every error a call returns has a `code()` such as
   `fragment_ambiguous` or `cuts_bookmark` that never changes between releases, and a
   message that is complete on its own. An edit refusal names the block it is about.
@@ -155,7 +166,7 @@ besides its archive. See [docs/performance.md](docs/performance.md).
 Every kind of edit goes through one editing core
 ([ADR 0004](docs/adr/0004-one-editing-core.md)). Next, in order:
 
-1. Inserting and deleting blocks, with new blocks written from Markdown.
+1. Inserting blocks written from Markdown before or after a block.
 2. Tables: rows, cells, their text and simple properties.
 3. Tracked changes: edits recorded as `w:ins` and `w:del`, accepting and rejecting them.
 4. Streaming text extraction for indexing, moved in from the first consumer's codebase.

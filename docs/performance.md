@@ -7,31 +7,34 @@ what keeps it that way.
 
 - **The archive.** `Document` keeps the bytes it was opened from, because saving copies
   untouched entries straight out of them. Handing over a `Vec<u8>` avoids a copy.
-- **The index.** One streaming pass over the main part records the block structure and,
-  for every paragraph, its byte range, its namespace scope and its text. The text is most
-  of the index.
+- **The index.** One streaming pass over the main part records the block structure, the
+  byte range and namespace scope of every block, and the text of every paragraph. The
+  text is most of the index.
 - **Nothing else.** The main part is never in memory whole: the index pass reads it
   through a 64 KiB buffer straight from the decompressor. An edit streams out the one
-  paragraph it changes and parses it as a tree; saving streams the main part again and
-  splices the edited paragraphs in.
+  paragraph it changes and parses it as a tree; saving streams the main part again,
+  splices the edited paragraphs in and leaves the deleted blocks out.
 
 Peaks are transient: opening holds the index as it grows, saving holds the output archive.
 
 ## Measurements
 
-Measured on 2026-12-02 on an Apple M5 Pro with `cargo run --release --example measure`,
+Measured on 2026-12-03 on an Apple M5 Pro with `cargo run --release --example measure`,
 which generates Word-like documents: paragraphs of three formatted runs with revision IDs,
 a table every fifty paragraphs, and a 16 MiB incompressible image part. "Peak" is the
 highest heap above what was held when the phase started; "held" is what the phase leaves
 allocated. The 16 MiB archive itself is allocated before opening and counts in neither.
 
-| Paragraphs | Main part | Open | Held after open | `blocks()` | `replace_text` | `save` |
-|---:|---:|---|---:|---|---|---|
-| 1,000 | 0.8 MiB | 2 ms, peak 0.5 MiB | 0.3 MiB | 0.1 ms | 0.1 ms | 3 ms, peak 17.5 MiB |
-| 10,000 | 7.8 MiB | 20 ms, peak 3.6 MiB | 2.8 MiB | 0.6 ms | 0.4 ms | 13 ms, peak 17.8 MiB |
-| 50,000 | 39.2 MiB | 102 ms, peak 16.6 MiB | 13.5 MiB | 3 ms | 1.6 ms | 57 ms, peak 18.8 MiB |
+| Paragraphs | Main part | Open | Held after open | `blocks()` | `replace_text` | `delete_block` | `save` |
+|---:|---:|---|---:|---|---|---|---|
+| 1,000 | 0.8 MiB | 2 ms, peak 0.4 MiB | 0.2 MiB | 0.1 ms | 0.1 ms | 0.1 ms | 3 ms, peak 17.5 MiB |
+| 10,000 | 7.8 MiB | 20 ms, peak 3.2 MiB | 2.4 MiB | 0.5 ms | 0.4 ms | 0.5 ms | 12 ms, peak 17.8 MiB |
+| 50,000 | 39.2 MiB | 104 ms, peak 14.7 MiB | 11.6 MiB | 3 ms | 1.6 ms | 2.3 ms | 55 ms, peak 18.8 MiB |
 
-The `blocks()` column is the whole outline with every block's text length. Reading from an
+The `blocks()` column is the whole outline with every block's text length; the
+`delete_block` column deletes the table in the middle of the document, which reads the
+main part up to the table's end and checks the table's own bytes, with a peak of 0.1 MiB
+at every size. Reading from an
 open document costs little: on the 50,000-paragraph document one page of 50 blocks from
 the middle takes 1 ms and every occurrence of a phrase 8 ms.
 
@@ -62,7 +65,8 @@ runs on different days differ by a few per cent:
 | A tree of the whole main part | 973 ms | 1.18 GiB | 597 MiB |
 | Index, after decompressing the part whole | 134 ms | 55 MiB | 13 MiB |
 | Index, streamed from the decompressor | 90 ms | 15.6 MiB | 13 MiB |
-| The same, with hidden text, field codes and their checks (current) | 102 ms | 16.6 MiB | 13.5 MiB |
+| The same, with hidden text, field codes and their checks | 102 ms | 16.6 MiB | 13.5 MiB |
+| The same, with tables and content controls boxed in the outline (current) | 104 ms | 14.7 MiB | 11.6 MiB |
 
 A tree takes about fifteen times the XML it holds, and its arena doubles as it grows.
 
@@ -89,7 +93,9 @@ is bounded before parsing, is in
 
 - `tests/hostile` opens, edits and saves a 10,000-paragraph document under an allocation
   cap of the size of its main part (it needs about two thirds today); holding the part
-  whole, or a tree of it, would abort the test binary.
+  whole, or a tree of it, would abort the test binary. It deletes a table and refuses to
+  delete a paragraph of fifty thousand bookmarks under half the size of the main part;
+  keeping the ids the check meets would abort it.
 - The same suite opens ZIP bombs, lying headers and deeply nested parts under a fixed cap,
   a chain of 20,000 styles within its deadline, and 100,000 table rows that each declare a
   namespace within its memory cap. It refuses an element with a million attributes within

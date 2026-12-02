@@ -1,15 +1,17 @@
 //! Versions of a document and batches of edits applied as one.
 
-use std::fmt;
+mod anchor;
 
 use std::borrow::Cow;
+use std::fmt;
 
 use super::Document;
 use super::address::Address;
 use super::builtin_styles::ParagraphStyle;
+use super::edit::Journal;
 use super::format::Format;
 use super::picture::Picture;
-use crate::BatchError;
+use crate::{BatchError, EditError};
 
 /// A version of a document: zero when it is opened, one more after every applied edit or
 /// batch.
@@ -96,6 +98,13 @@ pub enum Edit {
         /// The new file: PNG, JPEG or GIF.
         bytes: Vec<u8>,
     },
+    /// Delete the block at `address`, as [`Document::delete_block`] does. Made with
+    /// [`Edit::delete_block`].
+    #[non_exhaustive]
+    DeleteBlock {
+        /// The block to delete.
+        address: Address,
+    },
 }
 
 impl Edit {
@@ -145,6 +154,28 @@ impl Edit {
             bytes: bytes.into(),
         }
     }
+
+    /// An edit that deletes the block at `address`.
+    pub fn delete_block(address: Address) -> Self {
+        Self::DeleteBlock { address }
+    }
+
+    /// The block the edit applies to.
+    fn address(&self) -> &Address {
+        match self {
+            Self::ReplaceText { address, .. }
+            | Self::FormatText { address, .. }
+            | Self::SetParagraphStyle { address, .. }
+            | Self::InsertPicture { address, .. }
+            | Self::ReplacePicture { address, .. }
+            | Self::DeleteBlock { address } => address,
+        }
+    }
+
+    /// Whether the edit renumbers blocks after the one it applies to.
+    fn renumbers(&self) -> bool {
+        matches!(self, Self::DeleteBlock { .. })
+    }
 }
 
 impl Document {
@@ -161,12 +192,19 @@ impl Document {
     /// `base`, and the error says which edit failed and why. On success the document moves
     /// to the next revision, which is returned; an empty batch changes nothing.
     ///
+    /// Every address names a block of `base`, as the caller read it: deleting a block
+    /// does not renumber the blocks that later edits of the batch name, and an error names
+    /// the address the edit was given. An edit of a block that an earlier edit deleted, or
+    /// that lies inside one, is refused as [`EditError::NoSuchBlock`].
+    ///
     /// ```
     /// # fn run(document: &mut docxee::Document) -> Result<(), Box<dyn std::error::Error>> {
     /// use docxee::Edit;
     /// let base = document.revision();
     /// let next = document.apply(base, &[
-    ///     Edit::replace_text("p2".parse()?, "15 days", "30 days"),
+    ///     Edit::delete_block("p2".parse()?),
+    ///     // The third paragraph of `base`, second after the deletion.
+    ///     Edit::replace_text("p3".parse()?, "15 days", "30 days"),
     ///     Edit::replace_text("t1.r2.c3".parse()?, "4 500", "5 000"),
     /// ])?;
     /// # Ok(()) }
@@ -181,44 +219,67 @@ impl Document {
         if edits.is_empty() {
             return Ok(base);
         }
-        let mut journal = Vec::new();
+        // Once an edit renumbered blocks, later edits find their blocks by anchor.
+        let anchors: Option<Vec<_>> = edits.iter().any(Edit::renumbers).then(|| {
+            edits
+                .iter()
+                .map(|edit| self.anchor(edit.address()))
+                .collect()
+        });
+        let mut renumbered = false;
+        let mut journal = Journal::new();
         for (index, edit) in edits.iter().enumerate() {
-            let result = match edit {
-                Edit::ReplaceText {
-                    address,
-                    fragment,
-                    replacement,
-                } => self.replace_recorded(address, fragment, replacement, &mut journal),
-                Edit::FormatText {
-                    address,
-                    fragment,
-                    format,
-                } => self.format_recorded(address, fragment, *format, &mut journal),
-                Edit::SetParagraphStyle { address, style } => {
-                    self.set_paragraph_style_recorded(address, *style, &mut journal)
+            let given = edit.address();
+            let result = match &anchors {
+                Some(anchors) if renumbered => {
+                    match anchors[index].and_then(|anchor| self.address_of(anchor)) {
+                        Some(now) => self
+                            .apply_one(edit, &now, &mut journal)
+                            .map_err(|error| error.at(given)),
+                        None => Err(EditError::NoSuchBlock {
+                            address: given.clone(),
+                        }),
+                    }
                 }
-                Edit::InsertPicture {
-                    address,
-                    after,
-                    picture,
-                } => self.insert_picture_recorded(address, after, picture, &mut journal),
-                Edit::ReplacePicture {
-                    address,
-                    index,
-                    bytes,
-                } => self.replace_picture_recorded(
-                    address,
-                    *index,
-                    Cow::Borrowed(bytes),
-                    &mut journal,
-                ),
+                _ => self.apply_one(edit, given, &mut journal),
             };
             if let Err(error) = result {
                 self.undo(journal);
                 return Err(BatchError::Refused { index, error });
             }
+            renumbered |= edit.renumbers();
         }
         self.revision += 1;
         Ok(self.revision())
+    }
+
+    /// Applies one edit of a batch to the block at `address`, recording what it overwrote
+    /// in `journal`.
+    fn apply_one(
+        &mut self,
+        edit: &Edit,
+        address: &Address,
+        journal: &mut Journal,
+    ) -> Result<(), EditError> {
+        match edit {
+            Edit::ReplaceText {
+                fragment,
+                replacement,
+                ..
+            } => self.replace_recorded(address, fragment, replacement, journal),
+            Edit::FormatText {
+                fragment, format, ..
+            } => self.format_recorded(address, fragment, *format, journal),
+            Edit::SetParagraphStyle { style, .. } => {
+                self.set_paragraph_style_recorded(address, *style, journal)
+            }
+            Edit::InsertPicture { after, picture, .. } => {
+                self.insert_picture_recorded(address, after, picture, journal)
+            }
+            Edit::ReplacePicture { index, bytes, .. } => {
+                self.replace_picture_recorded(address, *index, Cow::Borrowed(bytes), journal)
+            }
+            Edit::DeleteBlock { .. } => self.delete_recorded(address, journal),
+        }
     }
 }

@@ -82,10 +82,23 @@ fn measure(name: &str, bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>>
         .expect("a paragraph");
     let address = target.address().clone();
     let fragment: String = target.text().chars().take(12).collect();
+    // The table in the middle: deleting it reads the part up to its end.
+    let tables = outline
+        .iter()
+        .filter(|(kind, _)| *kind == BlockKind::Table)
+        .count();
+    let table = document
+        .blocks()
+        .filter(|block| block.kind() == BlockKind::Table)
+        .nth(tables / 2)
+        .map(|block| block.address().clone());
     drop((outline, page, found, text));
     phase("replace", || {
         document.replace_text(&address, &fragment, "replaced text")
     })?;
+    if let Some(table) = table {
+        phase("delete", || document.delete_block(&table))?;
+    }
     let saved = phase("save", || document.save())?;
     drop(saved);
     Ok(())

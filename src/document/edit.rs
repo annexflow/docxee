@@ -1,5 +1,5 @@
 //! The editing core: a paragraph edited through its tree, and the journal that lets a batch
-//! undo what its edits overwrote. See ADR 0004.
+//! undo what its edits overwrote or deleted. See ADR 0004.
 
 use std::io::{self, Read};
 use std::mem;
@@ -7,6 +7,7 @@ use std::ops::Range;
 
 use super::Document;
 use super::address::Address;
+use super::delete::Deleted;
 use super::paragraph::{ParagraphText, ParagraphTree, Visibility};
 use crate::EditError;
 
@@ -117,6 +118,7 @@ impl Document {
                         None => self.parts.remove(&name),
                     };
                 }
+                Overwritten::Block(deleted) => self.restore(deleted),
             }
         }
     }
@@ -179,6 +181,8 @@ pub(super) enum Overwritten {
         /// `None` when one had removed it.
         held: Option<Option<Vec<u8>>>,
     },
+    /// A block of the main part, deleted.
+    Block(Deleted),
 }
 
 /// Reads and drops exactly `count` bytes.

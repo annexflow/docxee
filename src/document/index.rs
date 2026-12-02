@@ -47,16 +47,51 @@ pub(super) struct Container {
     pub(super) blocks: Vec<BlockNode>,
 }
 
+/// A block of a container. Tables and content controls are boxed: every paragraph is a
+/// node too, and stays as small as an index.
 pub(super) enum BlockNode {
     /// Index into [`Index::paragraphs`].
     Paragraph(usize),
-    Table(Table),
-    ContentControl(Container),
+    Table(Box<Table>),
+    ContentControl(Box<ContentControl>),
+}
+
+impl BlockNode {
+    /// Byte range of the block's element in the original main part.
+    pub(super) fn range<'a>(&'a self, paragraphs: &'a [Paragraph]) -> &'a Range<usize> {
+        match self {
+            Self::Paragraph(id) => &paragraphs[*id].range,
+            Self::Table(table) => &table.range,
+            Self::ContentControl(control) => &control.range,
+        }
+    }
+
+    /// Index into [`Index::scopes`]: the namespace scope the block's element sits in.
+    pub(super) fn scope(&self, paragraphs: &[Paragraph]) -> usize {
+        match self {
+            Self::Paragraph(id) => paragraphs[*id].scope,
+            Self::Table(table) => table.scope,
+            Self::ContentControl(control) => control.scope,
+        }
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Table {
+    /// Byte range of the `w:tbl` element in the original main part.
+    pub(super) range: Range<usize>,
+    /// Index into [`Index::scopes`]: the scope the element sits in.
+    pub(super) scope: usize,
     pub(super) rows: Vec<Row>,
+}
+
+/// A block-level content control (`w:sdt`) and the blocks of its content.
+pub(super) struct ContentControl {
+    /// Byte range of the `w:sdt` element in the original main part.
+    pub(super) range: Range<usize>,
+    /// Index into [`Index::scopes`]: the scope the element sits in.
+    pub(super) scope: usize,
+    pub(super) content: Container,
 }
 
 #[derive(Default)]
@@ -213,6 +248,8 @@ struct Frame {
     context: Context,
     completes: Completes,
     scope: usize,
+    /// Offset of the element's start tag.
+    start: usize,
 }
 
 /// A structure under construction, innermost last.
@@ -400,7 +437,13 @@ impl<R: BufRead> Builder<'_, R> {
             }
             self.word = Some(opened.space);
             let scope = self.scope_with(opened.declared.as_deref(), 0);
-            self.push(Context::Document, Completes::Nothing, scope, opened.empty);
+            self.push(
+                Context::Document,
+                Completes::Nothing,
+                scope,
+                start,
+                opened.empty,
+            );
             return Ok(());
         };
         let (parent_context, parent_scope) = (parent.context, parent.scope);
@@ -443,11 +486,18 @@ impl<R: BufRead> Builder<'_, R> {
         } else {
             self.scope_with(opened.declared.as_deref(), parent_scope)
         };
-        self.push(context, completes, scope, opened.empty);
+        self.push(context, completes, scope, start, opened.empty);
         Ok(())
     }
 
-    fn push(&mut self, context: Context, completes: Completes, scope: usize, empty: bool) {
+    fn push(
+        &mut self,
+        context: Context,
+        completes: Completes,
+        scope: usize,
+        start: usize,
+        empty: bool,
+    ) {
         match completes {
             Completes::Nothing => {}
             Completes::Body | Completes::Cell | Completes::ContentControl => {
@@ -463,6 +513,7 @@ impl<R: BufRead> Builder<'_, R> {
             context,
             completes,
             scope,
+            start,
         });
         if empty {
             self.close();
@@ -473,6 +524,9 @@ impl<R: BufRead> Builder<'_, R> {
         let Some(frame) = self.frames.pop() else {
             return;
         };
+        // A table or content control sits in a container, whose frame is the parent's.
+        let range = frame.start..self.position();
+        let scope = self.frames.last().map_or(0, |parent| parent.scope);
         match frame.completes {
             Completes::Nothing => {}
             Completes::Body => {
@@ -482,8 +536,12 @@ impl<R: BufRead> Builder<'_, R> {
             }
             Completes::Table => {
                 self.tables.pop();
-                if let Some(Partial::Table(table)) = self.partials.pop() {
-                    self.container().blocks.push(BlockNode::Table(table));
+                if let Some(Partial::Table(mut table)) = self.partials.pop() {
+                    table.range = range;
+                    table.scope = scope;
+                    self.container()
+                        .blocks
+                        .push(BlockNode::Table(Box::new(table)));
                 }
             }
             Completes::Row => {
@@ -500,7 +558,11 @@ impl<R: BufRead> Builder<'_, R> {
                 if let Some(Partial::Container(content)) = self.partials.pop() {
                     self.container()
                         .blocks
-                        .push(BlockNode::ContentControl(content));
+                        .push(BlockNode::ContentControl(Box::new(ContentControl {
+                            range,
+                            scope,
+                            content,
+                        })));
                 }
             }
         }
