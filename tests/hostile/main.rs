@@ -26,8 +26,10 @@ static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
 
 /// Memory an open may allocate on top of what is held when it starts.
 const BUDGET: usize = 32 << 20;
-/// Time an open may take, generous for unoptimized builds on slow CI machines.
-const DEADLINE: Duration = Duration::from_secs(2);
+/// Time an open may take. The slowest case takes under a second in an unoptimized build on
+/// a fast laptop, so this leaves room for CI machines several times slower; the slow paths
+/// it guards against took a minute.
+const DEADLINE: Duration = Duration::from_secs(5);
 
 /// Tests share the allocator, so each runs alone, building its input included.
 fn alone() -> MutexGuard<'static, ()> {

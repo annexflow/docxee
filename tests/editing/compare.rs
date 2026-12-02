@@ -27,19 +27,36 @@ pub fn parts(docx: &[u8]) -> BTreeMap<String, Vec<u8>> {
         .collect()
 }
 
-/// Compression method, CRC and compressed bytes of every entry, by name: equal values
-/// mean the entry was copied, not recompressed.
-pub fn raw_entries(docx: &[u8]) -> BTreeMap<String, (String, u32, Vec<u8>)> {
+/// An entry as the archive stores it. Equal entries mean the entry was copied, not
+/// recompressed.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RawEntry {
+    pub name: String,
+    pub method: String,
+    pub crc: u32,
+    /// Modification time as the archive records it.
+    pub modified: String,
+    /// Extra fields, as one block.
+    pub extra: Option<Vec<u8>>,
+    pub compressed: Vec<u8>,
+}
+
+/// Every entry as the archive stores it, in archive order.
+pub fn raw_entries(docx: &[u8]) -> Vec<RawEntry> {
     let mut archive = zip::ZipArchive::new(Cursor::new(docx)).expect("a ZIP archive");
     (0..archive.len())
         .map(|index| {
             let mut entry = archive.by_index_raw(index).expect("an entry");
-            let name = entry.name().expect("a name").into_owned();
-            let method = format!("{:?}", entry.compression());
-            let crc = entry.crc32();
-            let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes).expect("raw entry bytes");
-            (name, (method, crc, bytes))
+            let mut compressed = Vec::new();
+            entry.read_to_end(&mut compressed).expect("raw entry bytes");
+            RawEntry {
+                name: entry.name().expect("a name").into_owned(),
+                method: format!("{:?}", entry.compression()),
+                crc: entry.crc32(),
+                modified: format!("{:?}", entry.last_modified()),
+                extra: entry.extra_data(),
+                compressed,
+            }
         })
         .collect()
 }

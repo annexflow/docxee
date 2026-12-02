@@ -3,7 +3,7 @@
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 
-use zip::write::SimpleFileOptions;
+use zip::write::{FullFileOptions, SimpleFileOptions};
 
 /// Environment variable naming a directory of extra `.docx` files to run the round-trip
 /// tests over, such as documents whose licence keeps them out of this repository.
@@ -24,9 +24,9 @@ pub fn textutil(name: &str) -> Vec<u8> {
     std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
-/// Every fixture, then every `.docx` of the external corpus when one is configured.
-pub fn all() -> Vec<(String, Vec<u8>)> {
-    let mut documents = vec![
+/// Every fixture of this repository.
+pub fn bundled() -> Vec<(String, Vec<u8>)> {
+    vec![
         ("word-like".to_owned(), word_like()),
         (
             "textutil/contract-ru.docx".to_owned(),
@@ -36,35 +36,62 @@ pub fn all() -> Vec<(String, Vec<u8>)> {
             "textutil/report-en.docx".to_owned(),
             textutil("report-en.docx"),
         ),
-    ];
-    if let Some(directory) = std::env::var_os(CORPUS_VARIABLE) {
-        let mut paths: Vec<PathBuf> = std::fs::read_dir(&directory)
-            .expect("the corpus directory is readable")
-            .map(|entry| entry.expect("a directory entry").path())
-            .filter(|path| {
-                path.extension()
-                    .is_some_and(|extension| extension == "docx")
-            })
-            .collect();
-        paths.sort();
-        for path in paths {
+    ]
+}
+
+/// Every `.docx` of the external corpus, if one is configured.
+pub fn corpus() -> Vec<(String, Vec<u8>)> {
+    let Some(directory) = std::env::var_os(CORPUS_VARIABLE) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(&directory)
+        .expect("the corpus directory is readable")
+        .map(|entry| entry.expect("a directory entry").path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "docx")
+        })
+        .collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|path| {
             let bytes = std::fs::read(&path).expect("a corpus file is readable");
-            documents.push((path.display().to_string(), bytes));
-        }
-    }
+            (path.display().to_string(), bytes)
+        })
+        .collect()
+}
+
+/// Every fixture, then every document of the external corpus.
+pub fn all() -> Vec<(String, Vec<u8>)> {
+    let mut documents = bundled();
+    documents.extend(corpus());
     documents
 }
 
-/// Zips a directory tree, `[Content_Types].xml` first as Word writes it.
+/// Zips a directory tree, `[Content_Types].xml` first as Word writes it. Every entry has
+/// a modification time and an extended timestamp field, as archives made on macOS do, so
+/// that a save that drops either shows.
 fn zip_directory(root: &Path) -> Vec<u8> {
     let mut names = Vec::new();
     collect(root, root, &mut names);
     names.sort_by_key(|name| (name != "[Content_Types].xml", name.clone()));
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let time = zip::DateTime::from_date_and_time(2026, 12, 2, 10, 30, 0).expect("a valid time");
+    let mut options = FullFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .last_modified_time(time);
+    // Info-ZIP extended timestamp: the modification time, 2026-12-02 10:30 UTC.
+    let mut timestamp = vec![1];
+    timestamp.extend_from_slice(&1_796_207_400_u32.to_le_bytes());
+    options
+        .add_extra_field(0x5455, timestamp, false)
+        .expect("a valid extra field");
     for name in names {
         let bytes = std::fs::read(root.join(&name)).expect("a fixture file is readable");
-        writer.start_file(name, options).expect("an entry starts");
+        writer
+            .start_file(name, options.clone())
+            .expect("an entry starts");
         writer.write_all(&bytes).expect("an entry is written");
     }
     writer
