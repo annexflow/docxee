@@ -218,6 +218,14 @@ impl ParagraphTree {
             })
     }
 
+    /// Whether a text item holds nothing but text: no element, comment or processing
+    /// instruction, which writing its text anew would drop.
+    pub(super) fn holds_only_text(&self, node: Node) -> bool {
+        self.xot
+            .children(node)
+            .all(|child| self.xot.text_str(child).is_some())
+    }
+
     /// What the paragraph's style sets: the `w:pStyle` of a `w:pPr` that is the paragraph's
     /// first child, or else the default paragraph style.
     pub(super) fn paragraph_style(&self, hiding: &Hiding) -> Option<bool> {

@@ -235,7 +235,9 @@ impl Document {
     /// the ends, such as a symbol, a note reference, a picture or a formula, refuses it as
     /// well ([`Boundary::InlineContent`]): it would take a format that the caller did not
     /// see in the text. Splitting the edit around such content formats the text on either
-    /// side. Finally the edit is refused when the fragment is empty, absent or ambiguous,
+    /// side. Anything but text, such as an XML comment, inside a `w:t` that the fragment
+    /// starts or ends in the middle of refuses it too, since splitting that element would
+    /// drop it. Finally the edit is refused when the fragment is empty, absent or ambiguous,
     /// as for a replacement, when `format` sets nothing ([`EditError::EmptyFormat`]), and
     /// when the properties it writes would grow the document past its limits, as for a
     /// replacement ([`EditError::UnusablePart`]).
@@ -330,6 +332,17 @@ impl ParagraphTree {
         }
 
         // Items are whole characters, so a fragment starts or ends inside `w:t` items only.
+        // Splitting one writes its text anew, which would drop anything else it holds.
+        let split = [
+            (start > first.range.start, &first),
+            (end < last.range.end, &last),
+        ];
+        if split
+            .iter()
+            .any(|&(splits, item)| splits && !self.holds_only_text(item.node))
+        {
+            return Err(Boundary::InlineContent);
+        }
         if end < last.range.end {
             let kept = &text.text[last.range.start..end];
             self.split_text(

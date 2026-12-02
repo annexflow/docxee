@@ -352,7 +352,10 @@ pub enum Boundary {
     AlternateContent,
     /// Content between the ends of the fragment that is not text, such as a symbol
     /// (`w:sym`), a picture, a formula, a note reference or an element docxee does not
-    /// know: it would end up after the new text.
+    /// know: it would end up after the new text. So does a wrapper docxee does not know
+    /// that holds one end of the fragment but not the other, and anything but text, such
+    /// as an XML comment, inside a text element (`w:t`) that the edit writes anew: writing
+    /// its text would drop it.
     InlineContent,
 }
 
