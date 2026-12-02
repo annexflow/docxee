@@ -8,6 +8,7 @@ mod index;
 mod names;
 mod paragraph;
 mod replace;
+mod search;
 mod styles;
 
 use std::collections::BTreeMap;

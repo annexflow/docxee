@@ -8,9 +8,10 @@ that application (storage, versions, plans, agent tools) belongs here.
 `CLAUDE.md` is a symlink to this file and `.claude/` a symlink to `.agents/`. Everything in
 the repository — code, comments, documentation, commit messages — is in English.
 
-Start with the [README](README.md) (what the crate does and does not do, and the plan) and
+Start with the [README](README.md) (what the crate does and does not do, and the plan),
 [ADR 0001](docs/adr/0001-xml-trees-of-touched-paragraphs.md) (why it indexes the main part and
-parses only the paragraphs an edit touches). Time and memory: [docs/performance.md](docs/performance.md).
+parses only the paragraphs an edit touches) and
+[ADR 0003](docs/adr/0003-edits-refuse-what-they-would-move.md) (what an edit may change). Time and memory: [docs/performance.md](docs/performance.md).
 
 ## Local skills (`.agents/skills/`)
 
@@ -32,12 +33,13 @@ Load the skill before the matching action:
 | `src/document/index.rs` | the one streaming pass: block structure, paragraph ranges, scopes and text |
 | `src/document/address.rs` | the address grammar `p1`, `t1.r2.c3`, `sdt1.p2` |
 | `src/document/blocks.rs` | the lazy outline, what an address points at, block text, search |
+| `src/document/search.rs` | how a fragment is matched, the same for `find` and `replace_text`: overlapping occurrences, a carriage return as a line feed |
 | `src/document/batch.rs` | revisions and atomic batches of edits |
 | `src/document/styles.rs` | which styles hide text, read from `styles.xml`, and the rule for a run that both readers share |
 | `src/document/paragraph.rs` | one paragraph as a tree: parse with inherited namespaces, text items, write back |
-| `src/document/replace.rs` | text replacement and its refusals |
+| `src/document/replace.rs` | text replacement and its refusals: what may lie between a fragment's ends |
 | `src/error.rs`, `src/limits.rs` | public error types and limits |
-| `tests/editing/` | round trips, replacement, block structure; `compare.rs` compares packages part by part |
+| `tests/editing/` | round trips, replacement, block structure, hidden text, content between a fragment's ends (`inline.rs`); `compare.rs` compares packages part by part |
 | `tests/hostile/` | under an allocation cap: ZIP bombs, deep nesting, DTDs and a large document (`main.rs`), archives (`container.rs`), markup (`markup.rs`) and relationships (`relationships.rs`) that two readers could read differently |
 | `examples/measure.rs` | time and heap of each operation ([docs/performance.md](docs/performance.md)) |
 | `tests/fixtures/` | fixtures and how they were made ([README](tests/fixtures/README.md)) |
@@ -73,9 +75,11 @@ Load the skill before the matching action:
 7. **The serializer writes tab, line feed and carriage return in attributes, and carriage
    return in text, as character references.** Written literally, a parser reads spaces.
 8. **Hidden text stays hidden.** Runs hidden by `w:vanish` or `w:specVanish`, their
-   character, paragraph or table style, or the document defaults are left out of every
-   text, search and edit, and an edit may not span them, in the index and in the paragraph
-   tree alike ([ADR 0002](docs/adr/0002-hidden-text.md)). Attributes count by namespace,
+   character, paragraph or table style, or the document defaults, and text in the code of
+   a complex field, are left out of every text, search and edit, and an edit may not span
+   them, in the index and in the paragraph tree alike ([ADR 0002](docs/adr/0002-hidden-text.md)).
+   The index records the fields open where each paragraph starts, because a field's code
+   can run on into the next paragraph. Attributes count by namespace,
    properties only as the first child of their paragraph or run, and nothing inside a
    property element is read: `tests/editing/hidden.rs` holds the tricks that must not
    reveal hidden text. A program reading for someone else must not see what that person
@@ -89,6 +93,13 @@ Load the skill before the matching action:
     refuses instead of picking one reading. Relationship types are compared whole. The
     cases live in `tests/hostile`; a check that accepts one of them again lets a document
     show the person one thing and the program another.
+11. **An edit changes the text it names and nothing else.** Content between a fragment's
+    ends that is not text refuses the edit instead of moving after the new text, the text
+    around the fragment in a reused `w:t` is kept as written, and an edited paragraph that
+    would not read as before + replacement + after is refused
+    ([ADR 0003](docs/adr/0003-edits-refuse-what-they-would-move.md)). A new kind of inline
+    element is refused by default; making it pass is a decision, with a test in
+    `tests/editing/inline.rs`.
 
 ## Rules for changes
 

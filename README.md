@@ -67,21 +67,29 @@ about 90 ms with a 16 MiB peak and holds 13 MiB besides its archive. See
   `sdt1` the first block-level content control. Kinds are counted separately. Addresses
   hold within one version of the document.
 - **Read text.** One line per paragraph, `w:tab` as a tab, `w:br` and `w:cr` as a line
-  feed, only the text of `w:t` elements: no field codes, no tracked deletions, no text
+  feed, `w:noBreakHyphen` as a non-breaking hyphen (U+2011), only the text of `w:t`
+  elements: no field codes (Word shows a field's result), no tracked deletions, no text
   boxes.
 - **Leave hidden text out, and say so.** Text that Word does not show (`w:vanish` or
   `w:specVanish` on the run, its character, paragraph or table style, the document
   defaults) is not part of the text and cannot be searched or edited, and an edit may not
-  span it; `has_hidden_text()` tells a caller it is there. A program that reads
+  span it; `has_hidden_text()` tells a caller it is there. The same holds for text in the
+  code of a field. A program that reads
   documents for someone else then sees what that person sees, not instructions hidden
   from them. See [ADR 0002](docs/adr/0002-hidden-text.md).
 - **Walk and search lazily.** `blocks()` is an iterator, so `blocks().skip(n).take(m)` is
   one page of a long document; `find()` yields the paragraph and byte range of each
-  occurrence.
-- **Replace text inside a block.** The fragment may span several runs; the new text takes
-  the formatting of the run where the fragment starts. The edit is refused with a typed
-  error when the fragment is missing, occurs more than once, or would cut a field, a
-  bookmark, a comment range, a content control or a tracked change.
+  occurrence, overlapping ones included.
+- **Replace text inside a block, and nothing else.** The fragment may span several runs;
+  the new text takes the formatting of the run where the fragment starts, and the text
+  around it stays as written. The edit is refused with a typed error when the fragment is
+  missing or occurs more than once. It is also refused when the fragment would cut a
+  field, a bookmark, a comment range, a permission range, a content control, a tracked
+  change, a hyperlink, ruby, inline markup, a page break or alternate content. And it is
+  refused when the fragment has content between its ends that is not text, such as a
+  symbol, a picture, a formula or a note reference, since replacing would move that
+  content. An edit that would change the text anywhere else is refused as well. See
+  [ADR 0003](docs/adr/0003-edits-refuse-what-they-would-move.md).
 - **Apply batches against a revision.** `apply(revision, edits)` applies all edits or none,
   and refuses a batch planned against an older revision of the document, so addresses
   read earlier cannot land on blocks that moved.

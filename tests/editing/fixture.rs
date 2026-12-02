@@ -91,8 +91,8 @@ fn collect(root: &Path, directory: &Path, names: &mut Vec<String>) {
 }
 
 /// A DOCX around `body`, with `styles` as its styles part when given, which the main
-/// part's relationships name as `styles_target`. The root declares `w`, `w14`, `mc` and
-/// `x` (bound to `urn:x`, ignorable).
+/// part's relationships name as `styles_target`. The root declares `w`, `mc` and `x`
+/// (bound to `urn:x`, ignorable).
 pub fn with_body(body: &str, styles: Option<&str>, styles_target: &str) -> Vec<u8> {
     const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
     let document = format!(

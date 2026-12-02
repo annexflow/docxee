@@ -34,23 +34,30 @@ fn replacement_inside_one_run_changes_the_text_and_nothing_else() {
 
 #[test]
 fn fragment_across_runs_takes_the_formatting_of_the_run_where_it_starts() {
-    let mut document = Document::open(fixture::word_like()).expect("opens");
+    let body = concat!(
+        r#"<w:p w14:paraId="00000001" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">"#,
+        r#"<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Read the </w:t></w:r>"#,
+        r#"<w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t>full terms</w:t></w:r>"#,
+        r#"<w:r><w:rPr><w:i/></w:rPr><w:t xml:space="preserve"> before signing.</w:t></w:r></w:p>"#
+    );
+    let mut document =
+        Document::open(fixture::with_body(body, Some(""), "styles.xml")).expect("opens");
     document
-        .replace_text(&parse("p5"), "the full terms before", "all terms before")
+        .replace_text(&parse("p1"), "the full terms before", "all terms before")
         .expect("replaces");
     assert_eq!(
-        document.block_text(&parse("p5")).as_deref(),
+        document.block_text(&parse("p1")).as_deref(),
         Some("Read all terms before signing.")
     );
     let xml = main_xml(&document.save().expect("saves"));
-    let paragraph = paragraph_xml(&xml, "1A2B3C05");
+    let paragraph = paragraph_xml(&xml, "00000001");
     assert_eq!(
         paragraph,
         concat!(
             r#"<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Read all terms before</w:t></w:r>"#,
             r#"<w:r><w:rPr><w:i/></w:rPr><w:t xml:space="preserve"> signing.</w:t></w:r>"#
         ),
-        "the emptied hyperlink and its run are gone, the italic run keeps its rest"
+        "the emptied run is gone, the italic run keeps its rest"
     );
 }
 
@@ -97,6 +104,12 @@ fn edits_next_to_a_boundary_or_wholly_inside_one_are_allowed() {
         ),
         ("p3", "4", "5", "See page 5 for the schedule."),
         ("p4", "1 760", "1 800", "Total units: 1 800 in stock."),
+        (
+            "p5",
+            "full terms",
+            "complete terms",
+            "Read the complete terms before signing.",
+        ),
         ("p6", "ACME Ltd", "Globex LLC", "Buyer: Globex LLC."),
         ("p7", "EUR", "USD", "Price per unit is 120 USD."),
         (
@@ -144,6 +157,8 @@ fn refused_edits_say_why_and_leave_the_document_as_it_was() {
         ("p2", "within 15", "x", cut("p2", Boundary::Bookmark)),
         ("p3", "page 4", "x", cut("p3", Boundary::Field)),
         ("p4", ": 1 760", "x", cut("p4", Boundary::Field)),
+        ("p5", "the full", "x", cut("p5", Boundary::Hyperlink)),
+        ("p5", "terms before", "x", cut("p5", Boundary::Hyperlink)),
         (
             "p6",
             "Buyer: ACME",

@@ -5,7 +5,7 @@
 //! it is ever in memory whole. An edit streams out and parses the one paragraph it
 //! changes, and saving streams the original bytes with the edited paragraphs spliced in.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead};
 use std::ops::Range;
 
@@ -24,6 +24,9 @@ pub(super) struct Index {
     pub(super) paragraphs: Vec<Paragraph>,
     /// Distinct namespace scopes; most paragraphs share the one of the root.
     pub(super) scopes: Vec<Scope>,
+    /// Distinct states of the complex fields open where a paragraph starts, the first one
+    /// empty; see [`names::step_field`].
+    pub(super) field_states: Vec<Box<[bool]>>,
     /// URI of the WordprocessingML namespace the document uses.
     pub(super) word: &'static str,
     /// Bytes of the part, byte order mark included.
@@ -64,6 +67,9 @@ pub(super) struct Paragraph {
     pub(super) hidden: bool,
     /// What the style of the table around the paragraph sets about hiding text.
     pub(super) table: Option<bool>,
+    /// Index into [`Index::field_states`]: the complex fields open where the paragraph
+    /// starts. A field can begin in one paragraph and end in a later one.
+    pub(super) fields: u32,
 }
 
 /// Namespace declarations of one element on the way to a paragraph, linked to the scope
@@ -77,21 +83,30 @@ pub(super) struct Scope {
 }
 
 impl Index {
-    /// The bindings in scope at `scope`: prefix and URI, each prefix once, the innermost
-    /// declaration winning.
+    /// The bindings in scope at `scope`: prefix and URI, each prefix once with its
+    /// innermost declaration, in the order they were declared. Where two prefixes name one
+    /// namespace, the serializer takes the one declared last, as the source's most recent
+    /// declaration.
     pub(super) fn bindings(&self, scope: usize) -> Vec<(String, String)> {
+        let mut seen = HashSet::new();
         let mut bindings: Vec<(String, String)> = Vec::new();
         let mut current = Some(scope);
         while let Some(id) = current {
             let scope = &self.scopes[id];
             for (prefix, uri) in scope.declared.iter().rev() {
-                if !bindings.iter().any(|(bound, _)| **bound == **prefix) {
+                if seen.insert(&**prefix) {
                     bindings.push((prefix.to_string(), uri.to_string()));
                 }
             }
             current = scope.parent;
         }
+        bindings.reverse();
         bindings
+    }
+
+    /// The complex fields open where paragraph `id` starts.
+    pub(super) fn fields(&self, id: usize) -> &[bool] {
+        &self.field_states[self.paragraphs[id].fields as usize]
     }
 }
 
@@ -137,6 +152,9 @@ impl Index {
                 declared: Vec::new(),
             }],
             shared_scopes: HashMap::new(),
+            fields: Vec::new(),
+            field_states: vec![Box::default()],
+            shared_field_states: HashMap::new(),
             word: None,
             text: String::new(),
             roles: Vec::new(),
@@ -274,6 +292,11 @@ struct Builder<'h, R> {
     scopes: Vec<Scope>,
     /// Scope ids by parent and declarations, so that equal scopes are stored once.
     shared_scopes: HashMap<ScopeKey, usize>,
+    /// Complex fields open at this point of the part; see [`names::step_field`].
+    fields: Vec<bool>,
+    field_states: Vec<Box<[bool]>>,
+    /// Ids of the non-empty field states, so that equal ones are stored once.
+    shared_field_states: HashMap<Box<[bool]>, u32>,
     /// Namespace of the root element, once it is seen.
     word: Option<Space>,
     /// Text of the paragraph being read, reused between paragraphs.
@@ -335,6 +358,7 @@ impl<R: BufRead> Builder<'_, R> {
                 body,
                 paragraphs: self.paragraphs,
                 scopes: self.scopes,
+                field_states: self.field_states,
                 word,
                 length,
             }),
@@ -367,6 +391,7 @@ impl<R: BufRead> Builder<'_, R> {
         let word = self.word == Some(opened.space);
         if parent_context == Context::Container && word && opened.name == Name::P {
             let table = self.tables.last().copied().flatten();
+            let fields = self.field_state();
             let (text, hidden) = if opened.empty {
                 (Box::default(), false)
             } else {
@@ -380,6 +405,7 @@ impl<R: BufRead> Builder<'_, R> {
                 text,
                 hidden,
                 table,
+                fields,
             });
             self.container().blocks.push(BlockNode::Paragraph(id));
             return Ok(());
@@ -488,6 +514,22 @@ impl<R: BufRead> Builder<'_, R> {
         }
     }
 
+    /// The id of the complex fields open now, stored once per distinct state.
+    fn field_state(&mut self) -> u32 {
+        if self.fields.is_empty() {
+            return 0;
+        }
+        if let Some(&id) = self.shared_field_states.get(self.fields.as_slice()) {
+            return id;
+        }
+        let id =
+            u32::try_from(self.field_states.len()).expect("fewer field states than paragraphs");
+        let state: Box<[bool]> = self.fields.as_slice().into();
+        self.field_states.push(state.clone());
+        self.shared_field_states.insert(state, id);
+        id
+    }
+
     /// The scope inside an element: the parent scope, or a new one when the element
     /// declares namespaces.
     fn scope_with(&mut self, declared: Option<&[Binding]>, parent: usize) -> usize {
@@ -512,15 +554,17 @@ impl<R: BufRead> Builder<'_, R> {
     }
 
     /// Reads a paragraph up to its end tag and returns its text, and whether it has hidden
-    /// text: `w:t` content, `w:tab` as a tab and `w:br` or `w:cr` as a line feed, for
-    /// children of runs that belong to the paragraph and are not hidden, skipping subtrees
-    /// that [`names::hides_text`] names. `table` is what the surrounding table's style sets.
+    /// text: `w:t` content, `w:tab` as a tab, `w:br` or `w:cr` as a line feed and
+    /// `w:noBreakHyphen` as [`names::NO_BREAK_HYPHEN`], for children of runs that belong to
+    /// the paragraph, are not hidden and are not field code, skipping subtrees that
+    /// [`names::hides_text`] names. `table` is what the surrounding table's style sets.
     fn paragraph_text(&mut self, table: Option<bool>) -> Result<(Box<str>, bool), ScanError> {
         let mut reader = ParagraphReader {
             word: self.word,
             hiding: self.hiding,
             text: &mut self.text,
             roles: &mut self.roles,
+            fields: &mut self.fields,
             table,
             paragraph_style: None,
             started: false,
@@ -594,6 +638,8 @@ struct ParagraphReader<'a> {
     hiding: &'a Hiding,
     text: &'a mut String,
     roles: &'a mut Vec<Role>,
+    /// Complex fields open at this point; see [`names::step_field`].
+    fields: &'a mut Vec<bool>,
     /// What the surrounding table's style sets.
     table: Option<bool>,
     /// What the paragraph's `w:pStyle` sets; `None` until one is seen, and then the
@@ -669,15 +715,22 @@ impl ParagraphReader<'_> {
             });
         }
         if let Some(Role::Run { format, .. }) = parent {
+            if local == "fldChar" {
+                let kind = namespaces.attribute(element, space, "fldCharType");
+                names::step_field(self.fields, kind.as_deref());
+                return Some(Role::Other);
+            }
             let paragraph = self
                 .paragraph_style
                 .unwrap_or_else(|| self.hiding.paragraph_style(None));
-            let hidden = self.hiding.hidden(format, paragraph, self.table);
+            let hidden = self.hiding.hidden(format, paragraph, self.table)
+                || names::in_field_code(self.fields);
             match local {
                 "t" => return Some(Role::Text { hidden }),
-                "tab" | "br" | "cr" if hidden => self.hidden = true,
+                "tab" | "br" | "cr" | "noBreakHyphen" if hidden => self.hidden = true,
                 "tab" => self.text.push('\t'),
                 "br" | "cr" => self.text.push('\n'),
+                "noBreakHyphen" => self.text.push(names::NO_BREAK_HYPHEN),
                 _ => {}
             }
         }
@@ -751,6 +804,7 @@ mod tests {
             let read = tree.text(Visibility {
                 hiding: &hiding,
                 table: paragraph.table,
+                fields: &index.field_states[paragraph.fields as usize],
             });
             assert_eq!(read.text.as_str(), &*paragraph.text, "{xml}");
             assert_eq!(read.hidden, paragraph.hidden, "{xml}");
@@ -772,6 +826,32 @@ mod tests {
             .map(|paragraph| &xml[paragraph.range.clone()])
             .collect();
         assert_eq!(ranges, ["<w:p><w:r><w:t>one</w:t></w:r></w:p>", "<w:p/>"]);
+    }
+
+    /// Where two prefixes name one namespace, a paragraph written anew takes the one
+    /// declared last, as the source's most recent declaration, so a paragraph that uses it
+    /// keeps its names. Bindings listed innermost first made it take the other.
+    #[test]
+    fn of_two_prefixes_for_one_namespace_the_one_declared_last_is_written() {
+        let xml = concat!(
+            "<ww:document xmlns:ww=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" ",
+            "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><ww:body>",
+            "<w:p><w:r><w:t>x</w:t></w:r></w:p></ww:body></ww:document>"
+        );
+        let index = Index::build(xml.as_bytes(), &Limits::default(), &Hiding::default())
+            .ok()
+            .expect("indexes");
+        let paragraph = &index.paragraphs[0];
+        let tree = ParagraphTree::parse(
+            &xml[paragraph.range.clone()],
+            &index.bindings(paragraph.scope),
+            index.word,
+        )
+        .expect("parses");
+        assert_eq!(
+            tree.to_xml().expect("writes"),
+            "<w:p><w:r><w:t>x</w:t></w:r></w:p>"
+        );
     }
 
     #[test]

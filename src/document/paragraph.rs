@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use xot::{NameId, NamespaceId, Node, PrefixId, Xot};
 
-use super::names::Names;
+use super::names::{self, NO_BREAK_HYPHEN, Names};
 use super::styles::{Hiding, RunFormat};
 use crate::xml::{escape_attribute, write_node};
 
@@ -19,12 +19,14 @@ pub(super) struct ParagraphTree {
     w: NamespaceId,
 }
 
-/// What decides whether a run of the paragraph is hidden besides the paragraph itself.
+/// What decides whether text of the paragraph shows, besides the paragraph itself.
 #[derive(Clone, Copy)]
 pub(super) struct Visibility<'h> {
     pub(super) hiding: &'h Hiding,
     /// What the style of the surrounding table sets.
     pub(super) table: Option<bool>,
+    /// Complex fields open where the paragraph starts, as [`names::step_field`] keeps them.
+    pub(super) fields: &'h [bool],
 }
 
 /// Text of the paragraph and the elements it comes from.
@@ -53,6 +55,8 @@ pub(super) enum ItemKind {
     Tab,
     /// `w:br` or `w:cr`: a line feed.
     Break,
+    /// `w:noBreakHyphen`: a non-breaking hyphen, [`NO_BREAK_HYPHEN`].
+    NoBreakHyphen,
 }
 
 impl ParagraphTree {
@@ -106,9 +110,10 @@ impl ParagraphTree {
         Ok(out)
     }
 
-    /// Reads the text: `w:t`, `w:tab`, `w:br` and `w:cr` children of runs that belong to
-    /// the paragraph and are not hidden, skipping subtrees that [`Names::hides_text`]
-    /// names — the same text the index reads while streaming.
+    /// Reads the text: `w:t`, `w:tab`, `w:br`, `w:cr` and `w:noBreakHyphen` children of
+    /// runs that belong to the paragraph, are not hidden and are not field code, skipping
+    /// subtrees that [`Names::hides_text`] names — the same text the index reads while
+    /// streaming.
     pub(super) fn text(&self, visibility: Visibility<'_>) -> ParagraphText {
         let names = &self.names;
         let paragraph_style = self.paragraph_style(visibility.hiding);
@@ -116,7 +121,12 @@ impl ParagraphTree {
         let mut items = Vec::new();
         let mut hidden_text = false;
         let mut run_hidden: Option<(Node, bool)> = None;
+        let mut fields = visibility.fields.to_vec();
         for node in self.walk(|name| names.hides_text(name)) {
+            if let Some(kind) = self.field_char(node) {
+                names::step_field(&mut fields, kind);
+                continue;
+            }
             let Some(run) = self.text_run(node) else {
                 continue;
             };
@@ -129,7 +139,7 @@ impl ParagraphTree {
                     hidden
                 }
             };
-            if hidden {
+            if hidden || names::in_field_code(&fields) {
                 hidden_text |= self.has_text(node);
                 continue;
             }
@@ -144,6 +154,9 @@ impl ParagraphTree {
             } else if name == names.tab {
                 text.push('\t');
                 ItemKind::Tab
+            } else if name == names.no_break_hyphen {
+                text.push(NO_BREAK_HYPHEN);
+                ItemKind::NoBreakHyphen
             } else {
                 text.push('\n');
                 ItemKind::Break
@@ -161,17 +174,37 @@ impl ParagraphTree {
         }
     }
 
-    /// The run of an element that may carry text: a `w:t`, `w:tab`, `w:br` or `w:cr` whose
-    /// parent is a run.
+    /// The run of an element that may carry text: a `w:t`, `w:tab`, `w:br`, `w:cr` or
+    /// `w:noBreakHyphen` whose parent is a run.
     pub(super) fn text_run(&self, node: Node) -> Option<Node> {
         let names = &self.names;
         let name = self.name(node)?;
-        if ![names.t, names.tab, names.br, names.cr].contains(&name) {
+        let items = [
+            names.t,
+            names.tab,
+            names.br,
+            names.cr,
+            names.no_break_hyphen,
+        ];
+        if !items.contains(&name) {
             return None;
         }
         self.xot
             .parent(node)
             .filter(|&parent| self.name(parent) == Some(names.r))
+    }
+
+    /// The `w:fldCharType` of a `w:fldChar` whose parent is a run, `Some(None)` when it
+    /// has none; `None` for any other node.
+    fn field_char(&self, node: Node) -> Option<Option<&str>> {
+        let names = &self.names;
+        if self.name(node) != Some(names.fld_char) {
+            return None;
+        }
+        self.xot
+            .parent(node)
+            .filter(|&parent| self.name(parent) == Some(names.r))?;
+        Some(self.xot.get_attribute(node, names.fld_char_type))
     }
 
     /// Whether a text element carries anything: a tab or break always does, a `w:t` when it
@@ -242,8 +275,8 @@ impl ParagraphTree {
             .find(|&child| self.name(child) == Some(name))
     }
 
-    /// Elements under the paragraph in document order, without the paragraph itself and
-    /// without the subtrees of elements for which `prune` holds.
+    /// Elements under the paragraph in document order, without the paragraph itself. An
+    /// element for which `prune` holds is listed, but not what it contains.
     pub(super) fn walk(&self, prune: impl Fn(NameId) -> bool) -> Vec<Node> {
         let mut found = Vec::new();
         let mut stack: Vec<Node> = self.xot.reverse_children(self.paragraph).collect();
@@ -251,11 +284,10 @@ impl ParagraphTree {
             let Some(name) = self.name(node) else {
                 continue;
             };
-            if prune(name) {
-                continue;
-            }
             found.push(node);
-            stack.extend(self.xot.reverse_children(node));
+            if !prune(name) {
+                stack.extend(self.xot.reverse_children(node));
+            }
         }
         found
     }
