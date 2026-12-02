@@ -1,0 +1,250 @@
+//! Hostile packages are refused quickly and within a fixed memory budget, and large
+//! documents open within a small multiple of their size.
+//!
+//! Every open runs under an allocation cap a little above what the test binary already
+//! holds. Code that decompressed a bomb, built a tree for a deeply nested part or held a
+//! tree of a whole large document would hit the cap, and the failed allocation aborts the
+//! binary: the suite fails loudly instead of measuring after the fact.
+
+mod archive;
+
+use std::alloc::System;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use cap::Cap;
+use docxee::{Document, Limits, OpenError, Package, XmlError};
+
+use archive::{Entry, docx_parts, mebibytes_to_bytes, zip};
+
+#[global_allocator]
+static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
+
+/// Memory an open may allocate on top of what is held when it starts.
+const BUDGET: usize = 32 << 20;
+/// Time an open may take, generous for unoptimized builds on slow CI machines.
+const DEADLINE: Duration = Duration::from_secs(2);
+
+/// Tests share the allocator, so each runs alone, building its input included.
+fn alone() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Opens a document under the allocation cap and the deadline.
+fn open_bounded(bytes: &[u8]) -> Result<Document, OpenError> {
+    bounded(BUDGET, || Document::open(bytes))
+}
+
+/// Runs `work` allowed to allocate `budget` bytes above what is held when it starts.
+fn bounded<T>(budget: usize, work: impl FnOnce() -> T) -> T {
+    ALLOCATOR
+        .set_limit(ALLOCATOR.allocated() + budget)
+        .expect("the cap is above current usage");
+    let started = Instant::now();
+    let result = work();
+    let elapsed = started.elapsed();
+    ALLOCATOR.set_limit(usize::MAX).expect("the cap is lifted");
+    assert!(elapsed < DEADLINE, "took {elapsed:?}");
+    result
+}
+
+fn document(body: &[u8]) -> Entry {
+    Entry::stored("word/document.xml", body)
+}
+
+#[test]
+fn generated_deflate_bombs_really_inflate() {
+    let _alone = alone();
+    let bytes = zip(&[Entry::honest_zeros("zeros.bin", 3)]);
+    let limits = Limits::default().with_max_part_bytes(4 << 20);
+    let package =
+        Package::open_with_limits(bytes.as_slice(), &limits).expect("an honest entry opens");
+    let zeros = package.read_part("zeros.bin").expect("the entry reads");
+    assert_eq!(zeros.len(), 3 << 20);
+    assert!(zeros.iter().all(|&byte| byte == 0));
+}
+
+#[test]
+fn part_declaring_more_than_the_limit_is_refused_before_it_is_decompressed() {
+    let _alone = alone();
+    let bomb = Entry::zeros("word/document.xml", 512, mebibytes_to_bytes(512));
+    let error = open_bounded(&zip(&docx_parts(bomb))).expect_err("refused");
+    assert!(
+        matches!(
+            error,
+            OpenError::PartTooLarge { ref name, size, limit }
+                if name == "word/document.xml" && size == 512 << 20 && limit == Limits::DEFAULT_MAX_PART_BYTES
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn part_that_inflates_past_its_declared_size_is_cut_off_one_byte_later() {
+    let _alone = alone();
+    let liar = Entry::zeros("word/document.xml", 512, 1024);
+    let error = open_bounded(&zip(&docx_parts(liar))).expect_err("refused");
+    assert!(
+        matches!(error, OpenError::CorruptPart { ref name, .. } if name == "word/document.xml"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn parts_that_declare_too_much_together_are_refused() {
+    let _alone = alone();
+    let mut entries = docx_parts(document(b"<w:document/>"));
+    for index in 0..5 {
+        entries.push(Entry::zeros(
+            &format!("word/media/image{index}.png"),
+            60,
+            mebibytes_to_bytes(60),
+        ));
+    }
+    let error = open_bounded(&zip(&entries)).expect_err("refused");
+    assert!(
+        matches!(error, OpenError::PackageTooLarge { size, limit }
+            if size > 300 << 20 && limit == Limits::DEFAULT_MAX_TOTAL_BYTES),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn too_many_entries_are_refused_from_the_end_record() {
+    let _alone = alone();
+    let mut entries = docx_parts(document(b"<w:document/>"));
+    for index in 0..5000 {
+        entries.push(Entry::stored(&format!("customXml/item{index}.xml"), b""));
+    }
+    let error = open_bounded(&zip(&entries)).expect_err("refused");
+    assert!(
+        matches!(error, OpenError::TooManyParts { count: 5003, limit } if limit == Limits::DEFAULT_MAX_PARTS),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn repeated_names_are_refused_exact_or_differing_in_case() {
+    let _alone = alone();
+    let shown = document(b"<w:document/>");
+    let hidden = Entry::stored("word/document.xml", b"<w:document>hidden</w:document>");
+    let mut entries = docx_parts(shown);
+    entries.push(hidden);
+    let error = open_bounded(&zip(&entries)).expect_err("refused");
+    assert!(
+        matches!(
+            error,
+            OpenError::DuplicateEntries {
+                listed: 4,
+                distinct: 3
+            }
+        ),
+        "{error:?}"
+    );
+
+    let mut entries = docx_parts(document(b"<w:document/>"));
+    entries.push(Entry::stored("Word/Document.XML", b"<w:document/>"));
+    let error = open_bounded(&zip(&entries)).expect_err("refused");
+    assert!(
+        matches!(error, OpenError::DuplicatePart { ref name } if name == "Word/Document.XML"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn deep_nesting_is_refused_before_a_tree_is_built() {
+    let _alone = alone();
+    let depth = 200_000;
+    let mut xml = String::from(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p>"#,
+    );
+    xml.push_str(&"<w:sdt><w:sdtContent>".repeat(depth));
+    xml.push_str("<w:r><w:t>x</w:t></w:r>");
+    xml.push_str(&"</w:sdtContent></w:sdt>".repeat(depth));
+    xml.push_str("</w:p></w:body></w:document>");
+    let error = open_bounded(&zip(&docx_parts(document(xml.as_bytes())))).expect_err("refused");
+    assert!(
+        matches!(error, OpenError::Xml { error: XmlError::TooDeep { limit }, .. }
+            if limit == Limits::DEFAULT_MAX_XML_DEPTH),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn entity_expansion_is_refused_with_the_document_type_declaration() {
+    let _alone = alone();
+    let mut xml =
+        String::from(r#"<?xml version="1.0"?><!DOCTYPE w:document [<!ENTITY e0 "laugh">"#);
+    for level in 1..10 {
+        let previous = format!("&e{};", level - 1).repeat(10);
+        xml.push_str(&format!(r#"<!ENTITY e{level} "{previous}">"#));
+    }
+    xml.push_str(
+        r#"]><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>&e9;</w:t></w:r></w:p></w:body></w:document>"#,
+    );
+    let error = open_bounded(&zip(&docx_parts(document(xml.as_bytes())))).expect_err("refused");
+    assert!(
+        matches!(error, OpenError::Xml { ref name, error: XmlError::Dtd } if name == "word/document.xml"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn truncated_archive_is_refused() {
+    let _alone = alone();
+    let whole = zip(&docx_parts(document(
+        br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>"#,
+    )));
+    Document::open(whole.as_slice()).expect("the whole archive opens");
+    let error = open_bounded(&whole[..whole.len() / 2]).expect_err("refused");
+    assert!(matches!(error, OpenError::Archive(_)), "{error:?}");
+}
+
+/// A document is indexed by streaming, neither held whole nor as a tree: opening, editing
+/// and saving stay within the size of its main part (about two thirds of it today). Holding the
+/// part takes once its size, a tree of it about fifteen times.
+#[test]
+fn a_large_document_opens_edits_and_saves_within_the_size_of_its_xml() {
+    let _alone = alone();
+    let mut xml = String::from(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>"#,
+    );
+    for index in 0..10_000 {
+        xml.push_str(&format!(
+            concat!(
+                r#"<w:p w14:paraId="{index:08X}" w:rsidR="00A10001"><w:pPr><w:jc w:val="both"/></w:pPr>"#,
+                r#"<w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="22"/></w:rPr>"#,
+                r#"<w:t xml:space="preserve">Clause {index}. The supplier shall deliver </w:t></w:r>"#,
+                r#"<w:r><w:rPr><w:b/><w:sz w:val="22"/></w:rPr><w:t>within thirty days.</w:t></w:r></w:p>"#
+            ),
+            index = index
+        ));
+    }
+    xml.push_str("</w:body></w:document>");
+    let budget = xml.len();
+    let bytes = zip(&docx_parts(Entry::deflated(
+        "word/document.xml",
+        xml.as_bytes(),
+    )));
+    drop(xml);
+
+    let saved = bounded(budget, move || {
+        let mut document = Document::open(bytes).expect("opens");
+        document
+            .replace_text(
+                &"p5000".parse().expect("an address"),
+                "Clause 4999.",
+                "Clause 4999 (amended).",
+            )
+            .expect("replaces");
+        document.save().expect("saves")
+    });
+    let reopened = Document::open(saved).expect("reopens");
+    assert_eq!(
+        reopened
+            .block_text(&"p5000".parse().expect("an address"))
+            .as_deref(),
+        Some("Clause 4999 (amended). The supplier shall deliver within thirty days.")
+    );
+}

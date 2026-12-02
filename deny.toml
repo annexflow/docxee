@@ -1,0 +1,65 @@
+# cargo-deny rules: advisories, licences, bans and sources.
+# Run with `cargo deny --locked check` (the `deny` job in `.github/workflows/ci.yml`).
+# Every exception says when it was added, why it is safe, and what lifts it.
+
+[graph]
+# No target list: dependencies of every platform are checked.
+targets = []
+all-features = false
+no-default-features = false
+
+[output]
+feature-depth = 1
+
+[advisories]
+ignore = [
+    # Added 2026-12-02. `proc-macro-error` is unmaintained; it has no known vulnerability.
+    # It is a procedural macro that runs at build time and leaves no code in the library:
+    # `xot` 0.31 reaches it through `genawaiter-proc-macro` (`cargo tree -i proc-macro-error`).
+    # Lift the exception when `xot` drops `genawaiter` or `genawaiter` drops the macro crate.
+    { id = "RUSTSEC-2024-0370", reason = "build-time macro of genawaiter, pulled in by xot; unmaintained, no vulnerability" },
+]
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.8
+exceptions = [
+    # Added 2026-12-02. `encoding_rs` carries WHATWG encoding data under BSD-3-Clause next to
+    # its Apache-2.0 OR MIT code; `xot` reaches it through `xhtmlchardet`.
+    { crate = "encoding_rs", allow = ["BSD-3-Clause"] },
+]
+
+[licenses.private]
+ignore = false
+registries = []
+
+[bans]
+# `syn` 1 (from `genawaiter`), 2 and 3 coexist through build-time macros: a warning, not
+# an error, until `xot` moves off `genawaiter`.
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+allow = []
+deny = [
+    # TLS has no place in a document library; a dependency that brings it in is a mistake.
+    { crate = "openssl-sys", reason = "the library does no networking" },
+    { crate = "native-tls", reason = "the library does no networking" },
+]
+skip = []
+skip-tree = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
