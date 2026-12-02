@@ -226,12 +226,20 @@ fn hidden_text_cannot_be_targeted_and_survives_edits_around_it() {
             address: parse("p13")
         })
     );
+    assert_eq!(
+        document.replace_text(&parse("p13"), "Visible middle", "Seen"),
+        Err(EditError::CutsBoundary {
+            address: parse("p13"),
+            boundary: Boundary::HiddenText,
+        }),
+        "visible text must not move around hidden text"
+    );
     document
-        .replace_text(&parse("p13"), "Visible middle", "Seen")
-        .expect("replaces across the hidden run");
+        .replace_text(&parse("p13"), "shown end", "seen at the end")
+        .expect("replaces where nothing is hidden between");
     assert_eq!(
         document.block_text(&parse("p13")).as_deref(),
-        Some("Seen shown end.")
+        Some("Visible middle seen at the end.")
     );
     let xml = main_xml(&document.save().expect("saves"));
     assert!(xml.contains("SECRET-1") && xml.contains("SECRET-2"));

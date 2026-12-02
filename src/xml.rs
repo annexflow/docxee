@@ -4,5 +4,7 @@
 mod scan;
 mod serialize;
 
-pub(crate) use scan::{Binding, MC, ScanError, Scanned, Scanner, Space, reference_char};
+pub(crate) use scan::{
+    Binding, MC, Namespaces, ScanError, Scanned, Scanner, Space, reference_char,
+};
 pub(crate) use serialize::{escape_attribute, write_node};

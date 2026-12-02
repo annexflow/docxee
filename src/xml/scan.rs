@@ -2,6 +2,7 @@
 //! checks of references and attributes, in one pass that builds no tree and reads its input
 //! through a buffer, so a part never has to be in memory whole.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::{self, BufRead};
 
@@ -67,6 +68,8 @@ pub(crate) struct Scanned<'s> {
     pub(crate) space: Space,
     pub(crate) event: Event<'s>,
     pub(crate) declared: &'s [Binding],
+    /// Bindings in scope for the event, to resolve the attributes of a tag.
+    pub(crate) namespaces: &'s Namespaces,
 }
 
 /// Why a scan stopped.
@@ -170,13 +173,14 @@ impl<R: BufRead> Scanner<R> {
             space,
             event,
             declared,
+            namespaces: &self.namespaces,
         })
     }
 }
 
 /// Namespace bindings in scope, with a cache of the prefixes in use.
 #[derive(Default)]
-struct Namespaces {
+pub(crate) struct Namespaces {
     /// Bindings in scope, innermost last.
     bindings: Vec<Binding>,
     /// Length of `bindings` outside each open element.
@@ -188,6 +192,40 @@ struct Namespaces {
 }
 
 impl Namespaces {
+    /// The value of the attribute of `element` whose local name is `local` and whose
+    /// namespace is `space`. The prefix decides the namespace, never the local name alone:
+    /// `x:val` with `x` bound elsewhere, or a declaration `xmlns:val`, is not `w:val`.
+    pub(crate) fn attribute<'a>(
+        &self,
+        element: &'a BytesStart<'_>,
+        space: Space,
+        local: &str,
+    ) -> Option<Cow<'a, str>> {
+        element.attributes().flatten().find_map(|attribute| {
+            let (prefix, name) = attribute.key.into_inner().split_once(':')?;
+            if name != local || prefix == "xmlns" || self.space_of_prefix(prefix) != Some(space) {
+                return None;
+            }
+            Some(
+                attribute
+                    .normalized_value(XmlVersion::Implicit1_0)
+                    .unwrap_or_default(),
+            )
+        })
+    }
+
+    /// The namespace a prefix is bound to in the current scope.
+    fn space_of_prefix(&self, prefix: &str) -> Option<Space> {
+        if prefix == "xml" {
+            return Some(Space::Other);
+        }
+        self.bindings
+            .iter()
+            .rev()
+            .find(|binding| same(&binding.prefix, prefix))
+            .map(|binding| binding.space)
+    }
+
     /// Opens an element's scope and returns where its own bindings will start.
     fn enter(&mut self) -> usize {
         self.frames.push(self.bindings.len());

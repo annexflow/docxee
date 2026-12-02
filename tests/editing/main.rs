@@ -5,5 +5,6 @@ mod batch;
 mod blocks;
 mod compare;
 mod fixture;
+mod hidden;
 mod replace;
 mod roundtrip;

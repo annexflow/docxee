@@ -150,19 +150,12 @@ impl Document {
     /// }
     /// # }
     /// ```
-    pub fn find<'a>(&'a self, needle: &'a str) -> impl Iterator<Item = Match<'a>> + 'a {
-        self.blocks()
-            .filter(move |block| block.kind == BlockKind::Paragraph && !needle.is_empty())
-            .flat_map(move |paragraph| {
-                let Target::Paragraph(id) = paragraph.target else {
-                    unreachable!("a paragraph block targets a paragraph");
-                };
-                let text: &'a str = &self.index.paragraphs[id].text;
-                text.match_indices(needle).map(move |(start, found)| Match {
-                    paragraph: paragraph.clone(),
-                    range: start..start + found.len(),
-                })
-            })
+    pub fn find<'a>(&'a self, needle: &'a str) -> Matches<'a> {
+        Matches {
+            blocks: self.blocks(),
+            needle,
+            current: None,
+        }
     }
 
     /// Whether any paragraph holds text that Word does not show; see
@@ -240,6 +233,42 @@ impl Document {
             lines.push_str(text);
         }
         lines
+    }
+}
+
+/// Occurrences of searched text, paragraph by paragraph; see [`Document::find`].
+pub struct Matches<'a> {
+    blocks: Blocks<'a>,
+    needle: &'a str,
+    /// The paragraph being searched, its text and where the search goes on.
+    current: Option<(Block<'a>, &'a str, usize)>,
+}
+
+impl<'a> Iterator for Matches<'a> {
+    type Item = Match<'a>;
+
+    fn next(&mut self) -> Option<Match<'a>> {
+        if self.needle.is_empty() {
+            return None;
+        }
+        loop {
+            if let Some((paragraph, text, from)) = &mut self.current {
+                if let Some(at) = text[*from..].find(self.needle) {
+                    let start = *from + at;
+                    *from = start + self.needle.len();
+                    return Some(Match {
+                        paragraph: paragraph.clone(),
+                        range: start..start + self.needle.len(),
+                    });
+                }
+                self.current = None;
+            }
+            let block = self.blocks.next()?;
+            if let Target::Paragraph(id) = block.target {
+                let text: &'a str = &block.document.index.paragraphs[id].text;
+                self.current = Some((block, text, 0));
+            }
+        }
     }
 }
 

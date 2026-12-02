@@ -232,6 +232,9 @@ pub enum Boundary {
     ContentControl,
     /// A tracked insertion, deletion or move (`w:ins`, `w:del`, `w:moveFrom`, `w:moveTo`).
     TrackedChange,
+    /// A run of hidden text between the ends of the fragment: the visible text around it
+    /// would move while the hidden text stayed in place.
+    HiddenText,
 }
 
 impl fmt::Display for Boundary {
@@ -242,6 +245,7 @@ impl fmt::Display for Boundary {
             Self::Comment => "a comment range",
             Self::ContentControl => "a content control",
             Self::TrackedChange => "a tracked change",
+            Self::HiddenText => "hidden text",
         })
     }
 }
@@ -306,6 +310,7 @@ impl EditError {
                 Boundary::Comment => "cuts_comment",
                 Boundary::ContentControl => "cuts_content_control",
                 Boundary::TrackedChange => "cuts_tracked_change",
+                Boundary::HiddenText => "cuts_hidden_text",
             },
             Self::MalformedBlock { .. } => "malformed_block",
         }
@@ -409,9 +414,15 @@ mod tests {
             cut(Boundary::Comment),
             cut(Boundary::ContentControl),
             cut(Boundary::TrackedChange),
+            cut(Boundary::HiddenText),
             EditError::MalformedBlock {
                 address: address.clone(),
                 message: String::new(),
+            }
+            .code(),
+            BatchError::StaleRevision {
+                base: Revision::from(0),
+                current: Revision::from(1),
             }
             .code(),
         ];
@@ -445,7 +456,9 @@ mod tests {
                 "cuts_comment",
                 "cuts_content_control",
                 "cuts_tracked_change",
+                "cuts_hidden_text",
                 "malformed_block",
+                "stale_revision",
             ]
         );
         let mut distinct = all.clone();

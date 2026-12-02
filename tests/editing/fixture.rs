@@ -89,3 +89,59 @@ fn collect(root: &Path, directory: &Path, names: &mut Vec<String>) {
         }
     }
 }
+
+/// A DOCX around `body`, with `styles` as its styles part when given, which the main
+/// part's relationships name as `styles_target`. The root declares `w`, `w14`, `mc` and
+/// `x` (bound to `urn:x`, ignorable).
+pub fn with_body(body: &str, styles: Option<&str>, styles_target: &str) -> Vec<u8> {
+    const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let document = format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<w:document xmlns:w="{w}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" "#,
+            r#"xmlns:x="urn:x" mc:Ignorable="x"><w:body>{body}</w:body></w:document>"#
+        ),
+        w = W,
+        body = body
+    );
+    let relationships = format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+            r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="{target}"/>"#,
+            r#"</Relationships>"#
+        ),
+        target = styles_target
+    );
+    let mut parts: Vec<(String, Vec<u8>)> = vec![
+        (
+            "[Content_Types].xml".to_owned(),
+            br#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>"#.to_vec(),
+        ),
+        (
+            "_rels/.rels".to_owned(),
+            br#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_vec(),
+        ),
+        ("word/document.xml".to_owned(), document.into_bytes()),
+        (
+            "word/_rels/document.xml.rels".to_owned(),
+            relationships.into_bytes(),
+        ),
+    ];
+    if let Some(styles) = styles {
+        let styles = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><w:styles xmlns:w="{W}" xmlns:x="urn:x">{styles}</w:styles>"#
+        );
+        parts.push(("word/styles.xml".to_owned(), styles.into_bytes()));
+    }
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (name, bytes) in parts {
+        writer.start_file(name, options).expect("an entry starts");
+        writer.write_all(&bytes).expect("an entry is written");
+    }
+    writer
+        .finish()
+        .expect("the archive is finished")
+        .into_inner()
+}

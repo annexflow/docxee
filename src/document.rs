@@ -25,7 +25,7 @@ use crate::{Limits, OpenError, Package, SaveError, XmlError};
 
 pub use self::address::{Address, ParseAddressError};
 pub use self::batch::{Edit, Revision};
-pub use self::blocks::{Block, BlockKind, Blocks, Match};
+pub use self::blocks::{Block, BlockKind, Blocks, Match, Matches};
 
 /// Package relationships part, where the main document is named.
 const PACKAGE_RELATIONSHIPS: &str = "_rels/.rels";
@@ -183,6 +183,34 @@ impl fmt::Debug for Document {
     }
 }
 
+/// `text` with its `%XX` escapes decoded, or as it is when they do not decode to UTF-8.
+fn percent_decode(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('%') {
+        return text.into();
+    }
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let escaped = (bytes[index] == b'%')
+            .then(|| bytes.get(index + 1..index + 3))
+            .flatten()
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match escaped {
+            Some(byte) => {
+                decoded.push(byte);
+                index += 3;
+            }
+            None => {
+                decoded.push(bytes[index]);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8(decoded).map_or(text.into(), Into::into)
+}
+
 /// Copies exactly `count` bytes.
 fn copy_exact(input: &mut dyn Read, out: &mut dyn Write, count: u64) -> io::Result<()> {
     let copied = io::copy(&mut input.take(count), out)?;
@@ -218,12 +246,34 @@ fn read_hiding(package: &Package, main: &str, limits: &Limits) -> Result<Hiding,
     let Some(target) = relationship_target(package, &relationships, "/styles", limits)? else {
         return Ok(Hiding::default());
     };
-    let Some(name) = package.canonical_name(&resolve_target(directory, &target)) else {
-        return Ok(Hiding::default());
-    };
-    let bytes = package.read_part(name)?;
-    let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-    Hiding::read(text, limits.max_xml_depth()).map_err(|error| scan_failure(name, error))
+    // A styles part that is named but cannot be found refuses the document: reading on
+    // without it would show text its styles hide.
+    let name = resolve_target(directory, &target);
+    let name = package
+        .canonical_name(&name)
+        .ok_or(OpenError::MissingPart { name })?;
+    let (hiding, length) = package
+        .stream_part(name, |input| {
+            let input = BufReader::with_capacity(64 * 1024, input);
+            Ok(Hiding::read(input, limits.max_xml_depth()))
+        })
+        .map_err(|source| OpenError::CorruptPart {
+            name: name.to_owned(),
+            source,
+        })?
+        .map_err(|error| scan_failure(name, error))?;
+    let declared = package.declared_size(name).unwrap_or(0);
+    if length != declared {
+        return Err(OpenError::CorruptPart {
+            name: name.to_owned(),
+            source: io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("decompresses to {length} bytes, {declared} declared"),
+            )
+            .into(),
+        });
+    }
+    Ok(hiding)
 }
 
 /// The target of the first internal relationship in part `relationships` whose type ends
@@ -266,7 +316,12 @@ fn relationship_target(
 
 /// The part a relationship target names: relative to `directory` (the source part's
 /// folder, with its trailing `/`), or to the package root when it starts with `/`.
+///
+/// The target is a URI: a fragment or query is dropped and `%XX` escapes are decoded, as a
+/// reader that follows the relationship would.
 fn resolve_target(directory: &str, target: &str) -> String {
+    let target = target.split(['#', '?']).next().unwrap_or_default();
+    let target = percent_decode(target);
     let joined = match target.strip_prefix('/') {
         Some(absolute) => absolute.to_owned(),
         None => format!("{directory}{target}"),

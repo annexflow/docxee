@@ -5,15 +5,16 @@
 //! it is ever in memory whole. An edit streams out and parses the one paragraph it
 //! changes, and saving streams the original bytes with the edited paragraphs spliced in.
 
+use std::collections::HashMap;
 use std::io::{self, BufRead};
 use std::ops::Range;
 
 use quick_xml::events::{BytesStart, Event};
 
 use super::names;
-use super::styles::{Hiding, attribute, on_off};
+use super::styles::{Hiding, RunFormat};
 use crate::XmlError;
-use crate::xml::{Binding, ScanError, Scanned, Scanner, Space, reference_char};
+use crate::xml::{Binding, Namespaces, ScanError, Scanned, Scanner, Space, reference_char};
 
 pub(super) struct Index {
     pub(super) body: Container,
@@ -59,11 +60,38 @@ pub(super) struct Paragraph {
     pub(super) text: Box<str>,
     /// Whether the paragraph has hidden text, which `text` leaves out.
     pub(super) hidden: bool,
+    /// What the style of the table around the paragraph sets about hiding text.
+    pub(super) table: Option<bool>,
 }
 
-/// Namespace bindings in scope: prefix (empty for the default namespace) and URI, each
-/// prefix once.
-pub(super) type Scope = Vec<(String, String)>;
+/// Namespace declarations of one element on the way to a paragraph, linked to the scope
+/// around it. Only declarations are stored, and equal ones are shared, so a thousand rows
+/// that each declare the same namespace cost one entry, not a thousand copies of the
+/// bindings in scope.
+pub(super) struct Scope {
+    parent: Option<usize>,
+    /// Prefix (empty for the default namespace) and URI.
+    declared: Vec<(Box<str>, Box<str>)>,
+}
+
+impl Index {
+    /// The bindings in scope at `scope`: prefix and URI, each prefix once, the innermost
+    /// declaration winning.
+    pub(super) fn bindings(&self, scope: usize) -> Vec<(String, String)> {
+        let mut bindings: Vec<(String, String)> = Vec::new();
+        let mut current = Some(scope);
+        while let Some(id) = current {
+            let scope = &self.scopes[id];
+            for (prefix, uri) in scope.declared.iter().rev() {
+                if !bindings.iter().any(|(bound, _)| **bound == **prefix) {
+                    bindings.push((prefix.to_string(), uri.to_string()));
+                }
+            }
+            current = scope.parent;
+        }
+        bindings
+    }
+}
 
 pub(super) enum IndexError {
     Xml(XmlError),
@@ -108,10 +136,15 @@ impl Index {
             partials: Vec::new(),
             body: None,
             paragraphs: Vec::new(),
-            scopes: vec![Scope::new()],
+            scopes: vec![Scope {
+                parent: None,
+                declared: Vec::new(),
+            }],
+            shared_scopes: HashMap::new(),
             word: None,
             text: String::new(),
             roles: Vec::new(),
+            tables: Vec::new(),
             hiding,
         }
         .run()
@@ -124,6 +157,8 @@ enum Context {
     Document,
     Container,
     Table,
+    /// `w:tblPr` of a table: its `w:tblStyle` names the table style.
+    TableProperties,
     Row,
     /// A content control; its `w:sdtContent` holds what the given context holds.
     ContentControl(Holds),
@@ -136,6 +171,9 @@ enum Holds {
     Rows,
     Cells,
 }
+
+/// A scope by the scope around it and its own declarations.
+type ScopeKey = (usize, Vec<(Box<str>, Box<str>)>);
 
 /// What closing an element completes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +206,8 @@ enum Name {
     Body,
     P,
     Tbl,
+    TblPr,
+    TblStyle,
     Tr,
     Tc,
     Sdt,
@@ -183,6 +223,8 @@ impl Name {
             "body" => Self::Body,
             "p" => Self::P,
             "tbl" => Self::Tbl,
+            "tblPr" => Self::TblPr,
+            "tblStyle" => Self::TblStyle,
             "tr" => Self::Tr,
             "tc" => Self::Tc,
             "sdt" => Self::Sdt,
@@ -201,15 +243,22 @@ struct Opened {
     empty: bool,
     /// Namespaces the element declares, when it declares any.
     declared: Option<Vec<Binding>>,
+    /// `w:val` of a `w:tblStyle`.
+    value: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Role {
-    /// `w:pPr` of the paragraph: its `w:pStyle` names the paragraph style.
+    /// `w:pPr` as the first child of the paragraph: its `w:pStyle` names the paragraph
+    /// style.
     ParagraphProperties,
-    Run,
-    /// `w:rPr` of a run: `w:vanish`, `w:specVanish` and `w:rStyle` decide whether it is
-    /// hidden.
+    /// A run, with what its properties say and whether it has had a child yet.
+    Run {
+        format: RunFormat,
+        started: bool,
+    },
+    /// `w:rPr` as the first child of a run: `w:vanish`, `w:specVanish` and `w:rStyle`
+    /// decide whether the run is hidden.
     RunProperties,
     /// `w:t` of a run; hidden text counts but is left out.
     Text {
@@ -227,12 +276,16 @@ struct Builder<'h, R> {
     body: Option<Container>,
     paragraphs: Vec<Paragraph>,
     scopes: Vec<Scope>,
+    /// Scope ids by parent and declarations, so that equal scopes are stored once.
+    shared_scopes: HashMap<ScopeKey, usize>,
     /// Namespace of the root element, once it is seen.
     word: Option<Space>,
     /// Text of the paragraph being read, reused between paragraphs.
     text: String,
     /// Open elements inside the paragraph being read, reused between paragraphs.
     roles: Vec<Role>,
+    /// What the style of each open table sets, innermost last.
+    tables: Vec<Option<bool>>,
     hiding: &'h Hiding,
 }
 
@@ -243,12 +296,22 @@ impl<R: BufRead> Builder<'_, R> {
             let opened = {
                 let scanned = self.scanner.next()?;
                 match scanned.event {
-                    Event::Start(ref element) | Event::Empty(ref element) => Opened {
-                        space: scanned.space,
-                        name: Name::of(element.local_name().as_ref()),
-                        empty: matches!(scanned.event, Event::Empty(_)),
-                        declared: (!scanned.declared.is_empty()).then(|| scanned.declared.to_vec()),
-                    },
+                    Event::Start(ref element) | Event::Empty(ref element) => {
+                        let name = Name::of(element.local_name().as_ref());
+                        Opened {
+                            space: scanned.space,
+                            name,
+                            empty: matches!(scanned.event, Event::Empty(_)),
+                            declared: (!scanned.declared.is_empty())
+                                .then(|| scanned.declared.to_vec()),
+                            value: (name == Name::TblStyle)
+                                .then(|| {
+                                    scanned.namespaces.attribute(element, scanned.space, "val")
+                                })
+                                .flatten()
+                                .map(|value| value.into_owned()),
+                        }
+                    }
                     Event::End(_) => {
                         self.close();
                         continue;
@@ -299,10 +362,11 @@ impl<R: BufRead> Builder<'_, R> {
         let (parent_context, parent_scope) = (parent.context, parent.scope);
         let word = self.word == Some(opened.space);
         if parent_context == Context::Container && word && opened.name == Name::P {
+            let table = self.tables.last().copied().flatten();
             let (text, hidden) = if opened.empty {
                 (Box::default(), false)
             } else {
-                self.paragraph_text()?
+                self.paragraph_text(table)?
             };
             let end = self.position();
             let id = self.paragraphs.len();
@@ -311,9 +375,17 @@ impl<R: BufRead> Builder<'_, R> {
                 scope: parent_scope,
                 text,
                 hidden,
+                table,
             });
             self.container().blocks.push(BlockNode::Paragraph(id));
             return Ok(());
+        }
+        if parent_context == Context::TableProperties
+            && word
+            && opened.name == Name::TblStyle
+            && let Some(table) = self.tables.last_mut()
+        {
+            *table = self.hiding.table_style(opened.value.as_deref());
         }
         let (context, completes) = if word {
             classify(parent_context, opened.name, self.body.is_some())
@@ -335,7 +407,10 @@ impl<R: BufRead> Builder<'_, R> {
             Completes::Body | Completes::Cell | Completes::ContentControl => {
                 self.partials.push(Partial::Container(Container::default()));
             }
-            Completes::Table => self.partials.push(Partial::Table(Table::default())),
+            Completes::Table => {
+                self.partials.push(Partial::Table(Table::default()));
+                self.tables.push(self.hiding.table_style(None));
+            }
             Completes::Row => self.partials.push(Partial::Row(Row::default())),
         }
         self.frames.push(Frame {
@@ -360,6 +435,7 @@ impl<R: BufRead> Builder<'_, R> {
                 }
             }
             Completes::Table => {
+                self.tables.pop();
                 if let Some(Partial::Table(table)) = self.partials.pop() {
                     self.container().blocks.push(BlockNode::Table(table));
                 }
@@ -414,39 +490,48 @@ impl<R: BufRead> Builder<'_, R> {
         let Some(declared) = declared else {
             return parent;
         };
-        let mut scope = self.scopes[parent].clone();
-        for binding in declared {
-            match scope
-                .iter_mut()
-                .find(|(prefix, _)| **prefix == *binding.prefix)
-            {
-                Some(bound) => bound.1 = binding.uri.to_string(),
-                None => scope.push((binding.prefix.to_string(), binding.uri.to_string())),
-            }
+        let declared: Vec<(Box<str>, Box<str>)> = declared
+            .iter()
+            .map(|binding| (binding.prefix.clone(), binding.uri.clone()))
+            .collect();
+        let key = (parent, declared);
+        if let Some(&id) = self.shared_scopes.get(&key) {
+            return id;
         }
-        self.scopes.push(scope);
-        self.scopes.len() - 1
+        let id = self.scopes.len();
+        self.scopes.push(Scope {
+            parent: Some(parent),
+            declared: key.1.clone(),
+        });
+        self.shared_scopes.insert(key, id);
+        id
     }
 
     /// Reads a paragraph up to its end tag and returns its text, and whether it has hidden
     /// text: `w:t` content, `w:tab` as a tab and `w:br` or `w:cr` as a line feed, for
     /// children of runs that belong to the paragraph and are not hidden, skipping subtrees
-    /// that [`names::hides_text`] names.
-    fn paragraph_text(&mut self) -> Result<(Box<str>, bool), ScanError> {
+    /// that [`names::hides_text`] names. `table` is what the surrounding table's style sets.
+    fn paragraph_text(&mut self, table: Option<bool>) -> Result<(Box<str>, bool), ScanError> {
         let mut reader = ParagraphReader {
             word: self.word,
             hiding: self.hiding,
             text: &mut self.text,
             roles: &mut self.roles,
+            table,
             paragraph_style: None,
-            run: RunFormat::default(),
+            started: false,
             hidden: false,
         };
         reader.text.clear();
         reader.roles.clear();
         let mut skipped = 0usize;
         loop {
-            let Scanned { space, event, .. } = self.scanner.next()?;
+            let Scanned {
+                space,
+                event,
+                namespaces,
+                ..
+            } = self.scanner.next()?;
             let in_text = if skipped == 0 {
                 match reader.roles.last() {
                     Some(Role::Text { hidden }) => Some(*hidden),
@@ -460,7 +545,7 @@ impl<R: BufRead> Builder<'_, R> {
                     if skipped > 0 {
                         skipped += 1;
                     } else {
-                        match reader.open(space, &element) {
+                        match reader.open(space, &element, namespaces) {
                             Some(role) => reader.roles.push(role),
                             None => skipped = 1,
                         }
@@ -468,7 +553,7 @@ impl<R: BufRead> Builder<'_, R> {
                 }
                 Event::Empty(element) => {
                     if skipped == 0 {
-                        reader.open(space, &element);
+                        reader.open(space, &element, namespaces);
                     }
                 }
                 Event::End(_) => {
@@ -499,68 +584,72 @@ impl<R: BufRead> Builder<'_, R> {
     }
 }
 
-/// What a run's own properties say about hiding it.
-#[derive(Default)]
-struct RunFormat {
-    /// `w:vanish` or `w:specVanish` on the run.
-    direct: Option<bool>,
-    /// What the run's character style sets.
-    style: Option<bool>,
-}
-
 /// State of the paragraph being read.
 struct ParagraphReader<'a> {
     word: Option<Space>,
     hiding: &'a Hiding,
     text: &'a mut String,
     roles: &'a mut Vec<Role>,
+    /// What the surrounding table's style sets.
+    table: Option<bool>,
     /// What the paragraph's `w:pStyle` sets; `None` until one is seen, and then the
     /// default paragraph style applies.
     paragraph_style: Option<Option<bool>>,
-    run: RunFormat,
+    /// Whether the paragraph has had a child element yet.
+    started: bool,
     /// Whether hidden text was left out.
     hidden: bool,
 }
 
 impl ParagraphReader<'_> {
     /// The role of an element opened inside the paragraph, or `None` when its subtree does
-    /// not matter. Properties update the paragraph and run state; a tab or break of a
-    /// visible run appends its character.
-    fn open(&mut self, space: Space, element: &BytesStart<'_>) -> Option<Role> {
+    /// not matter.
+    ///
+    /// Properties count only as the first child of their paragraph or run, where the schema
+    /// puts them, and nothing inside a property element is read: the paragraph tree follows
+    /// the same rules, so both read any markup the same way. A tab or break of a visible run
+    /// appends its character.
+    fn open(
+        &mut self,
+        space: Space,
+        element: &BytesStart<'_>,
+        namespaces: &Namespaces,
+    ) -> Option<Role> {
         let word = self.word == Some(space);
         let local = element.local_name();
         let local = local.as_ref();
-        let parent = self.roles.last().copied();
-        match parent {
+        let first = match self.roles.last_mut() {
+            None => !std::mem::replace(&mut self.started, true),
+            Some(Role::Run { started, .. }) => !std::mem::replace(started, true),
+            Some(_) => false,
+        };
+        match self.roles.last().copied() {
             Some(Role::ParagraphProperties) => {
-                if !(word && local == "pStyle") {
-                    return None;
+                if word && local == "pStyle" && self.paragraph_style.is_none() {
+                    let id = namespaces.attribute(element, space, "val");
+                    self.paragraph_style = Some(self.hiding.paragraph_style(id.as_deref()));
                 }
-                let id = attribute(element, "val");
-                self.paragraph_style = Some(self.hiding.paragraph_style(id.as_deref()));
-                return Some(Role::Other);
+                return None;
             }
             Some(Role::RunProperties) => {
-                if !word {
-                    return None;
-                }
-                match local {
-                    "vanish" => self.run.direct = Some(on_off(element)),
-                    "specVanish" if on_off(element) => self.run.direct = Some(true),
-                    "rStyle" => {
-                        let id = attribute(element, "val");
-                        self.run.style = id.and_then(|id| self.hiding.character_style(&id));
+                // Only these decide hiding; reading `w:val` of every other property (fonts,
+                // sizes, languages) would cost a lookup per property of every run.
+                if word && matches!(local, "vanish" | "specVanish" | "rStyle") {
+                    let value = namespaces.attribute(element, space, "val");
+                    let run = self.roles.len() - 2;
+                    if let Some(Role::Run { format, .. }) = self.roles.get_mut(run) {
+                        format.apply(local, value.as_deref(), self.hiding);
                     }
-                    _ => return None,
                 }
-                return Some(Role::Other);
+                return None;
             }
             _ => {}
         }
-        if word && local == "pPr" && parent.is_none() {
+        let parent = self.roles.last().copied();
+        if word && first && local == "pPr" && parent.is_none() {
             return Some(Role::ParagraphProperties);
         }
-        if word && local == "rPr" && parent == Some(Role::Run) {
+        if word && first && local == "rPr" && matches!(parent, Some(Role::Run { .. })) {
             return Some(Role::RunProperties);
         }
         if names::hides_text(word, space == Space::Compatibility, local) {
@@ -570,11 +659,16 @@ impl ParagraphReader<'_> {
             return Some(Role::Other);
         }
         if local == "r" {
-            self.run = RunFormat::default();
-            return Some(Role::Run);
+            return Some(Role::Run {
+                format: RunFormat::default(),
+                started: false,
+            });
         }
-        if parent == Some(Role::Run) {
-            let hidden = self.run_hidden();
+        if let Some(Role::Run { format, .. }) = parent {
+            let paragraph = self
+                .paragraph_style
+                .unwrap_or_else(|| self.hiding.paragraph_style(None));
+            let hidden = self.hiding.hidden(format, paragraph, self.table);
             match local {
                 "t" => return Some(Role::Text { hidden }),
                 "tab" | "br" | "cr" if hidden => self.hidden = true,
@@ -584,14 +678,6 @@ impl ParagraphReader<'_> {
             }
         }
         Some(Role::Other)
-    }
-
-    fn run_hidden(&self) -> bool {
-        let paragraph = self
-            .paragraph_style
-            .unwrap_or_else(|| self.hiding.paragraph_style(None));
-        self.hiding
-            .hidden(self.run.direct, self.run.style, paragraph)
     }
 }
 
@@ -605,6 +691,7 @@ fn classify(parent: Context, name: Name, has_body: bool) -> (Context, Completes)
             Completes::ContentControl,
         ),
         (Context::Table, Name::Tr) => (Context::Row, Completes::Row),
+        (Context::Table, Name::TblPr) => (Context::TableProperties, Completes::Nothing),
         (Context::Table, Name::Sdt) => (Context::ContentControl(Holds::Rows), Completes::Nothing),
         (Context::Row, Name::Tc) => (Context::Container, Completes::Cell),
         (Context::Row, Name::Sdt) => (Context::ContentControl(Holds::Cells), Completes::Nothing),
@@ -626,13 +713,15 @@ fn classify(parent: Context, name: Name, has_body: bool) -> (Context, Completes)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::document::paragraph::ParagraphTree;
+    use crate::document::paragraph::{ParagraphTree, Visibility};
 
     const WORD_LIKE: &str = include_str!("../../tests/fixtures/word-like/word/document.xml");
     const WORD_LIKE_STYLES: &str = include_str!("../../tests/fixtures/word-like/word/styles.xml");
 
     fn styles() -> Hiding {
-        Hiding::read(WORD_LIKE_STYLES.as_bytes(), 256).expect("styles read")
+        Hiding::read(WORD_LIKE_STYLES.as_bytes(), 256)
+            .expect("styles read")
+            .0
     }
 
     /// The edit path finds a fragment in the streamed text and edits the tree: both must
@@ -646,9 +735,12 @@ mod tests {
         assert_eq!(index.paragraphs.len(), 27);
         for paragraph in &index.paragraphs {
             let xml = &WORD_LIKE[paragraph.range.clone()];
-            let tree = ParagraphTree::parse(xml, &index.scopes[paragraph.scope], index.word)
+            let tree = ParagraphTree::parse(xml, &index.bindings(paragraph.scope), index.word)
                 .expect("parses");
-            let read = tree.text(&hiding);
+            let read = tree.text(Visibility {
+                hiding: &hiding,
+                table: paragraph.table,
+            });
             assert_eq!(read.text.as_str(), &*paragraph.text, "{xml}");
             assert_eq!(read.hidden, paragraph.hidden, "{xml}");
         }
@@ -681,7 +773,7 @@ mod tests {
         let index = Index::build(xml.as_bytes(), 256, &Hiding::default())
             .ok()
             .expect("indexes");
-        let scope = |id: usize| &index.scopes[index.paragraphs[id].scope];
+        let scope = |id: usize| index.bindings(index.paragraphs[id].scope);
         assert!(
             scope(0)
                 .iter()
