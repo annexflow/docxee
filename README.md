@@ -112,18 +112,22 @@ besides its archive. See [docs/performance.md](docs/performance.md).
 
 ## Plan
 
-In order:
+Every kind of edit goes through one editing core
+([ADR 0004](docs/adr/0004-one-editing-core.md)), so these come side by side:
 
-1. Formatting of a text fragment (bold, italic and the like) without disturbing the rest of
-   the run.
-2. Paragraph styles by built-in name, resolved through `styles.xml`; a missing built-in
-   style is added to it.
-3. Inserting and deleting blocks, with new blocks written from Markdown.
-4. Tables: rows, cells, their text and simple properties.
-5. Images: inserting and replacing pictures with their relationships and content types.
-6. Tracked changes: edits recorded as `w:ins` and `w:del`, accepting and rejecting them.
-7. Writing a new document from Markdown, and streaming text extraction for indexing, moved
-   in from the first consumer's codebase.
+- Formatting of a text fragment (bold, italic and the like) without disturbing the rest of
+  the run.
+- Paragraph styles by built-in name, resolved through `styles.xml`; a missing built-in
+  style is added to it.
+- Images: inserting and replacing pictures with their relationships and content types.
+- Writing a new document from Markdown, moved in from the first consumer's codebase.
+
+Then, in order:
+
+1. Inserting and deleting blocks, with new blocks written from Markdown.
+2. Tables: rows, cells, their text and simple properties.
+3. Tracked changes: edits recorded as `w:ins` and `w:del`, accepting and rejecting them.
+4. Streaming text extraction for indexing, moved in from the first consumer's codebase.
 
 ## Safety
 
