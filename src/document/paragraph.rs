@@ -4,8 +4,8 @@ use std::ops::Range;
 
 use xot::{NameId, NamespaceId, Node, PrefixId, Xot};
 
-use super::index::Scope;
 use super::names::Names;
+use super::styles::{Hiding, RunFormat};
 use crate::xml::{escape_attribute, write_node};
 
 /// A paragraph parsed from its XML, with the namespace bindings of its ancestors in scope.
@@ -15,11 +15,23 @@ pub(super) struct ParagraphTree {
     pub(super) names: Names,
     /// Bindings the paragraph inherits; in scope when writing, never written.
     inherited: Vec<(PrefixId, NamespaceId)>,
+    /// The document's WordprocessingML namespace.
+    w: NamespaceId,
+}
+
+/// What decides whether a run of the paragraph is hidden besides the paragraph itself.
+#[derive(Clone, Copy)]
+pub(super) struct Visibility<'h> {
+    pub(super) hiding: &'h Hiding,
+    /// What the style of the surrounding table sets.
+    pub(super) table: Option<bool>,
 }
 
 /// Text of the paragraph and the elements it comes from.
 pub(super) struct ParagraphText {
     pub(super) text: String,
+    /// Whether hidden text was left out.
+    pub(super) hidden: bool,
     /// Elements that contribute text, in document order. Their ranges tile `text`.
     pub(super) items: Vec<Item>,
 }
@@ -46,7 +58,7 @@ pub(super) enum ItemKind {
 impl ParagraphTree {
     /// Parses the XML of one `w:p` element. `scope` holds the bindings of its ancestors
     /// and `word` the WordprocessingML namespace of the document.
-    pub(super) fn parse(xml: &str, scope: &Scope, word: &str) -> Result<Self, String> {
+    pub(super) fn parse(xml: &str, scope: &[(String, String)], word: &str) -> Result<Self, String> {
         let mut wrapped = String::with_capacity(xml.len() + 64 * scope.len() + 32);
         wrapped.push_str("<docxee-fragment");
         for (prefix, uri) in scope {
@@ -83,6 +95,7 @@ impl ParagraphTree {
             paragraph,
             names,
             inherited,
+            w,
         })
     }
 
@@ -94,21 +107,30 @@ impl ParagraphTree {
     }
 
     /// Reads the text: `w:t`, `w:tab`, `w:br` and `w:cr` children of runs that belong to
-    /// the paragraph, skipping subtrees that [`Names::hides_text`] names — the same text
-    /// the index reads while streaming.
-    pub(super) fn text(&self) -> ParagraphText {
+    /// the paragraph and are not hidden, skipping subtrees that [`Names::hides_text`]
+    /// names — the same text the index reads while streaming.
+    pub(super) fn text(&self, visibility: Visibility<'_>) -> ParagraphText {
         let names = &self.names;
+        let paragraph_style = self.paragraph_style(visibility.hiding);
         let mut text = String::new();
         let mut items = Vec::new();
+        let mut hidden_text = false;
+        let mut run_hidden: Option<(Node, bool)> = None;
         for node in self.walk(|name| names.hides_text(name)) {
-            let Some(name) = self.name(node) else {
+            let Some(run) = self.text_run(node) else {
                 continue;
             };
-            let in_run = self
-                .xot
-                .parent(node)
-                .is_some_and(|parent| self.name(parent) == Some(names.r));
-            if !in_run {
+            let name = self.name(node).expect("a text item is an element");
+            let hidden = match run_hidden {
+                Some((cached, hidden)) if cached == run => hidden,
+                _ => {
+                    let hidden = self.run_hidden(run, visibility, paragraph_style);
+                    run_hidden = Some((run, hidden));
+                    hidden
+                }
+            };
+            if hidden {
+                hidden_text |= self.has_text(node);
                 continue;
             }
             let start = text.len();
@@ -122,11 +144,9 @@ impl ParagraphTree {
             } else if name == names.tab {
                 text.push('\t');
                 ItemKind::Tab
-            } else if name == names.br || name == names.cr {
+            } else {
                 text.push('\n');
                 ItemKind::Break
-            } else {
-                continue;
             };
             items.push(Item {
                 node,
@@ -134,7 +154,92 @@ impl ParagraphTree {
                 range: start..text.len(),
             });
         }
-        ParagraphText { text, items }
+        ParagraphText {
+            text,
+            hidden: hidden_text,
+            items,
+        }
+    }
+
+    /// The run of an element that may carry text: a `w:t`, `w:tab`, `w:br` or `w:cr` whose
+    /// parent is a run.
+    pub(super) fn text_run(&self, node: Node) -> Option<Node> {
+        let names = &self.names;
+        let name = self.name(node)?;
+        if ![names.t, names.tab, names.br, names.cr].contains(&name) {
+            return None;
+        }
+        self.xot
+            .parent(node)
+            .filter(|&parent| self.name(parent) == Some(names.r))
+    }
+
+    /// Whether a text element carries anything: a tab or break always does, a `w:t` when it
+    /// is not empty.
+    pub(super) fn has_text(&self, node: Node) -> bool {
+        self.name(node) != Some(self.names.t)
+            || self.xot.children(node).any(|child| {
+                self.xot
+                    .text_str(child)
+                    .is_some_and(|text| !text.is_empty())
+            })
+    }
+
+    /// What the paragraph's style sets: the `w:pStyle` of a `w:pPr` that is the paragraph's
+    /// first child, or else the default paragraph style.
+    pub(super) fn paragraph_style(&self, hiding: &Hiding) -> Option<bool> {
+        let names = &self.names;
+        let style = self
+            .first_child(self.paragraph)
+            .filter(|&first| self.name(first) == Some(names.p_pr))
+            .and_then(|properties| self.child(properties, names.p_style));
+        match style {
+            Some(style) => hiding.paragraph_style(self.xot.get_attribute(style, names.val)),
+            None => hiding.paragraph_style(None),
+        }
+    }
+
+    /// Whether a run is hidden: by the properties of a `w:rPr` that is its first child, its
+    /// paragraph's style or its table's style, as [`Hiding::hidden`] orders them.
+    pub(super) fn run_hidden(
+        &self,
+        run: Node,
+        visibility: Visibility<'_>,
+        paragraph_style: Option<bool>,
+    ) -> bool {
+        let names = &self.names;
+        let mut format = RunFormat::default();
+        let properties = self
+            .first_child(run)
+            .filter(|&first| self.name(first) == Some(names.r_pr));
+        if let Some(properties) = properties {
+            for property in self.xot.children(properties) {
+                let Some(name) = self.name(property) else {
+                    continue;
+                };
+                if self.xot.namespace_for_name(name) == self.w {
+                    let value = self.xot.get_attribute(property, names.val);
+                    format.apply(self.xot.local_name_str(name), value, visibility.hiding);
+                }
+            }
+        }
+        visibility
+            .hiding
+            .hidden(format, paragraph_style, visibility.table)
+    }
+
+    /// The first child element of `node`.
+    fn first_child(&self, node: Node) -> Option<Node> {
+        self.xot
+            .children(node)
+            .find(|&child| self.xot.is_element(child))
+    }
+
+    /// The first child element of `node` named `name`.
+    fn child(&self, node: Node, name: NameId) -> Option<Node> {
+        self.xot
+            .children(node)
+            .find(|&child| self.name(child) == Some(name))
     }
 
     /// Elements under the paragraph in document order, without the paragraph itself and

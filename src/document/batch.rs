@@ -1,0 +1,119 @@
+//! Versions of a document and batches of edits applied as one.
+
+use std::fmt;
+
+use super::Document;
+use super::address::Address;
+use crate::BatchError;
+
+/// A version of a document: zero when it is opened, one more after every applied edit or
+/// batch.
+///
+/// Addresses and texts that a caller read hold for the revision it read them at. Passing
+/// that revision to [`Document::apply`] makes a batch planned on an older version fail
+/// instead of landing on blocks that have moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Revision(u64);
+
+impl Revision {
+    /// The revision as a number, for sending it to another program.
+    pub fn number(self) -> u64 {
+        self.0
+    }
+}
+
+impl From<u64> for Revision {
+    fn from(number: u64) -> Self {
+        Self(number)
+    }
+}
+
+impl fmt::Display for Revision {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// One edit of a batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Edit {
+    /// Replace the only occurrence of `fragment` in the block at `address`, as
+    /// [`Document::replace_text`] does.
+    ReplaceText {
+        /// The block to search.
+        address: Address,
+        /// The text to find; it must occur exactly once in the block.
+        fragment: String,
+        /// The text to put in its place.
+        replacement: String,
+    },
+}
+
+impl Edit {
+    /// An edit that replaces `fragment` with `replacement` in the block at `address`.
+    pub fn replace_text(
+        address: Address,
+        fragment: impl Into<String>,
+        replacement: impl Into<String>,
+    ) -> Self {
+        Self::ReplaceText {
+            address,
+            fragment: fragment.into(),
+            replacement: replacement.into(),
+        }
+    }
+}
+
+impl Document {
+    /// The current revision of the document.
+    pub fn revision(&self) -> Revision {
+        Revision(self.revision)
+    }
+
+    /// Applies `edits` in order as one change, or none of them.
+    ///
+    /// The batch is refused if the document is no longer at `base`, the revision the
+    /// caller planned the edits against. Each edit sees the effect of the ones before it.
+    /// If any edit is refused, the edits before it are undone, the document stays at
+    /// `base`, and the error says which edit failed and why. On success the document moves
+    /// to the next revision, which is returned; an empty batch changes nothing.
+    ///
+    /// ```
+    /// # fn run(document: &mut docxee::Document) -> Result<(), Box<dyn std::error::Error>> {
+    /// use docxee::Edit;
+    /// let base = document.revision();
+    /// let next = document.apply(base, &[
+    ///     Edit::replace_text("p2".parse()?, "15 days", "30 days"),
+    ///     Edit::replace_text("t1.r2.c3".parse()?, "4 500", "5 000"),
+    /// ])?;
+    /// # Ok(()) }
+    /// ```
+    pub fn apply(&mut self, base: Revision, edits: &[Edit]) -> Result<Revision, BatchError> {
+        if base != self.revision() {
+            return Err(BatchError::StaleRevision {
+                base,
+                current: self.revision(),
+            });
+        }
+        if edits.is_empty() {
+            return Ok(base);
+        }
+        let mut journal = Vec::new();
+        for (index, edit) in edits.iter().enumerate() {
+            let result = match edit {
+                Edit::ReplaceText {
+                    address,
+                    fragment,
+                    replacement,
+                } => self.replace_recorded(address, fragment, replacement, &mut journal),
+            };
+            if let Err(error) = result {
+                self.undo(journal);
+                return Err(BatchError::Refused { index, error });
+            }
+        }
+        self.revision += 1;
+        Ok(self.revision())
+    }
+}

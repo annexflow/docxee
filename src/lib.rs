@@ -25,7 +25,9 @@ mod limits;
 mod package;
 mod xml;
 
-pub use document::{Address, Block, BlockKind, Document, ParseAddressError};
-pub use error::{ArchiveError, Boundary, EditError, OpenError, SaveError, XmlError};
+pub use document::{
+    Address, Block, BlockKind, Blocks, Document, Edit, Match, Matches, ParseAddressError, Revision,
+};
+pub use error::{ArchiveError, BatchError, Boundary, EditError, OpenError, SaveError, XmlError};
 pub use limits::Limits;
 pub use package::Package;

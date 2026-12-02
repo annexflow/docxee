@@ -82,7 +82,6 @@ fn an_edit_rewrites_the_main_part_and_copies_every_other_entry_as_it_was() {
 fn unique_character(document: &Document) -> Option<(Address, String)> {
     document
         .blocks()
-        .into_iter()
         .filter(|block| block.kind() == BlockKind::Paragraph)
         .find_map(|block| {
             let text = block.text();

@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::Address;
+use crate::{Address, Revision};
 
 /// Why a package or a document could not be opened.
 #[derive(Debug, thiserror::Error)]
@@ -184,6 +184,39 @@ pub enum EditError {
     },
 }
 
+/// Why a batch of edits was refused. A refused batch leaves the document unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum BatchError {
+    /// The document changed since the revision the batch was planned against.
+    #[error("the batch was planned against revision {base}, the document is at {current}")]
+    StaleRevision {
+        /// The revision the caller passed.
+        base: Revision,
+        /// The revision the document is at.
+        current: Revision,
+    },
+    /// One edit of the batch was refused; the edits before it were undone.
+    #[error("edit {index} of the batch was refused: {error}")]
+    Refused {
+        /// Position of the refused edit in the batch, from zero.
+        index: usize,
+        /// Why it was refused.
+        error: EditError,
+    },
+}
+
+impl BatchError {
+    /// A stable machine-readable name of the refusal: `stale_revision`, or the code of the
+    /// refused edit; see [`OpenError::code`].
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::StaleRevision { .. } => "stale_revision",
+            Self::Refused { error, .. } => error.code(),
+        }
+    }
+}
+
 /// A structure inside a paragraph that a text replacement must not cut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -199,6 +232,9 @@ pub enum Boundary {
     ContentControl,
     /// A tracked insertion, deletion or move (`w:ins`, `w:del`, `w:moveFrom`, `w:moveTo`).
     TrackedChange,
+    /// A run of hidden text between the ends of the fragment: the visible text around it
+    /// would move while the hidden text stayed in place.
+    HiddenText,
 }
 
 impl fmt::Display for Boundary {
@@ -209,7 +245,75 @@ impl fmt::Display for Boundary {
             Self::Comment => "a comment range",
             Self::ContentControl => "a content control",
             Self::TrackedChange => "a tracked change",
+            Self::HiddenText => "hidden text",
         })
+    }
+}
+
+impl OpenError {
+    /// A stable machine-readable name of the failure, such as `part_too_large`.
+    ///
+    /// Codes never change once released, and new variants get new codes, so a caller can
+    /// branch on them or show them to a program that decides what to do next.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Archive(_) => "archive_unreadable",
+            Self::TooManyParts { .. } => "too_many_parts",
+            Self::PartTooLarge { .. } => "part_too_large",
+            Self::PackageTooLarge { .. } => "package_too_large",
+            Self::CorruptPart { .. } => "corrupt_part",
+            Self::DuplicatePart { .. } => "duplicate_part",
+            Self::DuplicateEntries { .. } => "duplicate_entries",
+            Self::MissingPart { .. } => "missing_part",
+            Self::NoMainDocument => "no_main_document",
+            Self::NotWordDocument { .. } => "not_word_document",
+            Self::Xml { error, .. } => error.code(),
+        }
+    }
+}
+
+impl XmlError {
+    /// A stable machine-readable name of the failure; see [`OpenError::code`].
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NotUtf8 => "xml_not_utf8",
+            Self::Dtd => "xml_dtd",
+            Self::TooDeep { .. } => "xml_too_deep",
+            Self::Malformed { .. } => "xml_malformed",
+        }
+    }
+}
+
+impl SaveError {
+    /// A stable machine-readable name of the failure; see [`OpenError::code`].
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Archive(_) => "archive_unwritable",
+            Self::Xml { .. } => "serialization_failed",
+        }
+    }
+}
+
+impl EditError {
+    /// A stable machine-readable name of the refusal; see [`OpenError::code`]. A cut
+    /// boundary names its kind, as in `cuts_bookmark`.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NoSuchBlock { .. } => "no_such_block",
+            Self::EmptyFragment => "empty_fragment",
+            Self::InvalidCharacter { .. } => "invalid_character",
+            Self::FragmentNotFound { .. } => "fragment_not_found",
+            Self::FragmentAmbiguous { .. } => "fragment_ambiguous",
+            Self::CutsBoundary { boundary, .. } => match boundary {
+                Boundary::Field => "cuts_field",
+                Boundary::Bookmark => "cuts_bookmark",
+                Boundary::Comment => "cuts_comment",
+                Boundary::ContentControl => "cuts_content_control",
+                Boundary::TrackedChange => "cuts_tracked_change",
+                Boundary::HiddenText => "cuts_hidden_text",
+            },
+            Self::MalformedBlock { .. } => "malformed_block",
+        }
     }
 }
 
@@ -222,5 +326,144 @@ pub struct ArchiveError(#[from] zip::result::ZipError);
 impl From<std::io::Error> for ArchiveError {
     fn from(error: std::io::Error) -> Self {
         Self(zip::result::ZipError::Io(error))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Codes are a public contract: renaming one breaks callers that branch on it without
+    /// breaking their build. Every code is listed here, and none repeats.
+    #[test]
+    fn codes_are_fixed_and_distinct() {
+        let address: Address = "p1".parse().expect("an address");
+        let archive = || ArchiveError(zip::result::ZipError::FileNotFound);
+        let open = [
+            OpenError::Archive(archive()).code(),
+            OpenError::TooManyParts { count: 0, limit: 0 }.code(),
+            OpenError::PartTooLarge {
+                name: String::new(),
+                size: 0,
+                limit: 0,
+            }
+            .code(),
+            OpenError::PackageTooLarge { size: 0, limit: 0 }.code(),
+            OpenError::CorruptPart {
+                name: String::new(),
+                source: archive(),
+            }
+            .code(),
+            OpenError::DuplicatePart {
+                name: String::new(),
+            }
+            .code(),
+            OpenError::DuplicateEntries {
+                listed: 0,
+                distinct: 0,
+            }
+            .code(),
+            OpenError::MissingPart {
+                name: String::new(),
+            }
+            .code(),
+            OpenError::NoMainDocument.code(),
+            OpenError::NotWordDocument {
+                name: String::new(),
+            }
+            .code(),
+            XmlError::NotUtf8.code(),
+            XmlError::Dtd.code(),
+            XmlError::TooDeep { limit: 0 }.code(),
+            XmlError::Malformed {
+                message: String::new(),
+            }
+            .code(),
+            SaveError::Archive(archive()).code(),
+            SaveError::Xml {
+                name: String::new(),
+                message: String::new(),
+            }
+            .code(),
+        ];
+        let cut = |boundary| {
+            EditError::CutsBoundary {
+                address: address.clone(),
+                boundary,
+            }
+            .code()
+        };
+        let edit = [
+            EditError::NoSuchBlock {
+                address: address.clone(),
+            }
+            .code(),
+            EditError::EmptyFragment.code(),
+            EditError::InvalidCharacter { character: '\u{1}' }.code(),
+            EditError::FragmentNotFound {
+                address: address.clone(),
+            }
+            .code(),
+            EditError::FragmentAmbiguous {
+                address: address.clone(),
+                occurrences: 2,
+            }
+            .code(),
+            cut(Boundary::Field),
+            cut(Boundary::Bookmark),
+            cut(Boundary::Comment),
+            cut(Boundary::ContentControl),
+            cut(Boundary::TrackedChange),
+            cut(Boundary::HiddenText),
+            EditError::MalformedBlock {
+                address: address.clone(),
+                message: String::new(),
+            }
+            .code(),
+            BatchError::StaleRevision {
+                base: Revision::from(0),
+                current: Revision::from(1),
+            }
+            .code(),
+        ];
+        let all: Vec<&str> = open.iter().chain(&edit).copied().collect();
+        assert_eq!(
+            all,
+            [
+                "archive_unreadable",
+                "too_many_parts",
+                "part_too_large",
+                "package_too_large",
+                "corrupt_part",
+                "duplicate_part",
+                "duplicate_entries",
+                "missing_part",
+                "no_main_document",
+                "not_word_document",
+                "xml_not_utf8",
+                "xml_dtd",
+                "xml_too_deep",
+                "xml_malformed",
+                "archive_unwritable",
+                "serialization_failed",
+                "no_such_block",
+                "empty_fragment",
+                "invalid_character",
+                "fragment_not_found",
+                "fragment_ambiguous",
+                "cuts_field",
+                "cuts_bookmark",
+                "cuts_comment",
+                "cuts_content_control",
+                "cuts_tracked_change",
+                "cuts_hidden_text",
+                "malformed_block",
+                "stale_revision",
+            ]
+        );
+        let mut distinct = all.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), all.len());
     }
 }

@@ -18,8 +18,9 @@ document.replace_text(&"p2".parse()?, "15 days", "30 days")?;
 std::fs::write("contract-edited.docx", document.save()?)?;
 ```
 
-**Status:** early. The API is `0.x` and will change; the first step covers reading the
-block structure and text, and replacing text inside a block.
+**Status:** early. The API is `0.x` and will change. It reads the block structure and
+text, searches it, and replaces text inside blocks, one edit at a time or in atomic
+batches checked against a revision.
 
 ## How it differs
 
@@ -48,7 +49,7 @@ decompressor and keeps only the index and the archive, so a 2,000-page document 
 about 90 ms with a 16 MiB peak and holds 13 MiB besides its archive. See
 [docs/performance.md](docs/performance.md).
 
-## What a first step can do
+## What it does
 
 - **Open within limits.** Part size (checked against the archive directory before
   decompressing), total size, number of parts, and XML nesting depth (checked by a
@@ -61,10 +62,24 @@ about 90 ms with a 16 MiB peak and holds 13 MiB besides its archive. See
 - **Read text.** One line per paragraph, `w:tab` as a tab, `w:br` and `w:cr` as a line
   feed, only the text of `w:t` elements: no field codes, no tracked deletions, no text
   boxes.
+- **Leave hidden text out, and say so.** Text that Word does not show (`w:vanish` or
+  `w:specVanish` on the run, its character, paragraph or table style, the document
+  defaults) is not part of the text and cannot be searched or edited, and an edit may not
+  span it; `has_hidden_text()` tells a caller it is there. A program that reads
+  documents for someone else then sees what that person sees, not instructions hidden
+  from them. See [ADR 0002](docs/adr/0002-hidden-text.md).
+- **Walk and search lazily.** `blocks()` is an iterator, so `blocks().skip(n).take(m)` is
+  one page of a long document; `find()` yields the paragraph and byte range of each
+  occurrence.
 - **Replace text inside a block.** The fragment may span several runs; the new text takes
   the formatting of the run where the fragment starts. The edit is refused with a typed
   error when the fragment is missing, occurs more than once, or would cut a field, a
   bookmark, a comment range, a content control or a tracked change.
+- **Apply batches against a revision.** `apply(revision, edits)` applies all edits or none,
+  and refuses a batch planned against an older revision of the document, so addresses
+  read earlier cannot land on blocks that moved.
+- **Report errors as stable codes.** Every error has a `code()` such as
+  `fragment_ambiguous` or `cuts_bookmark` that never changes between releases.
 
 ## What it does not do
 

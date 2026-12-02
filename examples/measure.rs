@@ -52,17 +52,35 @@ fn measure(name: &str, bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>>
     // The caller hands its buffer over, as a service that has just downloaded it would.
     let input = bytes.clone();
     let mut document = phase("open", || Document::open_with_limits(input, &limits))?;
-    let blocks = phase("blocks", || document.blocks());
+    // The whole outline with every block's text, as a caller listing the document would.
+    let outline = phase("outline", || {
+        document
+            .blocks()
+            .map(|block| (block.kind(), block.text().len()))
+            .collect::<Vec<_>>()
+    });
+    let page = phase("page", || {
+        document
+            .blocks()
+            .skip(outline.len() / 2)
+            .take(50)
+            .map(|block| block.text().into_owned())
+            .collect::<Vec<_>>()
+    });
+    let found = phase("find", || document.find("thirty days").count());
     let text = phase("text", || document.text());
-    let target = blocks
+    let paragraphs = outline
         .iter()
+        .filter(|(kind, _)| *kind == BlockKind::Paragraph)
+        .count();
+    let target = document
+        .blocks()
         .filter(|block| block.kind() == BlockKind::Paragraph)
-        .nth(blocks.len() / 3)
+        .nth(paragraphs / 3)
         .expect("a paragraph");
     let address = target.address().clone();
     let fragment: String = target.text().chars().take(12).collect();
-    drop(text);
-    drop(blocks);
+    drop((outline, page, found, text));
     phase("replace", || {
         document.replace_text(&address, &fragment, "replaced text")
     })?;

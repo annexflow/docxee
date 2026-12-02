@@ -6,7 +6,7 @@ use xot::{NameId, Node};
 
 use super::Document;
 use super::address::Address;
-use super::paragraph::{Item, ItemKind, ParagraphTree};
+use super::paragraph::{Item, ItemKind, ParagraphTree, Visibility};
 use crate::{Boundary, EditError};
 
 impl Document {
@@ -37,6 +37,20 @@ impl Document {
         address: &Address,
         fragment: &str,
         replacement: &str,
+    ) -> Result<(), EditError> {
+        self.replace_recorded(address, fragment, replacement, &mut Vec::new())?;
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Replaces a fragment as [`Document::replace_text`] does, recording in `journal` what
+    /// the edit overwrote so that a batch can undo it.
+    pub(super) fn replace_recorded(
+        &mut self,
+        address: &Address,
+        fragment: &str,
+        replacement: &str,
+        journal: &mut Journal,
     ) -> Result<(), EditError> {
         let fragment = normalize_line_ends(fragment);
         let replacement = normalize_line_ends(replacement);
@@ -77,22 +91,53 @@ impl Document {
             message,
         };
         let mut tree = self.paragraph_tree(id).map_err(malformed)?;
-        let text = tree.text();
+        let visibility = Visibility {
+            hiding: &self.hiding,
+            table: self.index.paragraphs[id].table,
+        };
+        let text = tree.text(visibility);
         if text.text.as_str() != &*self.index.paragraphs[id].text {
             return Err(malformed(
                 "the paragraph reads differently as a tree than while streaming".to_owned(),
             ));
         }
-        if let Some(boundary) = tree.replace(&text, start..start + fragment.len(), &replacement) {
+        if let Some(boundary) = tree.replace(
+            &text,
+            start..start + fragment.len(),
+            &replacement,
+            visibility,
+        ) {
             return Err(EditError::CutsBoundary {
                 address: address.clone(),
                 boundary,
             });
         }
         let xml = tree.to_xml().map_err(malformed)?;
-        self.index.paragraphs[id].text = tree.text().text.into_boxed_str();
-        self.edits.insert(id, xml);
+        let after = tree.text(visibility);
+        let paragraph = &mut self.index.paragraphs[id];
+        let previous_text = std::mem::replace(&mut paragraph.text, after.text.into_boxed_str());
+        let previous_hidden = std::mem::replace(&mut paragraph.hidden, after.hidden);
+        let previous_xml = self.edits.insert(id, xml);
+        journal.push(Overwritten {
+            paragraph: id,
+            text: previous_text,
+            hidden: previous_hidden,
+            xml: previous_xml,
+        });
         Ok(())
+    }
+
+    /// Undoes recorded edits, latest first.
+    pub(super) fn undo(&mut self, journal: Journal) {
+        for overwritten in journal.into_iter().rev() {
+            let paragraph = &mut self.index.paragraphs[overwritten.paragraph];
+            paragraph.text = overwritten.text;
+            paragraph.hidden = overwritten.hidden;
+            match overwritten.xml {
+                Some(xml) => self.edits.insert(overwritten.paragraph, xml),
+                None => self.edits.remove(&overwritten.paragraph),
+            };
+        }
     }
 
     /// The current XML of a paragraph parsed as a tree: the edited XML, or the original
@@ -107,7 +152,7 @@ impl Document {
                 &original
             }
         };
-        ParagraphTree::parse(xml, &self.index.scopes[paragraph.scope], self.index.word)
+        ParagraphTree::parse(xml, &self.index.bindings(paragraph.scope), self.index.word)
     }
 
     /// Bytes of the original main part in `range`, streamed without keeping the rest.
@@ -125,6 +170,18 @@ impl Document {
     }
 }
 
+/// What successful edits overwrote, in the order they ran.
+pub(super) type Journal = Vec<Overwritten>;
+
+/// The state of one paragraph before an edit changed it.
+pub(super) struct Overwritten {
+    paragraph: usize,
+    text: Box<str>,
+    hidden: bool,
+    /// The paragraph's edited XML before the edit, if an earlier edit had changed it.
+    xml: Option<String>,
+}
+
 impl ParagraphTree {
     /// Replaces the bytes `range` of `text` (this paragraph's text) with `replacement`,
     /// or returns the boundary that the range would cut and changes nothing.
@@ -133,6 +190,7 @@ impl ParagraphTree {
         text: &super::paragraph::ParagraphText,
         range: std::ops::Range<usize>,
         replacement: &str,
+        visibility: Visibility<'_>,
     ) -> Option<Boundary> {
         let (start, end) = (range.start, range.end);
         let touched: Vec<Item> = text
@@ -144,7 +202,7 @@ impl ParagraphTree {
         let (Some(first), Some(last)) = (touched.first(), touched.last()) else {
             unreachable!("a non-empty match covers at least one item");
         };
-        if let Some(boundary) = self.cut_boundary(first.node, last.node) {
+        if let Some(boundary) = self.cut_boundary(first.node, last.node, visibility) {
             return Some(boundary);
         }
 
@@ -178,8 +236,15 @@ impl ParagraphTree {
     ///
     /// A fragment cuts a wrapper (simple field, content control, tracked change) when its
     /// ends sit in different wrappers, and cuts a marker (field character, bookmark or
-    /// comment range end, or the start of any wrapper) when one lies between its ends.
-    fn cut_boundary(&self, first: Node, last: Node) -> Option<Boundary> {
+    /// comment range end, or the start of any wrapper) when one lies between its ends. It
+    /// cuts hidden text when a hidden run with text lies between its ends: the visible text
+    /// around it would move while the hidden text stays.
+    fn cut_boundary(
+        &self,
+        first: Node,
+        last: Node,
+        visibility: Visibility<'_>,
+    ) -> Option<Boundary> {
         let paragraph = self.paragraph;
         let names = &self.names;
         let wrappers: [(Boundary, &[NameId]); 3] = [
@@ -198,12 +263,21 @@ impl ParagraphTree {
         if first == last {
             return None;
         }
+        let paragraph_style = self.paragraph_style(visibility.hiding);
         self.walk(|name| names.hides_structure(name))
             .into_iter()
             .skip_while(|&node| node != first)
             .skip(1)
             .take_while(|&node| node != last)
-            .find_map(|node| self.name(node).and_then(|name| self.marker(name)))
+            .find_map(|node| {
+                if let Some(run) = self.text_run(node)
+                    && self.has_text(node)
+                    && self.run_hidden(run, visibility, paragraph_style)
+                {
+                    return Some(Boundary::HiddenText);
+                }
+                self.name(node).and_then(|name| self.marker(name))
+            })
     }
 
     fn marker(&self, name: NameId) -> Option<Boundary> {

@@ -9,7 +9,6 @@ fn outline_numbers_each_kind_separately_and_puts_containers_before_their_blocks(
     let document = Document::open(fixture::word_like()).expect("opens");
     let outline: Vec<(String, BlockKind)> = document
         .blocks()
-        .iter()
         .map(|block| (block.address().to_string(), block.kind()))
         .collect();
     let expected = [
@@ -54,6 +53,8 @@ fn outline_numbers_each_kind_separately_and_puts_containers_before_their_blocks(
         ("p10", BlockKind::Paragraph),
         ("p11", BlockKind::Paragraph),
         ("p12", BlockKind::Paragraph),
+        ("p13", BlockKind::Paragraph),
+        ("p14", BlockKind::Paragraph),
     ]
     .map(|(address, kind)| (address.to_owned(), kind));
     assert_eq!(outline, expected);
@@ -92,7 +93,7 @@ fn container_text_has_one_line_per_paragraph() {
 fn addresses_past_the_end_or_into_a_paragraph_resolve_to_nothing() {
     let document = Document::open(fixture::word_like()).expect("opens");
     for address in [
-        "p13",
+        "p15",
         "t2",
         "sdt2",
         "t1.r5.c1",
@@ -115,6 +116,74 @@ fn cocoa_documents_read_as_their_html_source() {
     );
     let contract = Document::open(fixture::textutil("contract-ru.docx")).expect("opens");
     assert!(contract.text().contains("Договор поставки № 17"));
+}
+
+#[test]
+fn hidden_text_is_left_out_of_the_text_and_flagged() {
+    let document = Document::open(fixture::word_like()).expect("opens");
+    let block = |address: &str| {
+        document
+            .blocks()
+            .find(|block| block.address().to_string() == address)
+            .expect(address)
+    };
+    // Hidden directly, by a character style and by a paragraph style; shown again by
+    // `w:val="0"` and `w:val="false"`. A tracked formatting change and the paragraph mark
+    // do not hide the run.
+    assert_eq!(block("p13").text(), "Visible middle shown end.");
+    assert_eq!(block("p14").text(), "visible anyway");
+    assert!(block("p13").has_hidden_text());
+    assert!(block("p14").has_hidden_text());
+    assert!(!block("p1").has_hidden_text());
+    assert!(document.has_hidden_text());
+    assert!(!document.text().contains("SECRET"));
+    let cocoa = Document::open(fixture::textutil("report-en.docx")).expect("opens");
+    assert!(!cocoa.has_hidden_text());
+}
+
+#[test]
+fn a_page_of_the_outline_starts_where_it_is_asked_to() {
+    let document = Document::open(fixture::word_like()).expect("opens");
+    let page: Vec<(String, String)> = document
+        .blocks()
+        .skip(9)
+        .take(3)
+        .map(|block| (block.address().to_string(), block.text().into_owned()))
+        .collect();
+    let table = "Item\nQty\nPrice\nPaper A4\n10\n4 500\nTotal\n4 500\nNotes\nInner cell\n";
+    assert_eq!(
+        page,
+        [
+            ("t1".to_owned(), table.to_owned()),
+            ("t1.r1.c1".to_owned(), "Item".to_owned()),
+            ("t1.r1.c1.p1".to_owned(), "Item".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn search_reports_paragraphs_and_byte_ranges_in_document_order() {
+    let document = Document::open(fixture::word_like()).expect("opens");
+    let found = |needle: &str| -> Vec<(String, std::ops::Range<usize>)> {
+        document
+            .find(needle)
+            .map(|found| (found.address().to_string(), found.range()))
+            .collect()
+    };
+    assert_eq!(
+        found("Signed for the"),
+        [("sdt1.p1".to_owned(), 0..14), ("sdt1.p2".to_owned(), 0..14)]
+    );
+    assert_eq!(found("Inner"), [("t1.r4.c1.t1.r1.c1.p1".to_owned(), 0..5)]);
+    assert_eq!(
+        found("aa"),
+        [("p11".to_owned(), 7..9)],
+        "occurrences do not overlap"
+    );
+    assert!(found("SECRET").is_empty(), "hidden text is not searched");
+    assert!(found("").is_empty());
+    let first = document.find("4 500").next().expect("a match");
+    assert_eq!(&first.paragraph().text()[first.range()], "4 500");
 }
 
 fn parse(text: &str) -> Address {

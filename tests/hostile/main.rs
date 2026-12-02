@@ -248,3 +248,57 @@ fn a_large_document_opens_edits_and_saves_within_the_size_of_its_xml() {
         Some("Clause 4999 (amended). The supplier shall deliver within thirty days.")
     );
 }
+
+/// The parts of a minimal DOCX whose main part has a styles part.
+fn styled_docx(body: &str, styles: &str) -> Vec<u8> {
+    const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let document = format!(r#"<w:document xmlns:w="{W}"><w:body>{body}</w:body></w:document>"#);
+    let styles = format!(r#"<w:styles xmlns:w="{W}">{styles}</w:styles>"#);
+    let mut entries = docx_parts(Entry::stored("word/document.xml", document.as_bytes()));
+    entries.push(Entry::stored(
+        "word/_rels/document.xml.rels",
+        br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#,
+    ));
+    entries.push(Entry::stored("word/styles.xml", styles.as_bytes()));
+    zip(&entries)
+}
+
+/// Each style is resolved once: a chain of styles costs its length, not its length squared,
+/// which for twenty thousand styles took seconds.
+#[test]
+fn a_long_chain_of_styles_resolves_in_linear_time() {
+    let _alone = alone();
+    let mut styles = String::new();
+    for index in 0..20_000 {
+        styles.push_str(&format!(
+            r#"<w:style w:type="character" w:styleId="s{index}"><w:basedOn w:val="s{}"/></w:style>"#,
+            index + 1
+        ));
+    }
+    let bytes = styled_docx(
+        r#"<w:p><w:r><w:rPr><w:rStyle w:val="s0"/></w:rPr><w:t>text</w:t></w:r></w:p>"#,
+        &styles,
+    );
+    let document = open_bounded(&bytes).expect("opens");
+    assert_eq!(document.text(), "text");
+}
+
+/// Namespace scopes store their own declarations and share equal ones: rows that each
+/// declare a namespace do not each copy the bindings in scope, which for a hundred thousand
+/// rows under forty declarations took most of a gigabyte.
+#[test]
+fn namespace_declarations_on_many_rows_are_shared_not_copied() {
+    let _alone = alone();
+    let mut declarations = String::new();
+    for index in 0..40 {
+        declarations.push_str(&format!(r#" xmlns:n{index}="urn:namespace:{index}""#));
+    }
+    let mut body = format!("<w:tbl{declarations}>");
+    for _ in 0..100_000 {
+        body.push_str(r#"<w:tr xmlns:a="urn:a"/>"#);
+    }
+    body.push_str(r#"<w:tr><w:tc><w:p><w:r><w:t>last</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#);
+    let bytes = styled_docx(&body, "");
+    let document = open_bounded(&bytes).expect("opens");
+    assert_eq!(document.text(), "last");
+}
