@@ -1,0 +1,84 @@
+# Working on docxee
+
+docxee is a public Rust library for lossless editing of DOCX files: an edit changes what it
+touches and nothing else. It is published on crates.io under `MIT OR Apache-2.0`. Its
+first consumer is a backend where an AI agent edits documents users upload; nothing about
+that application (storage, versions, plans, agent tools) belongs here.
+
+`CLAUDE.md` is a symlink to this file and `.claude/` a symlink to `.agents/`. Everything in
+the repository — code, comments, documentation, commit messages — is in English.
+
+Start with the [README](README.md) (what the crate does and does not do, and the plan) and
+[ADR 0001](docs/adr/0001-xml-trees-of-touched-paragraphs.md) (why it indexes the main part and
+parses only the paragraphs an edit touches). Time and memory: [docs/performance.md](docs/performance.md).
+
+## Local skills (`.agents/skills/`)
+
+Load the skill before the matching action:
+
+- [`style`](.agents/skills/style/SKILL.md) — before writing or editing Rust code.
+- [`prose`](.agents/skills/prose/SKILL.md) — before writing or editing documentation.
+- [`check`](.agents/skills/check/SKILL.md) — before finishing work or committing.
+- [`commit`](.agents/skills/commit/SKILL.md) — before writing a commit message.
+- [`pr`](.agents/skills/pr/SKILL.md) — before opening a pull request.
+
+## Where things live
+
+| Path | What it owns |
+|---|---|
+| `src/package.rs` | the ZIP container: limits on open, lazy reads, raw copy on save |
+| `src/xml.rs`, `src/xml/` | the streaming scanner (`scan.rs`: namespaces, depth, DTD, references) and the serializer (`serialize.rs`) |
+| `src/document.rs` | opening through the package relationships, saving by splicing edited paragraphs into the streamed main part |
+| `src/document/index.rs` | the one streaming pass: block structure, paragraph ranges, scopes and text |
+| `src/document/address.rs` | the address grammar `p1`, `t1.r2.c3`, `sdt1.p2` |
+| `src/document/blocks.rs` | what an address points at, block text |
+| `src/document/paragraph.rs` | one paragraph as a tree: parse with inherited namespaces, text items, write back |
+| `src/document/replace.rs` | text replacement and its refusals |
+| `src/error.rs`, `src/limits.rs` | public error types and limits |
+| `tests/editing/` | round trips, replacement, block structure; `compare.rs` compares packages part by part |
+| `tests/hostile/` | ZIP bombs, deep nesting, DTDs and a large document under an allocation cap |
+| `examples/measure.rs` | time and heap of each operation ([docs/performance.md](docs/performance.md)) |
+| `tests/fixtures/` | fixtures and how they were made ([README](tests/fixtures/README.md)) |
+| `docs/adr/` | why a decision was taken and what was rejected |
+| `deny.toml` | dependency checks; every exception has a date and a reason |
+
+## What must not break
+
+1. **An untouched part is copied, never rewritten; an untouched paragraph keeps its bytes.**
+   Saving copies compressed entries from the source archive and splices edited paragraphs
+   into the original main part. Any change that decompresses and recompresses untouched
+   parts, or reserializes paragraphs no edit changed, breaks the promise of the crate.
+2. **An edited paragraph keeps everything the crate does not understand.** Unknown elements
+   and attributes, namespace declarations and whitespace in `w:t` all survive. The
+   round-trip suite compares every element, attribute, declaration and text event with an
+   independent parser; it is the guard for this rule.
+3. **No whole part in memory, and no tree of one.** The main part is indexed straight from
+   the decompressor; only the paragraph an edit changes becomes a tree. A tree takes about
+   fifteen times the XML it holds; the large-document test in `tests/hostile` caps memory
+   at the size of the part and fails if either comes back.
+4. **The streamed text and the tree text read a paragraph the same way.** Fragments are
+   found in the index and cut in the tree; both follow `names::hides_text`, and a unit
+   test in `index.rs` compares them on the fixture.
+5. **Limits run before the work they guard.** Sizes are read from the archive directory
+   before decompression, reading stops one byte past the declared size, and the scanner
+   checks depth, DTDs, attributes and references before anything is built from a part.
+6. **A refused edit changes nothing.** Every check happens before the first mutation of the
+   tree, and the tree is discarded on refusal; `is_edited()` stays false.
+7. **The serializer writes tab, line feed and carriage return in attributes, and carriage
+   return in text, as character references.** Written literally, a parser reads spaces.
+
+## Rules for changes
+
+- Public API is semver: public enums and structs that may grow are `#[non_exhaustive]`; a
+  foreign type does not appear in a public signature (`ArchiveError` wraps `zip`'s error).
+- Errors are typed and say what was refused and where (part name, block address).
+- Before adding or updating a dependency, check the current version on crates.io rather than
+  relying on memory. `zip` stays `default-features = false` with the deflate codec only.
+- Unsafe code is forbidden (`[lints.rust] unsafe_code = "forbid"`).
+- Keep unrelated changes of other people intact; add dependencies only for the task at hand.
+
+## Verification
+
+Run the [`check`](.agents/skills/check/SKILL.md) skill before finishing. CI
+(`.github/workflows/ci.yml`) runs formatting, clippy with `-D warnings`, tests, docs,
+`cargo deny` and a build with the minimum supported Rust version.
