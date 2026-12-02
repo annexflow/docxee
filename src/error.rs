@@ -212,8 +212,12 @@ pub enum EditError {
         address: Address,
     },
     /// The fragment to find is empty.
-    #[error("the fragment to replace is empty")]
+    #[error("the fragment to find is empty")]
     EmptyFragment,
+    /// The [`Format`](crate::Format) of a formatting edit sets no property, so the edit
+    /// would change nothing.
+    #[error("the format sets no property")]
+    EmptyFormat,
     /// The text holds a character that XML 1.0 does not allow, such as most control
     /// characters.
     #[error("the text contains {character:?}, which XML does not allow")]
@@ -308,7 +312,7 @@ impl BatchError {
     }
 }
 
-/// A structure inside a paragraph that a text replacement must not cut.
+/// A structure inside a paragraph that an edit must not cut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Boundary {
@@ -321,10 +325,12 @@ pub enum Boundary {
     Comment,
     /// An inline content control (`w:sdt`).
     ContentControl,
-    /// A tracked insertion, deletion or move (`w:ins`, `w:del`, `w:moveFrom`, `w:moveTo`).
+    /// A tracked insertion, deletion or move (`w:ins`, `w:del`, `w:moveFrom`, `w:moveTo`),
+    /// or, for a formatting edit, a run whose formatting is a tracked change
+    /// (`w:rPrChange`).
     TrackedChange,
     /// A run of hidden text between the ends of the fragment: the visible text around it
-    /// would move while the hidden text stayed in place.
+    /// would move or change while the hidden text stayed as it was.
     HiddenText,
     /// A hyperlink (`w:hyperlink`): replacing across its edge would stretch the link over
     /// other text or delete it.
@@ -434,6 +440,7 @@ impl EditError {
         match self {
             Self::NoSuchBlock { .. } => "no_such_block",
             Self::EmptyFragment => "empty_fragment",
+            Self::EmptyFormat => "empty_format",
             Self::InvalidCharacter { .. } => "invalid_character",
             Self::FragmentNotFound { .. } => "fragment_not_found",
             Self::FragmentAmbiguous { .. } => "fragment_ambiguous",
@@ -457,8 +464,8 @@ impl EditError {
         }
     }
 
-    /// The block the refusal is about, for every refusal but those of the fragment or
-    /// replacement themselves.
+    /// The block the refusal is about, for every refusal but those of the fragment, the
+    /// replacement or the format themselves.
     pub fn address(&self) -> Option<&Address> {
         match self {
             Self::NoSuchBlock { address }
@@ -466,7 +473,10 @@ impl EditError {
             | Self::FragmentAmbiguous { address, .. }
             | Self::CutsBoundary { address, .. }
             | Self::MalformedBlock { address, .. } => Some(address),
-            Self::EmptyFragment | Self::InvalidCharacter { .. } | Self::UnusablePart { .. } => None,
+            Self::EmptyFragment
+            | Self::EmptyFormat
+            | Self::InvalidCharacter { .. }
+            | Self::UnusablePart { .. } => None,
         }
     }
 }
@@ -661,6 +671,7 @@ mod tests {
         let mut all = vec![
             EditError::NoSuchBlock { address: address() },
             EditError::EmptyFragment,
+            EditError::EmptyFormat,
             EditError::InvalidCharacter { character: '\u{1}' },
             EditError::FragmentNotFound { address: address() },
             EditError::FragmentAmbiguous {
@@ -688,6 +699,7 @@ mod tests {
             match error {
                 EditError::NoSuchBlock { .. }
                 | EditError::EmptyFragment
+                | EditError::EmptyFormat
                 | EditError::InvalidCharacter { .. }
                 | EditError::FragmentNotFound { .. }
                 | EditError::FragmentAmbiguous { .. }
@@ -751,6 +763,7 @@ mod tests {
                 "serialization_failed",
                 "no_such_block",
                 "empty_fragment",
+                "empty_format",
                 "invalid_character",
                 "fragment_not_found",
                 "fragment_ambiguous",

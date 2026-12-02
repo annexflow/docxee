@@ -117,6 +117,22 @@ fn collect(root: &Path, directory: &Path, names: &mut Vec<String>) {
     }
 }
 
+/// `docx` with the part `name` holding `bytes`, added when it has no such part.
+pub fn with_part(docx: &[u8], name: &str, bytes: &[u8]) -> Vec<u8> {
+    let mut parts = crate::compare::parts(docx);
+    parts.insert(name.to_owned(), bytes.to_vec());
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (name, bytes) in parts {
+        writer.start_file(name, options).expect("an entry starts");
+        writer.write_all(&bytes).expect("an entry is written");
+    }
+    writer
+        .finish()
+        .expect("the archive is finished")
+        .into_inner()
+}
+
 /// A DOCX around `body`, with `styles` as its styles part when given, which the main
 /// part's relationships name as `styles_target`. The root declares `w`, `mc` and `x`
 /// (bound to `urn:x`, ignorable).

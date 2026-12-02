@@ -4,6 +4,7 @@ use std::fmt;
 
 use super::Document;
 use super::address::Address;
+use super::format::Format;
 use crate::BatchError;
 
 /// A version of a document: zero when it is opened, one more after every applied edit or
@@ -49,6 +50,17 @@ pub enum Edit {
         /// The text to put in its place.
         replacement: String,
     },
+    /// Give the only occurrence of `fragment` in the block at `address` the properties
+    /// `format` sets, as [`Document::format_text`] does. Made with [`Edit::format_text`].
+    #[non_exhaustive]
+    FormatText {
+        /// The block to search.
+        address: Address,
+        /// The text to format; it must occur exactly once in the block.
+        fragment: String,
+        /// The properties to set.
+        format: Format,
+    },
 }
 
 impl Edit {
@@ -62,6 +74,16 @@ impl Edit {
             address,
             fragment: fragment.into(),
             replacement: replacement.into(),
+        }
+    }
+
+    /// An edit that gives `fragment` in the block at `address` the properties `format`
+    /// sets.
+    pub fn format_text(address: Address, fragment: impl Into<String>, format: Format) -> Self {
+        Self::FormatText {
+            address,
+            fragment: fragment.into(),
+            format,
         }
     }
 }
@@ -108,6 +130,11 @@ impl Document {
                     fragment,
                     replacement,
                 } => self.replace_recorded(address, fragment, replacement, &mut journal),
+                Edit::FormatText {
+                    address,
+                    fragment,
+                    format,
+                } => self.format_recorded(address, fragment, *format, &mut journal),
             };
             if let Err(error) = result {
                 self.undo(journal);

@@ -22,8 +22,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 **Status:** early. The API is `0.x` and will change. It reads the block structure and
-text, searches it, and replaces text inside blocks, one edit at a time or in atomic
-batches checked against a revision.
+text, searches it, and replaces and formats text inside blocks, one edit at a time or in
+atomic batches checked against a revision.
 
 ## How it differs
 
@@ -93,6 +93,14 @@ besides its archive. See [docs/performance.md](docs/performance.md).
   symbol, a picture, a formula or a note reference, since replacing would move that
   content. An edit that would change the text anywhere else is refused as well. See
   [ADR 0003](docs/adr/0003-edits-refuse-what-they-would-move.md).
+- **Format a fragment, and only it.** `format_text` turns bold, italic, a single
+  underline or strikethrough on or off for a fragment found as `replace_text` finds it.
+  Runs are split only where the fragment starts or ends inside them, so the text outside
+  it keeps its formatting, and every other property of a run stays. Formatting moves
+  nothing, so bookmarks, comment ranges, hyperlinks and page breaks may lie inside the
+  fragment. It is refused when the fragment would cross a field, a content control, a
+  tracked change or ruby, lies in alternate content, or has hidden text or content that is
+  not text between its ends.
 - **Apply batches against a revision.** `apply(revision, edits)` applies all edits or none,
   and refuses a batch planned against an older revision of the document, so addresses
   read earlier cannot land on blocks that moved.
@@ -115,8 +123,6 @@ besides its archive. See [docs/performance.md](docs/performance.md).
 Every kind of edit goes through one editing core
 ([ADR 0004](docs/adr/0004-one-editing-core.md)), so these come side by side:
 
-- Formatting of a text fragment (bold, italic and the like) without disturbing the rest of
-  the run.
 - Paragraph styles by built-in name, resolved through `styles.xml`; a missing built-in
   style is added to it.
 - Images: inserting and replacing pictures with their relationships and content types.
