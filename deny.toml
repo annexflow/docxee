@@ -5,7 +5,8 @@
 [graph]
 # No target list: dependencies of every platform are checked.
 targets = []
-all-features = false
+# Optional dependencies too, such as the parser of the `markdown` feature.
+all-features = true
 no-default-features = false
 
 [output]
