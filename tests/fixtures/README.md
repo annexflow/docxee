@@ -24,9 +24,12 @@ text replacement must respect into each paragraph:
 | `p10` | a paragraph inside `w:customXml` |
 | `p11` | repeated and overlapping fragments |
 | `p12` | an empty paragraph |
+| `p13` | runs hidden directly and by a character style, one shown again by `w:val="0"`, a tracked formatting change and a hidden paragraph mark that hide nothing |
+| `p14` | a paragraph whose style hides its runs, one shown again by `w:val="false"` |
 
 The root element declares namespaces that the body never uses, as Word does, with
-`mc:Ignorable` naming some of them.
+`mc:Ignorable` naming some of them. `word/styles.xml` defines the hiding styles
+`HiddenNote` (character) and `HiddenPara` (paragraph).
 
 ## `textutil/`
 

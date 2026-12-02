@@ -2,11 +2,13 @@
 //! at a time.
 
 mod address;
+mod batch;
 mod blocks;
 mod index;
 mod names;
 mod paragraph;
 mod replace;
+mod styles;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -16,12 +18,14 @@ use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
 
 use self::index::{Index, IndexError};
+use self::styles::Hiding;
 use crate::error::ArchiveError;
 use crate::xml::{ScanError, Scanned, Scanner, Space};
 use crate::{Limits, OpenError, Package, SaveError, XmlError};
 
 pub use self::address::{Address, ParseAddressError};
-pub use self::blocks::{Block, BlockKind};
+pub use self::batch::{Edit, Revision};
+pub use self::blocks::{Block, BlockKind, Blocks, Match};
 
 /// Package relationships part, where the main document is named.
 const PACKAGE_RELATIONSHIPS: &str = "_rels/.rels";
@@ -52,6 +56,10 @@ pub struct Document {
     index: Index,
     /// XML of edited paragraphs by paragraph index, in document order.
     edits: BTreeMap<usize, String>,
+    /// Number of applied edits and batches; see [`Revision`].
+    revision: u64,
+    /// Which styles hide text.
+    hiding: Hiding,
 }
 
 impl Document {
@@ -71,6 +79,7 @@ impl Document {
     pub fn open_with_limits(bytes: impl Into<Vec<u8>>, limits: &Limits) -> Result<Self, OpenError> {
         let package = Package::open_with_limits(bytes, limits)?;
         let main = main_part_name(&package, limits)?;
+        let hiding = read_hiding(&package, &main, limits)?;
         let corrupt = |source: ArchiveError| OpenError::CorruptPart {
             name: main.clone(),
             source,
@@ -78,7 +87,7 @@ impl Document {
         let index = package
             .stream_part(&main, |input| {
                 let input = BufReader::with_capacity(64 * 1024, input);
-                Ok(Index::build(input, limits.max_xml_depth()))
+                Ok(Index::build(input, limits.max_xml_depth(), &hiding))
             })
             .map_err(corrupt)?
             .map_err(|error| match error {
@@ -107,6 +116,8 @@ impl Document {
             main,
             index,
             edits: BTreeMap::new(),
+            revision: 0,
+            hiding,
         })
     }
 
@@ -184,22 +195,57 @@ fn copy_exact(input: &mut dyn Read, out: &mut dyn Write, count: u64) -> io::Resu
 /// Finds the main document part through the package relationships: the relationship whose
 /// type ends in `/officeDocument`, in transitional and strict conformance alike.
 fn main_part_name(package: &Package, limits: &Limits) -> Result<String, OpenError> {
+    let target = relationship_target(package, PACKAGE_RELATIONSHIPS, "/officeDocument", limits)?
+        .ok_or(OpenError::NoMainDocument)?;
+    let target = resolve_target("", &target);
+    package
+        .canonical_name(&target)
+        .map(str::to_owned)
+        .ok_or(OpenError::MissingPart { name: target })
+}
+
+/// Reads the styles part of the main part, if it has one, for what its styles hide.
+fn read_hiding(package: &Package, main: &str, limits: &Limits) -> Result<Hiding, OpenError> {
+    let (directory, file) = main
+        .rsplit_once('/')
+        .map_or(("", main), |(directory, file)| {
+            (&main[..directory.len() + 1], file)
+        });
+    let relationships = format!("{directory}_rels/{file}.rels");
+    if package.canonical_name(&relationships).is_none() {
+        return Ok(Hiding::default());
+    }
+    let Some(target) = relationship_target(package, &relationships, "/styles", limits)? else {
+        return Ok(Hiding::default());
+    };
+    let Some(name) = package.canonical_name(&resolve_target(directory, &target)) else {
+        return Ok(Hiding::default());
+    };
+    let bytes = package.read_part(name)?;
+    let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    Hiding::read(text, limits.max_xml_depth()).map_err(|error| scan_failure(name, error))
+}
+
+/// The target of the first internal relationship in part `relationships` whose type ends
+/// in `kind`.
+fn relationship_target(
+    package: &Package,
+    relationships: &str,
+    kind: &str,
+    limits: &Limits,
+) -> Result<Option<String>, OpenError> {
     let relationships_error = |error: XmlError| OpenError::Xml {
-        name: PACKAGE_RELATIONSHIPS.to_owned(),
+        name: relationships.to_owned(),
         error,
     };
-    let bytes = package.read_part(PACKAGE_RELATIONSHIPS)?;
+    let bytes = package.read_part(relationships)?;
     let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
     let mut scanner = Scanner::new(text, limits.max_xml_depth());
     let mut target = None;
     loop {
-        let Scanned { space, event, .. } = scanner.next().map_err(|error| match error {
-            ScanError::Xml(error) => relationships_error(error),
-            ScanError::Io(error) => OpenError::CorruptPart {
-                name: PACKAGE_RELATIONSHIPS.to_owned(),
-                source: error.into(),
-            },
-        })?;
+        let Scanned { space, event, .. } = scanner
+            .next()
+            .map_err(|error| scan_failure(relationships, error))?;
         match event {
             Event::Start(element) | Event::Empty(element)
                 if target.is_none()
@@ -207,24 +253,48 @@ fn main_part_name(package: &Package, limits: &Limits) -> Result<String, OpenErro
                     && element.local_name().as_ref() == "Relationship" =>
             {
                 let value = |name| attribute(&element, name).map_err(relationships_error);
-                let is_main = value("Type")?.is_some_and(|kind| kind.ends_with("/officeDocument"));
-                if is_main && value("TargetMode")?.as_deref() != Some("External") {
+                let matches = value("Type")?.is_some_and(|value| value.ends_with(kind));
+                if matches && value("TargetMode")?.as_deref() != Some("External") {
                     target = value("Target")?;
                 }
             }
-            Event::Eof => break,
+            Event::Eof => return Ok(target),
             _ => {}
         }
     }
-    let target = target.ok_or(OpenError::NoMainDocument)?;
-    let target = target.trim_start_matches('/');
-    let target = target.strip_prefix("./").unwrap_or(target);
-    package
-        .canonical_name(target)
-        .map(str::to_owned)
-        .ok_or_else(|| OpenError::MissingPart {
-            name: target.to_owned(),
-        })
+}
+
+/// The part a relationship target names: relative to `directory` (the source part's
+/// folder, with its trailing `/`), or to the package root when it starts with `/`.
+fn resolve_target(directory: &str, target: &str) -> String {
+    let joined = match target.strip_prefix('/') {
+        Some(absolute) => absolute.to_owned(),
+        None => format!("{directory}{target}"),
+    };
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in joined.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            segment => segments.push(segment),
+        }
+    }
+    segments.join("/")
+}
+
+fn scan_failure(name: &str, error: ScanError) -> OpenError {
+    match error {
+        ScanError::Xml(error) => OpenError::Xml {
+            name: name.to_owned(),
+            error,
+        },
+        ScanError::Io(error) => OpenError::CorruptPart {
+            name: name.to_owned(),
+            source: error.into(),
+        },
+    }
 }
 
 /// Value of an unprefixed attribute.

@@ -38,6 +38,20 @@ impl Document {
         fragment: &str,
         replacement: &str,
     ) -> Result<(), EditError> {
+        self.replace_recorded(address, fragment, replacement, &mut Vec::new())?;
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Replaces a fragment as [`Document::replace_text`] does, recording in `journal` what
+    /// the edit overwrote so that a batch can undo it.
+    pub(super) fn replace_recorded(
+        &mut self,
+        address: &Address,
+        fragment: &str,
+        replacement: &str,
+        journal: &mut Journal,
+    ) -> Result<(), EditError> {
         let fragment = normalize_line_ends(fragment);
         let replacement = normalize_line_ends(replacement);
         if fragment.is_empty() {
@@ -77,7 +91,7 @@ impl Document {
             message,
         };
         let mut tree = self.paragraph_tree(id).map_err(malformed)?;
-        let text = tree.text();
+        let text = tree.text(&self.hiding);
         if text.text.as_str() != &*self.index.paragraphs[id].text {
             return Err(malformed(
                 "the paragraph reads differently as a tree than while streaming".to_owned(),
@@ -90,9 +104,31 @@ impl Document {
             });
         }
         let xml = tree.to_xml().map_err(malformed)?;
-        self.index.paragraphs[id].text = tree.text().text.into_boxed_str();
-        self.edits.insert(id, xml);
+        let after = tree.text(&self.hiding);
+        let paragraph = &mut self.index.paragraphs[id];
+        let previous_text = std::mem::replace(&mut paragraph.text, after.text.into_boxed_str());
+        let previous_hidden = std::mem::replace(&mut paragraph.hidden, after.hidden);
+        let previous_xml = self.edits.insert(id, xml);
+        journal.push(Overwritten {
+            paragraph: id,
+            text: previous_text,
+            hidden: previous_hidden,
+            xml: previous_xml,
+        });
         Ok(())
+    }
+
+    /// Undoes recorded edits, latest first.
+    pub(super) fn undo(&mut self, journal: Journal) {
+        for overwritten in journal.into_iter().rev() {
+            let paragraph = &mut self.index.paragraphs[overwritten.paragraph];
+            paragraph.text = overwritten.text;
+            paragraph.hidden = overwritten.hidden;
+            match overwritten.xml {
+                Some(xml) => self.edits.insert(overwritten.paragraph, xml),
+                None => self.edits.remove(&overwritten.paragraph),
+            };
+        }
     }
 
     /// The current XML of a paragraph parsed as a tree: the edited XML, or the original
@@ -123,6 +159,18 @@ impl Document {
             .map_err(|error| error.to_string())?;
         String::from_utf8(bytes).map_err(|error| error.to_string())
     }
+}
+
+/// What successful edits overwrote, in the order they ran.
+pub(super) type Journal = Vec<Overwritten>;
+
+/// The state of one paragraph before an edit changed it.
+pub(super) struct Overwritten {
+    paragraph: usize,
+    text: Box<str>,
+    hidden: bool,
+    /// The paragraph's edited XML before the edit, if an earlier edit had changed it.
+    xml: Option<String>,
 }
 
 impl ParagraphTree {

@@ -27,8 +27,15 @@ pub(super) fn hides_text(word: bool, compatibility: bool, local: &str) -> bool {
 /// Interned names of the elements an edit looks at, in one paragraph's tree.
 pub(super) struct Names {
     pub(super) p: NameId,
+    pub(super) p_pr: NameId,
+    pub(super) p_style: NameId,
     pub(super) r: NameId,
     pub(super) r_pr: NameId,
+    pub(super) r_style: NameId,
+    pub(super) vanish: NameId,
+    pub(super) spec_vanish: NameId,
+    /// The `w:val` attribute.
+    pub(super) val: NameId,
     pub(super) t: NameId,
     pub(super) tab: NameId,
     pub(super) br: NameId,
@@ -73,8 +80,14 @@ impl Names {
         hides_text.extend(HIDES_TEXT.iter().map(|l| name(l)));
         Self {
             p: name("p"),
+            p_pr: name("pPr"),
+            p_style: name("pStyle"),
             r: name("r"),
             r_pr: name("rPr"),
+            r_style: name("rStyle"),
+            vanish: name("vanish"),
+            spec_vanish: name("specVanish"),
+            val: name("val"),
             t: name("t"),
             tab: name("tab"),
             br: name("br"),

@@ -1,19 +1,28 @@
-//! Block structure of the body: what an address points at, and block text.
+//! Block structure of the body: the outline, what an address points at, block text and
+//! search.
+
+use std::borrow::Cow;
+use std::fmt;
+use std::ops::Range;
 
 use super::Document;
 use super::address::{Address, Step};
 use super::index::{BlockNode, Container, Table};
 
-/// A block of the document with its address and current text.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Block {
+/// A block of the document, borrowed from it: its address, kind and text.
+///
+/// The text of a paragraph is borrowed; the text of a container is put together when
+/// asked for, so walking the outline costs nothing for blocks whose text is not read.
+#[derive(Clone)]
+pub struct Block<'a> {
+    document: &'a Document,
     address: Address,
     kind: BlockKind,
-    text: String,
+    target: Target<'a>,
 }
 
-impl Block {
-    /// The address of the block in the version of the document it was read from.
+impl<'a> Block<'a> {
+    /// The address of the block in the current revision of the document.
     pub fn address(&self) -> &Address {
         &self.address
     }
@@ -23,9 +32,31 @@ impl Block {
         self.kind
     }
 
+    /// Whether the block holds text that Word does not show (`w:vanish` on a run, its
+    /// character style or its paragraph's style). [`Block::text`] leaves that text out.
+    pub fn has_hidden_text(&self) -> bool {
+        let paragraphs = &self.document.index.paragraphs;
+        match self.target {
+            Target::Paragraph(id) => paragraphs[id].hidden,
+            target => target.paragraphs().iter().any(|&id| paragraphs[id].hidden),
+        }
+    }
+
     /// Text of the block: one line per paragraph it contains, in document order.
-    pub fn text(&self) -> &str {
-        &self.text
+    pub fn text(&self) -> Cow<'a, str> {
+        match self.target {
+            Target::Paragraph(id) => Cow::Borrowed(&self.document.index.paragraphs[id].text),
+            target => Cow::Owned(self.document.lines(&target.paragraphs())),
+        }
+    }
+}
+
+impl fmt::Debug for Block<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Block")
+            .field("address", &self.address.to_string())
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
     }
 }
 
@@ -43,7 +74,32 @@ pub enum BlockKind {
     ContentControl,
 }
 
+/// An occurrence of searched text in a paragraph.
+#[derive(Debug, Clone)]
+pub struct Match<'a> {
+    paragraph: Block<'a>,
+    range: Range<usize>,
+}
+
+impl<'a> Match<'a> {
+    /// The paragraph that holds the occurrence.
+    pub fn paragraph(&self) -> &Block<'a> {
+        &self.paragraph
+    }
+
+    /// The address of that paragraph.
+    pub fn address(&self) -> &Address {
+        self.paragraph.address()
+    }
+
+    /// Byte range of the occurrence in the paragraph's text.
+    pub fn range(&self) -> Range<usize> {
+        self.range.clone()
+    }
+}
+
 /// What an address resolves to.
+#[derive(Clone, Copy)]
 enum Target<'a> {
     Paragraph(usize),
     Table(&'a Table),
@@ -51,22 +107,80 @@ enum Target<'a> {
     Container(&'a Container),
 }
 
+impl Target<'_> {
+    /// Paragraphs that make up the block, in document order.
+    fn paragraphs(self) -> Vec<usize> {
+        let mut paragraphs = Vec::new();
+        match self {
+            Target::Paragraph(id) => paragraphs.push(id),
+            Target::Table(table) => table_paragraphs(table, &mut paragraphs),
+            Target::Container(container) => container_paragraphs(container, &mut paragraphs),
+        }
+        paragraphs
+    }
+}
+
 impl Document {
     /// Every addressable block in document order: each container comes before the blocks
     /// inside it, so the text of a paragraph in a table also appears in the text of its
     /// cell and of its table.
-    pub fn blocks(&self) -> Vec<Block> {
-        let mut blocks = Vec::new();
-        self.outline(&self.index.body, &Address::body(), &mut blocks);
-        blocks
+    ///
+    /// The iterator is lazy: `blocks().skip(n).take(m)` reads one page of a long document
+    /// without assembling the text of the blocks it skips.
+    pub fn blocks(&self) -> Blocks<'_> {
+        Blocks {
+            document: self,
+            stack: vec![Frame {
+                prefix: Address::body(),
+                items: Items::Container {
+                    blocks: self.index.body.blocks.iter(),
+                    counts: Counts::default(),
+                },
+            }],
+        }
+    }
+
+    /// Every occurrence of `needle` in the text of the paragraphs, in document order.
+    /// Occurrences within a paragraph do not overlap; an empty needle finds nothing.
+    ///
+    /// ```
+    /// # fn run(document: &docxee::Document) {
+    /// for found in document.find("thirty days").take(20) {
+    ///     println!("{} at {:?}", found.address(), found.range());
+    /// }
+    /// # }
+    /// ```
+    pub fn find<'a>(&'a self, needle: &'a str) -> impl Iterator<Item = Match<'a>> + 'a {
+        self.blocks()
+            .filter(move |block| block.kind == BlockKind::Paragraph && !needle.is_empty())
+            .flat_map(move |paragraph| {
+                let Target::Paragraph(id) = paragraph.target else {
+                    unreachable!("a paragraph block targets a paragraph");
+                };
+                let text: &'a str = &self.index.paragraphs[id].text;
+                text.match_indices(needle).map(move |(start, found)| Match {
+                    paragraph: paragraph.clone(),
+                    range: start..start + found.len(),
+                })
+            })
+    }
+
+    /// Whether any paragraph holds text that Word does not show; see
+    /// [`Block::has_hidden_text`].
+    pub fn has_hidden_text(&self) -> bool {
+        self.index
+            .paragraphs
+            .iter()
+            .any(|paragraph| paragraph.hidden)
     }
 
     /// Text of the body: one line per paragraph, including paragraphs in tables and
     /// content controls, in document order.
     ///
     /// A line holds the text of the paragraph's `w:t` elements, with `w:tab` as a tab and
-    /// `w:br` or `w:cr` as a line feed. Text in tracked deletions, text boxes, headers,
-    /// footers, notes and comments is not part of it.
+    /// `w:br` or `w:cr` as a line feed. Hidden text (see [`Block::has_hidden_text`]) and
+    /// text in tracked deletions, text boxes, headers, footers, notes and comments are not
+    /// part of it.
     pub fn text(&self) -> String {
         let mut paragraphs = Vec::new();
         container_paragraphs(&self.index.body, &mut paragraphs);
@@ -81,13 +195,7 @@ impl Document {
 
     /// Paragraphs that make up the block at `address`, in document order.
     pub(super) fn block_paragraphs(&self, address: &Address) -> Option<Vec<usize>> {
-        let mut paragraphs = Vec::new();
-        match self.resolve(address)? {
-            Target::Paragraph(id) => paragraphs.push(id),
-            Target::Table(table) => table_paragraphs(table, &mut paragraphs),
-            Target::Container(container) => container_paragraphs(container, &mut paragraphs),
-        }
-        Some(paragraphs)
+        self.resolve(address).map(Target::paragraphs)
     }
 
     fn resolve(&self, address: &Address) -> Option<Target<'_>> {
@@ -107,68 +215,16 @@ impl Document {
                         Some(Target::Container(container)) => container,
                         Some(Target::Paragraph(_) | Target::Table(_)) => return None,
                     };
-                    numbered(container)
-                        .find_map(|(candidate, block)| (candidate == step).then_some(block))
-                        .map(|block| match block {
-                            BlockNode::Paragraph(id) => Target::Paragraph(*id),
-                            BlockNode::Table(table) => Target::Table(table),
-                            BlockNode::ContentControl(content) => Target::Container(content),
-                        })?
+                    let mut counts = Counts::default();
+                    container
+                        .blocks
+                        .iter()
+                        .find(|block| counts.step(block) == step)
+                        .map(target)?
                 }
             });
         }
         current
-    }
-
-    fn outline(&self, container: &Container, prefix: &Address, blocks: &mut Vec<Block>) {
-        for (step, block) in numbered(container) {
-            let address = prefix.child(step);
-            match block {
-                BlockNode::Paragraph(id) => blocks.push(Block {
-                    address,
-                    kind: BlockKind::Paragraph,
-                    text: self.index.paragraphs[*id].text.to_string(),
-                }),
-                BlockNode::Table(table) => {
-                    let mut paragraphs = Vec::new();
-                    table_paragraphs(table, &mut paragraphs);
-                    blocks.push(Block {
-                        address: address.clone(),
-                        kind: BlockKind::Table,
-                        text: self.lines(&paragraphs),
-                    });
-                    for (row_index, row) in table.rows.iter().enumerate() {
-                        for (column_index, cell) in row.cells.iter().enumerate() {
-                            let address = address.child(Step::Cell {
-                                row: row_index + 1,
-                                column: column_index + 1,
-                            });
-                            self.push_container(cell, address, BlockKind::Cell, blocks);
-                        }
-                    }
-                }
-                BlockNode::ContentControl(content) => {
-                    self.push_container(content, address, BlockKind::ContentControl, blocks);
-                }
-            }
-        }
-    }
-
-    fn push_container(
-        &self,
-        container: &Container,
-        address: Address,
-        kind: BlockKind,
-        blocks: &mut Vec<Block>,
-    ) {
-        let mut paragraphs = Vec::new();
-        container_paragraphs(container, &mut paragraphs);
-        blocks.push(Block {
-            address: address.clone(),
-            kind,
-            text: self.lines(&paragraphs),
-        });
-        self.outline(container, &address, blocks);
     }
 
     fn lines(&self, paragraphs: &[usize]) -> String {
@@ -187,26 +243,132 @@ impl Document {
     }
 }
 
-/// Blocks of a container with their steps: each kind is numbered from 1.
-fn numbered(container: &Container) -> impl Iterator<Item = (Step, &BlockNode)> {
-    let (mut paragraphs, mut tables, mut controls) = (0, 0, 0);
-    container.blocks.iter().map(move |block| {
-        let step = match block {
+/// The outline of a document, block by block; see [`Document::blocks`].
+pub struct Blocks<'a> {
+    document: &'a Document,
+    /// Containers and tables being walked, innermost last.
+    stack: Vec<Frame<'a>>,
+}
+
+struct Frame<'a> {
+    /// Address of the container or table being walked.
+    prefix: Address,
+    items: Items<'a>,
+}
+
+enum Items<'a> {
+    Container {
+        blocks: std::slice::Iter<'a, BlockNode>,
+        counts: Counts,
+    },
+    Cells {
+        table: &'a Table,
+        /// Position of the next cell, from zero.
+        row: usize,
+        column: usize,
+    },
+}
+
+impl<'a> Iterator for Blocks<'a> {
+    type Item = Block<'a>;
+
+    fn next(&mut self) -> Option<Block<'a>> {
+        loop {
+            let frame = self.stack.last_mut()?;
+            let (address, kind, target) = match &mut frame.items {
+                Items::Container { blocks, counts } => {
+                    let Some(block) = blocks.next() else {
+                        self.stack.pop();
+                        continue;
+                    };
+                    let address = frame.prefix.child(counts.step(block));
+                    let kind = match block {
+                        BlockNode::Paragraph(_) => BlockKind::Paragraph,
+                        BlockNode::Table(_) => BlockKind::Table,
+                        BlockNode::ContentControl(_) => BlockKind::ContentControl,
+                    };
+                    (address, kind, target(block))
+                }
+                Items::Cells { table, row, column } => {
+                    let Some(cells) = table.rows.get(*row).map(|row| &row.cells) else {
+                        self.stack.pop();
+                        continue;
+                    };
+                    let Some(cell) = cells.get(*column) else {
+                        *row += 1;
+                        *column = 0;
+                        continue;
+                    };
+                    let address = frame.prefix.child(Step::Cell {
+                        row: *row + 1,
+                        column: *column + 1,
+                    });
+                    *column += 1;
+                    (address, BlockKind::Cell, Target::Container(cell))
+                }
+            };
+            match target {
+                Target::Paragraph(_) => {}
+                Target::Table(table) => self.stack.push(Frame {
+                    prefix: address.clone(),
+                    items: Items::Cells {
+                        table,
+                        row: 0,
+                        column: 0,
+                    },
+                }),
+                Target::Container(container) => self.stack.push(Frame {
+                    prefix: address.clone(),
+                    items: Items::Container {
+                        blocks: container.blocks.iter(),
+                        counts: Counts::default(),
+                    },
+                }),
+            }
+            return Some(Block {
+                document: self.document,
+                address,
+                kind,
+                target,
+            });
+        }
+    }
+}
+
+/// Per-kind numbering of the blocks of one container, from 1.
+#[derive(Default)]
+struct Counts {
+    paragraphs: usize,
+    tables: usize,
+    content_controls: usize,
+}
+
+impl Counts {
+    /// The step of the next block of the container.
+    fn step(&mut self, block: &BlockNode) -> Step {
+        match block {
             BlockNode::Paragraph(_) => {
-                paragraphs += 1;
-                Step::Paragraph(paragraphs)
+                self.paragraphs += 1;
+                Step::Paragraph(self.paragraphs)
             }
             BlockNode::Table(_) => {
-                tables += 1;
-                Step::Table(tables)
+                self.tables += 1;
+                Step::Table(self.tables)
             }
             BlockNode::ContentControl(_) => {
-                controls += 1;
-                Step::ContentControl(controls)
+                self.content_controls += 1;
+                Step::ContentControl(self.content_controls)
             }
-        };
-        (step, block)
-    })
+        }
+    }
+}
+
+fn target(block: &BlockNode) -> Target<'_> {
+    match block {
+        BlockNode::Paragraph(id) => Target::Paragraph(*id),
+        BlockNode::Table(table) => Target::Table(table),
+        BlockNode::ContentControl(content) => Target::Container(content),
+    }
 }
 
 fn container_paragraphs(container: &Container, paragraphs: &mut Vec<usize>) {

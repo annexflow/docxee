@@ -217,6 +217,26 @@ fn refused_edits_say_why_and_leave_the_document_as_it_was() {
     }
 }
 
+#[test]
+fn hidden_text_cannot_be_targeted_and_survives_edits_around_it() {
+    let mut document = Document::open(fixture::word_like()).expect("opens");
+    assert_eq!(
+        document.replace_text(&parse("p13"), "SECRET-1", "x"),
+        Err(EditError::FragmentNotFound {
+            address: parse("p13")
+        })
+    );
+    document
+        .replace_text(&parse("p13"), "Visible middle", "Seen")
+        .expect("replaces across the hidden run");
+    assert_eq!(
+        document.block_text(&parse("p13")).as_deref(),
+        Some("Seen shown end.")
+    );
+    let xml = main_xml(&document.save().expect("saves"));
+    assert!(xml.contains("SECRET-1") && xml.contains("SECRET-2"));
+}
+
 /// The main document part of a saved package as text.
 fn main_xml(docx: &[u8]) -> String {
     let bytes = compare::parts(docx)
