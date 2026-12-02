@@ -1,0 +1,5 @@
+# Text files are checked out with line feeds on every platform: the fixtures are compared
+# byte for byte, and a carriage return in their XML would be text to a parser.
+* text=auto eol=lf
+*.docx binary
+*.png binary

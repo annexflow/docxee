@@ -38,3 +38,8 @@ pub use error::{
 };
 pub use limits::Limits;
 pub use package::{Package, PartNames};
+
+/// The README's example, compiled with the doc tests so that it keeps up with the API.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
