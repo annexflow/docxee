@@ -19,6 +19,10 @@ The first release, 0.1.0.
   strikethrough on or off for a fragment of a block, given as a `Format`. Runs are split
   only where the fragment starts or ends inside them, and the text outside it keeps its
   formatting.
+- `set_paragraph_style` gives every paragraph of a block one of Word's built-in
+  `ParagraphStyle`s, found in the styles part by its built-in name or added to it when
+  missing; refusals have the codes `no_styles_part`, `style_conflict`, `table_block` and
+  `changes_hidden_text`.
 - Packages that two readers could read differently are refused, and so are edits that
   would cut a structure, move content that is not text or change text outside the
   fragment.

@@ -8,8 +8,9 @@
 //! - [`Package`] opens the ZIP container within [`Limits`] and saves it back.
 //! - [`Document`] indexes the main document part in one streaming pass, lists its blocks
 //!   with their [`Address`]es and text, replaces text inside a block with
-//!   [`Document::replace_text`] and formats a fragment of it with
-//!   [`Document::format_text`], parsing only the paragraph it changes.
+//!   [`Document::replace_text`], formats a fragment of it with [`Document::format_text`]
+//!   and gives a block a built-in [`ParagraphStyle`] with
+//!   [`Document::set_paragraph_style`], parsing only the paragraphs it changes.
 //!
 //! Every error a call returns has a stable [`code`](EditError::code), such as
 //! `fragment_ambiguous`, for a program to branch on, and a message that is complete on its
@@ -32,8 +33,8 @@ mod package;
 mod xml;
 
 pub use document::{
-    Address, Block, BlockKind, Blocks, Document, Edit, Format, Match, Matches, ParseAddressError,
-    Revision,
+    Address, Block, BlockKind, Blocks, Document, Edit, Format, Match, Matches, ParagraphStyle,
+    ParseAddressError, Revision,
 };
 pub use error::{
     ArchiveError, BatchError, Boundary, EditError, OpenError, ReadError, SaveError, XmlError,

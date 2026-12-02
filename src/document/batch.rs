@@ -4,6 +4,7 @@ use std::fmt;
 
 use super::Document;
 use super::address::Address;
+use super::builtin_styles::ParagraphStyle;
 use super::format::Format;
 use crate::BatchError;
 
@@ -61,6 +62,15 @@ pub enum Edit {
         /// The properties to set.
         format: Format,
     },
+    /// Give every paragraph of the block at `address` a built-in paragraph style, as
+    /// [`Document::set_paragraph_style`] does. Made with [`Edit::set_paragraph_style`].
+    #[non_exhaustive]
+    SetParagraphStyle {
+        /// The block to style.
+        address: Address,
+        /// The style to give it.
+        style: ParagraphStyle,
+    },
 }
 
 impl Edit {
@@ -85,6 +95,11 @@ impl Edit {
             fragment: fragment.into(),
             format,
         }
+    }
+
+    /// An edit that gives the paragraphs of the block at `address` the built-in `style`.
+    pub fn set_paragraph_style(address: Address, style: ParagraphStyle) -> Self {
+        Self::SetParagraphStyle { address, style }
     }
 }
 
@@ -135,6 +150,9 @@ impl Document {
                     fragment,
                     format,
                 } => self.format_recorded(address, fragment, *format, &mut journal),
+                Edit::SetParagraphStyle { address, style } => {
+                    self.set_paragraph_style_recorded(address, *style, &mut journal)
+                }
             };
             if let Err(error) = result {
                 self.undo(journal);

@@ -4,19 +4,22 @@
 mod address;
 mod batch;
 mod blocks;
+mod builtin_styles;
 mod edit;
 mod format;
 mod index;
 mod names;
 mod paragraph;
+mod paragraph_style;
 mod parts;
 mod replace;
 mod search;
 mod styles;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
+use std::sync::OnceLock;
 
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
@@ -31,6 +34,7 @@ use crate::{Limits, OpenError, Package, SaveError, XmlError};
 pub use self::address::{Address, ParseAddressError};
 pub use self::batch::{Edit, Revision};
 pub use self::blocks::{Block, BlockKind, Blocks, Match, Matches};
+pub use self::builtin_styles::ParagraphStyle;
 pub use self::format::Format;
 
 /// Package relationships part, where the main document is named.
@@ -69,6 +73,12 @@ pub struct Document {
     revision: u64,
     /// Which styles hide text.
     hiding: Hiding,
+    /// Name of the styles part the main part's relationships name, as the archive spells
+    /// it.
+    styles: Option<String>,
+    /// Style ids, in lower case, that the parts of the package as opened name; read when a
+    /// style is first added (see `paragraph_style.rs`).
+    referenced_styles: OnceLock<HashSet<String>>,
     /// The limits the document was opened with, which an edit keeps it within.
     limits: Limits,
     /// Size of the main part with the edited paragraphs in place of the old ones.
@@ -92,7 +102,7 @@ impl Document {
     pub fn open_with_limits(bytes: impl Into<Vec<u8>>, limits: &Limits) -> Result<Self, OpenError> {
         let package = Package::open_with_limits(bytes, limits)?;
         let main = main_part_name(&package, limits)?;
-        let hiding = read_hiding(&package, &main, limits)?;
+        let (hiding, styles) = read_hiding(&package, &main, limits)?;
         let corrupt = |error: ArchiveError| OpenError::CorruptPart {
             name: main.clone(),
             error,
@@ -130,6 +140,8 @@ impl Document {
             parts: BTreeMap::new(),
             revision: 0,
             hiding,
+            styles,
+            referenced_styles: OnceLock::new(),
             limits: *limits,
         })
     }
@@ -267,8 +279,13 @@ const STYLES: [&str; 2] = [
     "http://purl.oclc.org/ooxml/officeDocument/relationships/styles",
 ];
 
-/// Reads the styles part of the main part, if it has one, for what its styles hide.
-fn read_hiding(package: &Package, main: &str, limits: &Limits) -> Result<Hiding, OpenError> {
+/// Reads the styles part of the main part, if it has one, for what its styles hide, and
+/// returns it with the part's name.
+fn read_hiding(
+    package: &Package,
+    main: &str,
+    limits: &Limits,
+) -> Result<(Hiding, Option<String>), OpenError> {
     let (directory, file) = main
         .rsplit_once('/')
         .map_or(("", main), |(directory, file)| {
@@ -276,10 +293,10 @@ fn read_hiding(package: &Package, main: &str, limits: &Limits) -> Result<Hiding,
         });
     let relationships = format!("{directory}_rels/{file}.rels");
     if package.canonical_name(&relationships).is_none() {
-        return Ok(Hiding::default());
+        return Ok((Hiding::default(), None));
     }
     let Some(target) = relationship_target(package, &relationships, &STYLES, limits)? else {
-        return Ok(Hiding::default());
+        return Ok((Hiding::default(), None));
     };
     // A styles part that is named but cannot be found refuses the document: reading on
     // without it would show text its styles hide.
@@ -309,7 +326,7 @@ fn read_hiding(package: &Package, main: &str, limits: &Limits) -> Result<Hiding,
             )),
         });
     }
-    Ok(hiding)
+    Ok((hiding, Some(name.to_owned())))
 }
 
 /// The target of the internal relationship in part `relationships` whose type is one of

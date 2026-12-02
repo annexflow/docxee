@@ -45,8 +45,10 @@ Load the skill before the matching action:
 | `src/document/paragraph.rs` | one paragraph as a tree: parse with inherited namespaces, text items, write back |
 | `src/document/replace.rs` | text replacement and its refusals: what may lie between a fragment's ends |
 | `src/document/format.rs` | formatting of a fragment and its refusals: what may lie between its ends, runs split at its ends, run properties in schema order |
+| `src/document/paragraph_style.rs` | paragraph styles by built-in name: the style found in or added to the styles part, `w:pStyle` set on a block's paragraphs, and the refusals |
+| `src/document/builtin_styles.rs` | the catalogue of Word's built-in paragraph styles: names, usual ids and docxee's own definitions, for setting a style and for writing new documents |
 | `src/error.rs`, `src/limits.rs` | public error types with their codes, and limits |
-| `tests/editing/` | round trips, replacement, formatting (`format.rs`), block structure, hidden text, content between a fragment's ends (`inline.rs`); `compare.rs` compares packages part by part |
+| `tests/editing/` | round trips, replacement, formatting (`format.rs`), paragraph styles (`styles.rs`), block structure, hidden text, content between a fragment's ends (`inline.rs`); `compare.rs` compares packages part by part |
 | `tests/hostile/` | under an allocation cap: ZIP bombs, deep nesting, DTDs and a large document (`main.rs`), archives (`container.rs`), markup (`markup.rs`) and relationships (`relationships.rs`) that two readers could read differently |
 | `examples/measure.rs` | time and heap of each operation ([docs/performance.md](docs/performance.md)) |
 | `tests/fixtures/` | fixtures and how they were made ([README](tests/fixtures/README.md)); they ship in the package with the tests and examples |
@@ -116,6 +118,16 @@ Load the skill before the matching action:
     ([ADR 0003](docs/adr/0003-edits-refuse-what-they-would-move.md)). A new kind of inline
     element is refused by default; making it pass is a decision, with a test in
     `tests/editing/inline.rs` (for formatting, in `tests/editing/format.rs`).
+12. **A style is found by its name, and adding one changes nothing else.** A built-in
+    style is looked up by `w:name`, ignoring ASCII case, never by `w:styleId`, which
+    documents made in other languages translate (`Überschrift1`); a name that two readers
+    could take for different styles is refused. A definition docxee adds is spliced in
+    as bytes before the end of the styles part's root, takes an id that no style has or
+    names and no part refers to (a paragraph naming a missing style would take it), and
+    hides what an unknown id hid while indexing. Otherwise the index, which
+    read the styles on open, and a reader of the saved file would see different text
+    ([ADR 0004](docs/adr/0004-one-editing-core.md)); `tests/editing/styles.rs` holds the
+    cases.
 
 ## Rules for changes
 
