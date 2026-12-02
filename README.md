@@ -22,8 +22,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 **Status:** early. The API is `0.x` and will change. It reads the block structure and
-text, searches it, replaces and formats text inside blocks and sets paragraph styles, one
-edit at a time or in atomic batches checked against a revision.
+text, searches it, replaces and formats text inside blocks, sets paragraph styles, and
+inserts and replaces pictures, one edit at a time or in atomic batches checked against a
+revision.
 
 ## How it differs
 
@@ -110,6 +111,13 @@ besides its archive. See [docs/performance.md](docs/performance.md).
   definition without rewriting the rest of the part, under an id that no style has and
   no paragraph names. A table, a name that two readers could take for different styles,
   and a style that would hide or show text are refused.
+- **Insert and replace pictures.** `insert_picture` puts a PNG, JPEG or GIF file inline
+  right after a fragment of text, sized from its header or to a width in points, with its
+  description for screen readers. `replace_picture` swaps the file of a block's picture,
+  counted as a reader sees them; the picture keeps its width, and only it changes, even
+  when Word made one relationship serve several copies. The media part, its relationship
+  and its content type are added by splicing; a media part nothing names anymore is left
+  out of the saved file.
 - **Apply batches against a revision.** `apply(revision, edits)` applies all edits or none,
   and refuses a batch planned against an older revision of the document, so addresses
   read earlier cannot land on blocks that moved.
@@ -132,7 +140,6 @@ besides its archive. See [docs/performance.md](docs/performance.md).
 Every kind of edit goes through one editing core
 ([ADR 0004](docs/adr/0004-one-editing-core.md)), so these come side by side:
 
-- Images: inserting and replacing pictures with their relationships and content types.
 - Writing a new document from Markdown, moved in from the first consumer's codebase.
 
 Then, in order:
