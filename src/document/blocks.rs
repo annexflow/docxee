@@ -8,6 +8,7 @@ use std::ops::Range;
 use super::Document;
 use super::address::{Address, Step};
 use super::index::{BlockNode, Container, Table};
+use super::search;
 
 /// A block of the document, borrowed from it: its address, kind and text.
 ///
@@ -141,7 +142,8 @@ impl Document {
     }
 
     /// Every occurrence of `needle` in the text of the paragraphs, in document order.
-    /// Occurrences within a paragraph do not overlap; an empty needle finds nothing.
+    /// Overlapping occurrences are all reported, as [`Document::replace_text`] counts
+    /// them, and a carriage return counts as a line feed; an empty needle finds nothing.
     ///
     /// ```
     /// # fn run(document: &docxee::Document) {
@@ -153,7 +155,7 @@ impl Document {
     pub fn find<'a>(&'a self, needle: &'a str) -> Matches<'a> {
         Matches {
             blocks: self.blocks(),
-            needle,
+            needle: search::line_feeds(needle),
             current: None,
         }
     }
@@ -170,10 +172,11 @@ impl Document {
     /// Text of the body: one line per paragraph, including paragraphs in tables and
     /// content controls, in document order.
     ///
-    /// A line holds the text of the paragraph's `w:t` elements, with `w:tab` as a tab and
-    /// `w:br` or `w:cr` as a line feed. Hidden text (see [`Block::has_hidden_text`]) and
-    /// text in tracked deletions, text boxes, headers, footers, notes and comments are not
-    /// part of it.
+    /// A line holds the text of the paragraph's `w:t` elements, with `w:tab` as a tab,
+    /// `w:br` or `w:cr` as a line feed and `w:noBreakHyphen` as a non-breaking hyphen
+    /// (U+2011). Hidden text (see [`Block::has_hidden_text`]), the code of a field (Word
+    /// shows its result), and text in tracked deletions, text boxes, headers, footers,
+    /// notes and comments are not part of it.
     pub fn text(&self) -> String {
         let mut paragraphs = Vec::new();
         container_paragraphs(&self.index.body, &mut paragraphs);
@@ -239,9 +242,10 @@ impl Document {
 /// Occurrences of searched text, paragraph by paragraph; see [`Document::find`].
 pub struct Matches<'a> {
     blocks: Blocks<'a>,
-    needle: &'a str,
-    /// The paragraph being searched, its text and where the search goes on.
-    current: Option<(Block<'a>, &'a str, usize)>,
+    needle: Cow<'a, str>,
+    /// The paragraph being searched, its text as it is matched and where the search goes
+    /// on.
+    current: Option<(Block<'a>, Cow<'a, str>, usize)>,
 }
 
 impl<'a> Iterator for Matches<'a> {
@@ -253,9 +257,8 @@ impl<'a> Iterator for Matches<'a> {
         }
         loop {
             if let Some((paragraph, text, from)) = &mut self.current {
-                if let Some(at) = text[*from..].find(self.needle) {
-                    let start = *from + at;
-                    *from = start + self.needle.len();
+                if let Some((start, following)) = search::next(text, &self.needle, *from) {
+                    *from = following;
                     return Some(Match {
                         paragraph: paragraph.clone(),
                         range: start..start + self.needle.len(),
@@ -266,7 +269,7 @@ impl<'a> Iterator for Matches<'a> {
             let block = self.blocks.next()?;
             if let Target::Paragraph(id) = block.target {
                 let text: &'a str = &block.document.index.paragraphs[id].text;
-                self.current = Some((block, text, 0));
+                self.current = Some((block, search::line_feeds_in_text(text), 0));
             }
         }
     }

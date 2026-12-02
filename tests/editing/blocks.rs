@@ -177,8 +177,8 @@ fn search_reports_paragraphs_and_byte_ranges_in_document_order() {
     assert_eq!(found("Inner"), [("t1.r4.c1.t1.r1.c1.p1".to_owned(), 0..5)]);
     assert_eq!(
         found("aa"),
-        [("p11".to_owned(), 7..9)],
-        "occurrences do not overlap"
+        [("p11".to_owned(), 7..9), ("p11".to_owned(), 8..10)],
+        "overlapping occurrences are all reported, as replace_text counts them"
     );
     assert!(found("SECRET").is_empty(), "hidden text is not searched");
     assert!(found("").is_empty());

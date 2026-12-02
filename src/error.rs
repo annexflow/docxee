@@ -190,8 +190,10 @@ pub enum EditError {
         /// The boundary the fragment crosses.
         boundary: Boundary,
     },
-    /// The paragraph that holds the fragment passed the checks on open but does not
-    /// parse as a tree, for example because it holds characters XML does not allow.
+    /// The paragraph that holds the fragment passed the checks on open but cannot be
+    /// edited: it does not parse as a tree, for example because it holds characters XML
+    /// does not allow, or the edit would change its text outside the fragment, which
+    /// markup out of its schema place can cause.
     #[error("block {address} cannot be edited: {message}")]
     MalformedBlock {
         /// The block that was searched.
@@ -252,6 +254,28 @@ pub enum Boundary {
     /// A run of hidden text between the ends of the fragment: the visible text around it
     /// would move while the hidden text stayed in place.
     HiddenText,
+    /// A hyperlink (`w:hyperlink`): replacing across its edge would stretch the link over
+    /// other text or delete it.
+    Hyperlink,
+    /// Inline markup around text: a smart tag (`w:smartTag`), custom XML (`w:customXml`),
+    /// or a bidirectional embedding or override (`w:dir`, `w:bdo`).
+    Markup,
+    /// Ruby (`w:ruby`): its guide text (`w:rt`) and base text (`w:rubyBase`) are edited
+    /// one at a time.
+    Ruby,
+    /// The start or end of a range where editing is permitted (`w:permStart`,
+    /// `w:permEnd`).
+    Permission,
+    /// A page or column break, or a line break that clears floating objects (`w:br` with
+    /// `w:type` or `w:clear`): written anew it would be a plain line break.
+    Break,
+    /// Alternate content (`mc:AlternateContent`): only the branch the text comes from could
+    /// change, and readers that take another branch would show the old text.
+    AlternateContent,
+    /// Content between the ends of the fragment that is not text, such as a symbol
+    /// (`w:sym`), a picture, a formula, a note reference or an element docxee does not
+    /// know: it would end up after the new text.
+    InlineContent,
 }
 
 impl fmt::Display for Boundary {
@@ -263,6 +287,13 @@ impl fmt::Display for Boundary {
             Self::ContentControl => "a content control",
             Self::TrackedChange => "a tracked change",
             Self::HiddenText => "hidden text",
+            Self::Hyperlink => "a hyperlink",
+            Self::Markup => "inline markup",
+            Self::Ruby => "ruby text",
+            Self::Permission => "a permission range",
+            Self::Break => "a page or column break",
+            Self::AlternateContent => "alternate content",
+            Self::InlineContent => "inline content that is not text",
         })
     }
 }
@@ -330,6 +361,13 @@ impl EditError {
                 Boundary::ContentControl => "cuts_content_control",
                 Boundary::TrackedChange => "cuts_tracked_change",
                 Boundary::HiddenText => "cuts_hidden_text",
+                Boundary::Hyperlink => "cuts_hyperlink",
+                Boundary::Markup => "cuts_markup",
+                Boundary::Ruby => "cuts_ruby",
+                Boundary::Permission => "cuts_permission_range",
+                Boundary::Break => "cuts_break",
+                Boundary::AlternateContent => "cuts_alternate_content",
+                Boundary::InlineContent => "cuts_inline_content",
             },
             Self::MalformedBlock { .. } => "malformed_block",
         }
@@ -440,6 +478,13 @@ mod tests {
             cut(Boundary::ContentControl),
             cut(Boundary::TrackedChange),
             cut(Boundary::HiddenText),
+            cut(Boundary::Hyperlink),
+            cut(Boundary::Markup),
+            cut(Boundary::Ruby),
+            cut(Boundary::Permission),
+            cut(Boundary::Break),
+            cut(Boundary::AlternateContent),
+            cut(Boundary::InlineContent),
             EditError::MalformedBlock {
                 address: address.clone(),
                 message: String::new(),
@@ -484,6 +529,13 @@ mod tests {
                 "cuts_content_control",
                 "cuts_tracked_change",
                 "cuts_hidden_text",
+                "cuts_hyperlink",
+                "cuts_markup",
+                "cuts_ruby",
+                "cuts_permission_range",
+                "cuts_break",
+                "cuts_alternate_content",
+                "cuts_inline_content",
                 "malformed_block",
                 "stale_revision",
             ]

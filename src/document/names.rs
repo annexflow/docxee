@@ -16,6 +16,32 @@ pub(super) const HIDES_TEXT: [&str; 2] = ["del", "moveFrom"];
 /// Local name of the hidden branch of `mc:AlternateContent`.
 pub(super) const FALLBACK: &str = "Fallback";
 
+/// The character a `w:noBreakHyphen` reads as, and that becomes one when written.
+pub(super) const NO_BREAK_HYPHEN: char = '\u{2011}';
+
+/// Where a complex field is after a `w:fldChar`: its code runs from `begin` to `separate`,
+/// its result from `separate` to `end`. The open fields are a stack, innermost last, of
+/// whether each is in its result; text shows only when every open field is.
+pub(super) fn step_field(fields: &mut Vec<bool>, kind: Option<&str>) {
+    match kind {
+        Some("begin") => fields.push(false),
+        Some("separate") => {
+            if let Some(result) = fields.last_mut() {
+                *result = true;
+            }
+        }
+        Some("end") => {
+            fields.pop();
+        }
+        _ => {}
+    }
+}
+
+/// Whether text at this point is field code, which Word does not show.
+pub(super) fn in_field_code(fields: &[bool]) -> bool {
+    fields.iter().any(|&result| !result)
+}
+
 /// Whether a paragraph's text skips an element: `word` tells whether the element is in
 /// the document's WordprocessingML namespace, `compatibility` whether it is in the markup
 /// compatibility namespace.
@@ -37,6 +63,22 @@ pub(super) struct Names {
     pub(super) tab: NameId,
     pub(super) br: NameId,
     pub(super) cr: NameId,
+    pub(super) no_break_hyphen: NameId,
+    /// The `w:type` and `w:clear` attributes of a break.
+    pub(super) break_type: NameId,
+    pub(super) break_clear: NameId,
+    pub(super) proof_err: NameId,
+    pub(super) last_rendered_page_break: NameId,
+    pub(super) ruby: NameId,
+    pub(super) rt: NameId,
+    pub(super) ruby_base: NameId,
+    pub(super) perm_start: NameId,
+    pub(super) perm_end: NameId,
+    pub(super) comment_reference: NameId,
+    pub(super) del_instr_text: NameId,
+    /// The `w:fldCharType` attribute.
+    pub(super) fld_char_type: NameId,
+    pub(super) alternate_content: NameId,
     pub(super) sdt: NameId,
     pub(super) custom_xml: NameId,
     pub(super) custom_xml_pr: NameId,
@@ -70,6 +112,7 @@ impl Names {
     pub(super) fn new(xot: &mut Xot, w: NamespaceId) -> Self {
         let mc = xot.add_namespace(MC);
         let fallback = xot.add_name_ns(FALLBACK, mc);
+        let alternate_content = xot.add_name_ns("AlternateContent", mc);
         let mut name = |local: &str| xot.add_name_ns(local, w);
         let mut hides_structure: Vec<NameId> = HIDES_STRUCTURE.iter().map(|l| name(l)).collect();
         hides_structure.push(fallback);
@@ -86,6 +129,20 @@ impl Names {
             tab: name("tab"),
             br: name("br"),
             cr: name("cr"),
+            no_break_hyphen: name("noBreakHyphen"),
+            break_type: name("type"),
+            break_clear: name("clear"),
+            proof_err: name("proofErr"),
+            last_rendered_page_break: name("lastRenderedPageBreak"),
+            ruby: name("ruby"),
+            rt: name("rt"),
+            ruby_base: name("rubyBase"),
+            perm_start: name("permStart"),
+            perm_end: name("permEnd"),
+            comment_reference: name("commentReference"),
+            del_instr_text: name("delInstrText"),
+            fld_char_type: name("fldCharType"),
+            alternate_content,
             sdt: name("sdt"),
             custom_xml: name("customXml"),
             custom_xml_pr: name("customXmlPr"),

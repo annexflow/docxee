@@ -6,7 +6,9 @@ use xot::{NameId, Node};
 
 use super::Document;
 use super::address::Address;
-use super::paragraph::{Item, ItemKind, ParagraphTree, Visibility};
+use super::names::NO_BREAK_HYPHEN;
+use super::paragraph::{Item, ItemKind, ParagraphText, ParagraphTree, Visibility};
+use super::search;
 use crate::{Boundary, EditError};
 
 impl Document {
@@ -17,15 +19,21 @@ impl Document {
     /// [`Document::block_text`] shows it; it never spans two paragraphs. It may span
     /// several runs: the new text then goes into the run where the fragment starts and
     /// takes its formatting, and the rest of the fragment is removed from the following
-    /// runs, which keep their other content. A tab or line feed in `replacement` becomes a
-    /// `w:tab` or `w:br` in that run; a carriage return counts as a line feed.
+    /// runs. A tab, line feed or non-breaking hyphen (U+2011) in `replacement` becomes a
+    /// `w:tab`, `w:br` or `w:noBreakHyphen` in that run. In the fragment, the replacement
+    /// and the text searched, a carriage return counts as a line feed. The text around the
+    /// fragment in the elements it touches is kept as written.
     ///
     /// Only the paragraph that holds the fragment is parsed and written anew; every other
     /// byte of the main part stays as it was.
     ///
     /// The edit is refused, and the document left unchanged, when the fragment is empty,
-    /// is absent, occurs more than once (overlapping occurrences count), or would cut a
-    /// [`Boundary`] such as a field or a bookmark.
+    /// is absent, occurs more than once (overlapping occurrences count, as
+    /// [`Document::find`] reports them), or would cut a [`Boundary`]: a field, a bookmark,
+    /// a link, a page break, or anything else between its ends that is not text, such as
+    /// a symbol, a picture or a note reference. Replacing would move such content or lose
+    /// what it is. An edit that would change the paragraph's text anywhere but in the
+    /// fragment is refused as [`EditError::MalformedBlock`].
     ///
     /// ```
     /// # fn run(document: &mut docxee::Document) -> Result<(), Box<dyn std::error::Error>> {
@@ -52,8 +60,8 @@ impl Document {
         replacement: &str,
         journal: &mut Journal,
     ) -> Result<(), EditError> {
-        let fragment = normalize_line_ends(fragment);
-        let replacement = normalize_line_ends(replacement);
+        let fragment = search::line_feeds(fragment);
+        let replacement = search::line_feeds(replacement);
         if fragment.is_empty() {
             return Err(EditError::EmptyFragment);
         }
@@ -67,7 +75,8 @@ impl Document {
 
         let mut hits = Vec::new();
         for id in paragraphs {
-            for start in occurrences(&self.index.paragraphs[id].text, &fragment) {
+            let text = search::line_feeds_in_text(&self.index.paragraphs[id].text);
+            for start in search::occurrences(&text, &fragment) {
                 hits.push((id, start));
             }
         }
@@ -94,6 +103,7 @@ impl Document {
         let visibility = Visibility {
             hiding: &self.hiding,
             table: self.index.paragraphs[id].table,
+            fields: self.index.fields(id),
         };
         let text = tree.text(visibility);
         if text.text.as_str() != &*self.index.paragraphs[id].text {
@@ -112,8 +122,17 @@ impl Document {
                 boundary,
             });
         }
-        let xml = tree.to_xml().map_err(malformed)?;
+        // What the edit must read as: misplaced markup, such as a run's properties after
+        // its first child, could otherwise change the text around the fragment.
+        let end = start + fragment.len();
+        let expected = [&text.text[..start], &*replacement, &text.text[end..]].concat();
         let after = tree.text(visibility);
+        if after.text != expected {
+            return Err(malformed(
+                "the edit would change text outside the fragment".to_owned(),
+            ));
+        }
+        let xml = tree.to_xml().map_err(malformed)?;
         let paragraph = &mut self.index.paragraphs[id];
         let previous_text = std::mem::replace(&mut paragraph.text, after.text.into_boxed_str());
         let previous_hidden = std::mem::replace(&mut paragraph.hidden, after.hidden);
@@ -187,7 +206,7 @@ impl ParagraphTree {
     /// or returns the boundary that the range would cut and changes nothing.
     fn replace(
         &mut self,
-        text: &super::paragraph::ParagraphText,
+        text: &ParagraphText,
         range: std::ops::Range<usize>,
         replacement: &str,
         visibility: Visibility<'_>,
@@ -202,11 +221,12 @@ impl ParagraphTree {
         let (Some(first), Some(last)) = (touched.first(), touched.last()) else {
             unreachable!("a non-empty match covers at least one item");
         };
-        if let Some(boundary) = self.cut_boundary(first.node, last.node, visibility) {
+        if let Some(boundary) = self.cut_boundary(&touched, visibility) {
             return Some(boundary);
         }
 
-        // Items are whole characters, so a match starts and ends inside `w:t` items only.
+        // Items are whole characters, so a match starts and ends inside `w:t` items only,
+        // and what lies around it there is text as written, kept as it is.
         let before = &text.text[first.range.start..start];
         let after = &text.text[end..last.range.end];
         let runs: Vec<Node> = touched
@@ -214,9 +234,9 @@ impl ParagraphTree {
             .filter_map(|item| self.xot.parent(item.node))
             .collect();
         if touched.len() == 1 {
-            self.write_text(first, &format!("{before}{replacement}{after}"));
+            self.write_text(first, joined(before, replacement, after));
         } else {
-            self.write_text(first, &format!("{before}{replacement}"));
+            self.write_text(first, joined(before, replacement, ""));
             for item in &touched[1..touched.len() - 1] {
                 self.detach(item.node);
             }
@@ -232,28 +252,48 @@ impl ParagraphTree {
         None
     }
 
-    /// The first boundary that a fragment from `first` to `last` would cut.
+    /// The first boundary that a fragment over the `touched` items would cut.
     ///
-    /// A fragment cuts a wrapper (simple field, content control, tracked change) when its
-    /// ends sit in different wrappers, and cuts a marker (field character, bookmark or
-    /// comment range end, or the start of any wrapper) when one lies between its ends. It
-    /// cuts hidden text when a hidden run with text lies between its ends: the visible text
-    /// around it would move while the hidden text stays.
-    fn cut_boundary(
-        &self,
-        first: Node,
-        last: Node,
-        visibility: Visibility<'_>,
-    ) -> Option<Boundary> {
+    /// A fragment cuts a break that is more than a line break, and alternate content,
+    /// whose other branch it could not change. It cuts a wrapper (field, content control,
+    /// tracked change, hyperlink, inline markup, ruby) when its ends sit in different
+    /// wrappers. Between its ends it cuts hidden text, which would stay while the visible
+    /// text around it moved; a marker (field character, bookmark, comment, permission
+    /// range, the start of a wrapper); and any other element that is not text, which would
+    /// end up after the new text.
+    fn cut_boundary(&self, touched: &[Item], visibility: Visibility<'_>) -> Option<Boundary> {
+        let (Some(first), Some(last)) = (touched.first(), touched.last()) else {
+            return None;
+        };
+        let (first, last) = (first.node, last.node);
         let paragraph = self.paragraph;
         let names = &self.names;
-        let wrappers: [(Boundary, &[NameId]); 3] = [
+        if touched
+            .iter()
+            .any(|item| item.kind == ItemKind::Break && self.is_special_break(item.node))
+        {
+            return Some(Boundary::Break);
+        }
+        let alternate = [names.alternate_content];
+        if [first, last]
+            .iter()
+            .any(|&node| self.nearest(node, paragraph, &alternate).is_some())
+        {
+            return Some(Boundary::AlternateContent);
+        }
+        let wrappers: [(Boundary, &[NameId]); 6] = [
             (Boundary::Field, &[names.fld_simple]),
             (Boundary::ContentControl, &[names.sdt]),
             (
                 Boundary::TrackedChange,
                 &[names.ins, names.del, names.move_from, names.move_to],
             ),
+            (Boundary::Hyperlink, &[names.hyperlink]),
+            (
+                Boundary::Markup,
+                &[names.smart_tag, names.custom_xml, names.dir, names.bdo],
+            ),
+            (Boundary::Ruby, &[names.rt, names.ruby_base]),
         ];
         for (boundary, kinds) in wrappers {
             if self.nearest(first, paragraph, kinds) != self.nearest(last, paragraph, kinds) {
@@ -276,36 +316,93 @@ impl ParagraphTree {
                 {
                     return Some(Boundary::HiddenText);
                 }
-                self.name(node).and_then(|name| self.marker(name))
+                let name = self.name(node)?;
+                self.marker(name)
+                    .or_else(|| (!self.is_text_markup(name)).then_some(Boundary::InlineContent))
             })
     }
 
     fn marker(&self, name: NameId) -> Option<Boundary> {
         let names = &self.names;
-        if [names.fld_char, names.fld_simple, names.instr_text].contains(&name) {
-            Some(Boundary::Field)
-        } else if [names.bookmark_start, names.bookmark_end].contains(&name) {
-            Some(Boundary::Bookmark)
-        } else if [names.comment_range_start, names.comment_range_end].contains(&name) {
-            Some(Boundary::Comment)
-        } else if name == names.sdt {
-            Some(Boundary::ContentControl)
-        } else if [
-            names.ins,
-            names.del,
-            names.move_from,
-            names.move_to,
-            names.move_from_range_start,
-            names.move_from_range_end,
-            names.move_to_range_start,
-            names.move_to_range_end,
+        let markers: [(Boundary, &[NameId]); 10] = [
+            (
+                Boundary::Field,
+                &[
+                    names.fld_char,
+                    names.fld_simple,
+                    names.instr_text,
+                    names.del_instr_text,
+                ],
+            ),
+            (
+                Boundary::Bookmark,
+                &[names.bookmark_start, names.bookmark_end],
+            ),
+            (
+                Boundary::Comment,
+                &[
+                    names.comment_range_start,
+                    names.comment_range_end,
+                    names.comment_reference,
+                ],
+            ),
+            (Boundary::ContentControl, &[names.sdt]),
+            (
+                Boundary::TrackedChange,
+                &[
+                    names.ins,
+                    names.del,
+                    names.move_from,
+                    names.move_to,
+                    names.move_from_range_start,
+                    names.move_from_range_end,
+                    names.move_to_range_start,
+                    names.move_to_range_end,
+                ],
+            ),
+            (Boundary::Hyperlink, &[names.hyperlink]),
+            (
+                Boundary::Markup,
+                &[names.smart_tag, names.custom_xml, names.dir, names.bdo],
+            ),
+            (Boundary::Ruby, &[names.ruby, names.rt, names.ruby_base]),
+            (Boundary::Permission, &[names.perm_start, names.perm_end]),
+            (Boundary::AlternateContent, &[names.alternate_content]),
+        ];
+        markers
+            .into_iter()
+            .find(|(_, kinds)| kinds.contains(&name))
+            .map(|(boundary, _)| boundary)
+    }
+
+    /// Whether an element between a fragment's ends is part of its text: a run, its
+    /// properties, a text item, or a proofing or layout mark that Word rewrites anyway.
+    fn is_text_markup(&self, name: NameId) -> bool {
+        let names = &self.names;
+        [
+            names.r,
+            names.r_pr,
+            names.t,
+            names.tab,
+            names.br,
+            names.cr,
+            names.no_break_hyphen,
+            names.proof_err,
+            names.last_rendered_page_break,
         ]
         .contains(&name)
-        {
-            Some(Boundary::TrackedChange)
-        } else {
-            None
+    }
+
+    /// Whether a `w:br` is more than a line break: a page or column break, or one that
+    /// clears floating objects. Written anew it would be a plain `w:br`.
+    fn is_special_break(&self, node: Node) -> bool {
+        let names = &self.names;
+        if self.name(node) != Some(names.br) {
+            return false;
         }
+        let value = |attribute| self.xot.get_attribute(node, attribute);
+        value(names.break_type).is_some_and(|kind| kind != "textWrapping")
+            || value(names.break_clear).is_some_and(|clear| clear != "none")
     }
 
     /// The closest ancestor of `node` below `paragraph` whose name is one of `kinds`.
@@ -319,28 +416,27 @@ impl ParagraphTree {
             })
     }
 
-    /// Puts `text` where `item` is, inside the same run. A `w:t` item is reused when the
-    /// text starts with ordinary characters; otherwise new elements go before it and the
-    /// item is removed.
-    fn write_text(&mut self, item: &Item, text: &str) {
-        let pieces = pieces(text);
-        let reuse = item.kind == ItemKind::Text && matches!(pieces.first(), Some(Piece::Text(_)));
+    /// Puts `pieces` where `item` is, inside the same run. A `w:t` item is reused when the
+    /// pieces start with text; otherwise new elements go before it and the item is removed.
+    fn write_text(&mut self, item: &Item, pieces: Vec<Piece>) {
+        let mut pieces = pieces.into_iter().peekable();
+        let reuse = item.kind == ItemKind::Text && matches!(pieces.peek(), Some(Piece::Text(_)));
         if reuse {
-            let Some(Piece::Text(head)) = pieces.first() else {
+            let Some(Piece::Text(head)) = pieces.next() else {
                 unreachable!("checked above");
             };
-            self.set_element_text(item.node, head);
+            self.set_element_text(item.node, &head);
             let mut previous = item.node;
-            for piece in &pieces[1..] {
-                let node = self.new_piece(piece);
+            for piece in pieces {
+                let node = self.new_piece(&piece);
                 self.xot
                     .insert_after(previous, node)
                     .expect("a run child accepts a sibling");
                 previous = node;
             }
         } else {
-            for piece in &pieces {
-                let node = self.new_piece(piece);
+            for piece in pieces {
+                let node = self.new_piece(&piece);
                 self.xot
                     .insert_before(item.node, node)
                     .expect("a run child accepts a sibling");
@@ -358,11 +454,13 @@ impl ParagraphTree {
             }
             Piece::Tab => self.xot.new_element(self.names.tab),
             Piece::Break => self.xot.new_element(self.names.br),
+            Piece::NoBreakHyphen => self.xot.new_element(self.names.no_break_hyphen),
         }
     }
 
     /// Replaces the content of a `w:t` with `text`, marking it to preserve spaces when
-    /// Word would otherwise trim or collapse them.
+    /// Word would otherwise trim or collapse them: white space at either end, or two
+    /// spaces in a row.
     fn set_element_text(&mut self, element: Node, text: &str) {
         let xot = &mut self.xot;
         let children: Vec<Node> = xot.children(element).collect();
@@ -374,8 +472,10 @@ impl ParagraphTree {
             let node = xot.new_text(text);
             xot.append(element, node).expect("a w:t accepts text");
         }
-        let needs_preserve = text.starts_with(' ') || text.ends_with(' ') || text.contains("  ");
-        if needs_preserve && xot.get_attribute(element, self.names.xml_space).is_none() {
+        let space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r');
+        let needs_preserve =
+            text.starts_with(space) || text.ends_with(space) || text.contains("  ");
+        if needs_preserve && xot.get_attribute(element, self.names.xml_space) != Some("preserve") {
             xot.set_attribute(element, self.names.xml_space, "preserve");
         }
     }
@@ -429,10 +529,12 @@ impl ParagraphTree {
     }
 }
 
-enum Piece<'a> {
-    Text(&'a str),
+/// What a replacement writes into a run.
+enum Piece {
+    Text(String),
     Tab,
     Break,
+    NoBreakHyphen,
 }
 
 /// Reads and drops exactly `count` bytes.
@@ -444,41 +546,36 @@ pub(super) fn skip(input: &mut dyn Read, count: u64) -> io::Result<()> {
     Ok(())
 }
 
-/// Splits text into runs of ordinary characters, tabs and line feeds.
-fn pieces(text: &str) -> Vec<Piece<'_>> {
-    let mut pieces = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find(['\t', '\n']) {
-        if at > 0 {
-            pieces.push(Piece::Text(&rest[..at]));
+/// The pieces of a `w:t` cut around a fragment: `before` and `after` as they were written,
+/// so that a tab or line feed there stays a character, and `replacement` in between with
+/// its tabs, line feeds and non-breaking hyphens as elements. Neighbouring text is one
+/// piece.
+fn joined(before: &str, replacement: &str, after: &str) -> Vec<Piece> {
+    fn push_text(pieces: &mut Vec<Piece>, text: &str) {
+        if text.is_empty() {
+            return;
         }
-        pieces.push(if rest.as_bytes()[at] == b'\t' {
-            Piece::Tab
-        } else {
-            Piece::Break
+        match pieces.last_mut() {
+            Some(Piece::Text(last)) => last.push_str(text),
+            _ => pieces.push(Piece::Text(text.to_owned())),
+        }
+    }
+    let mut pieces = Vec::new();
+    push_text(&mut pieces, before);
+    let mut rest = replacement;
+    while let Some(at) = rest.find(['\t', '\n', NO_BREAK_HYPHEN]) {
+        push_text(&mut pieces, &rest[..at]);
+        let character = rest[at..].chars().next().expect("found at a character");
+        pieces.push(match character {
+            '\t' => Piece::Tab,
+            '\n' => Piece::Break,
+            _ => Piece::NoBreakHyphen,
         });
-        rest = &rest[at + 1..];
+        rest = &rest[at + character.len_utf8()..];
     }
-    if !rest.is_empty() {
-        pieces.push(Piece::Text(rest));
-    }
+    push_text(&mut pieces, rest);
+    push_text(&mut pieces, after);
     pieces
-}
-
-/// Start offsets of every occurrence of `fragment` in `text`, overlapping ones included.
-fn occurrences(text: &str, fragment: &str) -> Vec<usize> {
-    let mut found = Vec::new();
-    let mut from = 0;
-    while let Some(at) = text[from..].find(fragment) {
-        let start = from + at;
-        found.push(start);
-        from = start + text[start..].chars().next().map_or(1, char::len_utf8);
-    }
-    found
-}
-
-fn normalize_line_ends(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 /// Refuses characters outside the XML 1.0 `Char` production.
@@ -495,13 +592,6 @@ fn check_characters(text: &str) -> Result<(), EditError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn overlapping_occurrences_count() {
-        assert_eq!(occurrences("aaa", "aa"), [0, 1]);
-        assert_eq!(occurrences("ёжёж", "ёж"), [0, 4]);
-        assert!(occurrences("abc", "d").is_empty());
-    }
 
     #[test]
     fn control_characters_and_noncharacters_are_refused() {

@@ -6,5 +6,6 @@ mod blocks;
 mod compare;
 mod fixture;
 mod hidden;
+mod inline;
 mod replace;
 mod roundtrip;
