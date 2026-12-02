@@ -4,9 +4,11 @@
 mod address;
 mod batch;
 mod blocks;
+mod edit;
 mod index;
 mod names;
 mod paragraph;
+mod parts;
 mod replace;
 mod search;
 mod styles;
@@ -21,6 +23,7 @@ use quick_xml::events::{BytesStart, Event};
 use self::index::{Index, IndexError};
 use self::styles::Hiding;
 use crate::error::ArchiveError;
+use crate::package::Content;
 use crate::xml::{ScanError, Scanned, Scanner, Space, skip_byte_order_mark};
 use crate::{Limits, OpenError, Package, SaveError, XmlError};
 
@@ -38,7 +41,7 @@ const PACKAGE_RELATIONSHIPS: &str = "_rels/.rels";
 /// tree of the document nor the decompressed part is kept; an edit streams out and parses
 /// only the paragraph it changes. [`Document::save`] writes the main part anew only if an
 /// edit changed it, as the original bytes with the edited paragraphs spliced in, and
-/// copies every other part from the source archive.
+/// copies every part no edit changed from the source archive.
 ///
 /// ```
 /// # fn run(bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
@@ -57,10 +60,19 @@ pub struct Document {
     index: Index,
     /// XML of edited paragraphs by paragraph index, in document order.
     edits: BTreeMap<usize, String>,
+    /// Bytes of parts other than the main part that edits replaced or added, by the name
+    /// the archive spells them with, or the name they were added under.
+    parts: BTreeMap<String, Vec<u8>>,
     /// Number of applied edits and batches; see [`Revision`].
     revision: u64,
     /// Which styles hide text.
     hiding: Hiding,
+    /// The limits the document was opened with, which an edit keeps it within.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "read by part edits, which no edit uses yet")
+    )]
+    limits: Limits,
 }
 
 impl Document {
@@ -114,14 +126,16 @@ impl Document {
             main,
             index,
             edits: BTreeMap::new(),
+            parts: BTreeMap::new(),
             revision: 0,
             hiding,
+            limits: *limits,
         })
     }
 
     /// The package the document was opened from, with every part as it was read.
     ///
-    /// Edits live in the document; the main part here keeps its original bytes until
+    /// Edits live in the document; every part here keeps its original bytes until
     /// [`Document::save`] writes a new package.
     pub fn package(&self) -> &Package {
         &self.package
@@ -134,25 +148,32 @@ impl Document {
 
     /// Whether an edit has changed the document since it was opened.
     pub fn is_edited(&self) -> bool {
-        !self.edits.is_empty()
+        !self.edits.is_empty() || !self.parts.is_empty()
     }
 
     /// Writes the document as DOCX bytes.
     ///
     /// Without edits every part, the main part included, is copied from the source
     /// archive. After an edit the main part is written as its original bytes with the
-    /// edited paragraphs in place of the old ones; the rest is copied without
-    /// recompression.
+    /// edited paragraphs in place of the old ones, a part an edit changed is written in
+    /// its place, and a part an edit added comes after the last one. The rest is copied
+    /// without recompression.
     pub fn save(&self) -> Result<Vec<u8>, SaveError> {
-        if self.edits.is_empty() {
-            return self.package.save();
-        }
-        self.package
-            .save_replacing(&self.main, |out: &mut dyn Write| {
+        let mut parts = Vec::with_capacity(self.parts.len() + 1);
+        if !self.edits.is_empty() {
+            let main = Box::new(|out: &mut dyn Write| {
                 self.package
                     .stream_part(&self.main, |input| self.splice(input, out))
                     .map_err(io::Error::other)
-            })
+            });
+            parts.push((self.main.as_str(), Content::Stream(main)));
+        }
+        parts.extend(
+            self.parts
+                .iter()
+                .map(|(name, bytes)| (name.as_str(), Content::Bytes(bytes))),
+        );
+        self.package.save_with(parts)
     }
 
     /// Copies the original main part from `input` to `out`, writing each edited paragraph
@@ -162,7 +183,7 @@ impl Document {
         for (&id, xml) in &self.edits {
             let range = &self.index.paragraphs[id].range;
             copy_exact(input, out, (range.start - position) as u64)?;
-            replace::skip(input, range.len() as u64)?;
+            edit::skip(input, range.len() as u64)?;
             out.write_all(xml.as_bytes())?;
             position = range.end;
         }
@@ -177,6 +198,7 @@ impl fmt::Debug for Document {
             .field("main", &self.main)
             .field("paragraphs", &self.index.paragraphs.len())
             .field("edited_paragraphs", &self.edits.len())
+            .field("edited_parts", &self.parts.len())
             .finish_non_exhaustive()
     }
 }

@@ -1,11 +1,10 @@
 //! Replacing a fragment of text inside a block.
 
-use std::io::{self, Read};
-
 use xot::{NameId, Node};
 
 use super::Document;
 use super::address::Address;
+use super::edit::Journal;
 use super::names::NO_BREAK_HYPHEN;
 use super::paragraph::{Item, ItemKind, ParagraphText, ParagraphTree, Visibility};
 use super::search;
@@ -46,9 +45,9 @@ impl Document {
         fragment: &str,
         replacement: &str,
     ) -> Result<(), EditError> {
-        self.replace_recorded(address, fragment, replacement, &mut Vec::new())?;
-        self.revision += 1;
-        Ok(())
+        self.run_alone(|document, journal| {
+            document.replace_recorded(address, fragment, replacement, journal)
+        })
     }
 
     /// Replaces a fragment as [`Document::replace_text`] does, recording in `journal` what
@@ -95,110 +94,22 @@ impl Document {
             }
         };
 
-        let malformed = |message: String| EditError::MalformedBlock {
-            address: address.clone(),
-            message,
-        };
-        let mut tree = self.paragraph_tree(id).map_err(malformed)?;
-        let visibility = Visibility {
-            hiding: &self.hiding,
-            table: self.index.paragraphs[id].table,
-            fields: self.index.fields(id),
-        };
-        let text = tree.text(visibility);
-        if text.text.as_str() != &*self.index.paragraphs[id].text {
-            return Err(malformed(
-                "the paragraph reads differently as a tree than while streaming".to_owned(),
-            ));
-        }
-        if let Some(boundary) = tree.replace(
-            &text,
-            start..start + fragment.len(),
-            &replacement,
-            visibility,
-        ) {
-            return Err(EditError::CutsBoundary {
-                address: address.clone(),
-                boundary,
-            });
-        }
-        // What the edit must read as: misplaced markup, such as a run's properties after
-        // its first child, could otherwise change the text around the fragment.
-        let end = start + fragment.len();
-        let expected = [&text.text[..start], &*replacement, &text.text[end..]].concat();
-        let after = tree.text(visibility);
-        if after.text != expected {
-            return Err(malformed(
-                "the edit would change text outside the fragment".to_owned(),
-            ));
-        }
-        let xml = tree.to_xml().map_err(malformed)?;
-        let paragraph = &mut self.index.paragraphs[id];
-        let previous_text = std::mem::replace(&mut paragraph.text, after.text.into_boxed_str());
-        let previous_hidden = std::mem::replace(&mut paragraph.hidden, after.hidden);
-        let previous_xml = self.edits.insert(id, xml);
-        journal.push(Overwritten {
-            paragraph: id,
-            text: previous_text,
-            hidden: previous_hidden,
-            xml: previous_xml,
-        });
-        Ok(())
-    }
-
-    /// Undoes recorded edits, latest first.
-    pub(super) fn undo(&mut self, journal: Journal) {
-        for overwritten in journal.into_iter().rev() {
-            let paragraph = &mut self.index.paragraphs[overwritten.paragraph];
-            paragraph.text = overwritten.text;
-            paragraph.hidden = overwritten.hidden;
-            match overwritten.xml {
-                Some(xml) => self.edits.insert(overwritten.paragraph, xml),
-                None => self.edits.remove(&overwritten.paragraph),
-            };
-        }
-    }
-
-    /// The current XML of a paragraph parsed as a tree: the edited XML, or the original
-    /// bytes streamed out of the package.
-    fn paragraph_tree(&self, id: usize) -> Result<ParagraphTree, String> {
-        let paragraph = &self.index.paragraphs[id];
-        let original;
-        let xml = match self.edits.get(&id) {
-            Some(xml) => xml.as_str(),
-            None => {
-                original = self.original_bytes(paragraph.range.clone())?;
-                &original
+        let range = start..start + fragment.len();
+        self.edit_paragraph(address, id, journal, |tree, text, visibility| {
+            if let Some(boundary) = tree.replace(text, range.clone(), &replacement, visibility) {
+                return Err(EditError::CutsBoundary {
+                    address: address.clone(),
+                    boundary,
+                });
             }
-        };
-        ParagraphTree::parse(xml, &self.index.bindings(paragraph.scope), self.index.word)
+            Ok([
+                &text.text[..range.start],
+                &*replacement,
+                &text.text[range.end..],
+            ]
+            .concat())
+        })
     }
-
-    /// Bytes of the original main part in `range`, streamed without keeping the rest.
-    fn original_bytes(&self, range: std::ops::Range<usize>) -> Result<String, String> {
-        let bytes = self
-            .package
-            .stream_part(&self.main, |input| {
-                skip(input, range.start as u64)?;
-                let mut bytes = vec![0; range.len()];
-                input.read_exact(&mut bytes)?;
-                Ok(bytes)
-            })
-            .map_err(|error| error.to_string())?;
-        String::from_utf8(bytes).map_err(|error| error.to_string())
-    }
-}
-
-/// What successful edits overwrote, in the order they ran.
-pub(super) type Journal = Vec<Overwritten>;
-
-/// The state of one paragraph before an edit changed it.
-pub(super) struct Overwritten {
-    paragraph: usize,
-    text: Box<str>,
-    hidden: bool,
-    /// The paragraph's edited XML before the edit, if an earlier edit had changed it.
-    xml: Option<String>,
 }
 
 impl ParagraphTree {
@@ -535,15 +446,6 @@ enum Piece {
     Tab,
     Break,
     NoBreakHyphen,
-}
-
-/// Reads and drops exactly `count` bytes.
-pub(super) fn skip(input: &mut dyn Read, count: u64) -> io::Result<()> {
-    let skipped = io::copy(&mut input.take(count), &mut io::sink())?;
-    if skipped != count {
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
-    Ok(())
 }
 
 /// The pieces of a `w:t` cut around a fragment: `before` and `after` as they were written,

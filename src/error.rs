@@ -259,6 +259,18 @@ pub enum EditError {
         /// What the tree parser reported.
         message: String,
     },
+    /// A part the edit has to read or write cannot be used: the package lacks it or it
+    /// does not decompress, it is the main part, which is edited by paragraph and never
+    /// whole, or writing it would break one of the [`Limits`](crate::Limits) the document was opened
+    /// with, so that the saved file would not open again.
+    #[error("part {name} cannot be used by the edit: {message}")]
+    #[non_exhaustive]
+    UnusablePart {
+        /// Name of the part.
+        name: String,
+        /// Why it cannot be used.
+        message: String,
+    },
 }
 
 /// Why a batch of edits was refused. A refused batch leaves the document unchanged.
@@ -441,6 +453,7 @@ impl EditError {
                 Boundary::InlineContent => "cuts_inline_content",
             },
             Self::MalformedBlock { .. } => "malformed_block",
+            Self::UnusablePart { .. } => "unusable_part",
         }
     }
 
@@ -453,7 +466,7 @@ impl EditError {
             | Self::FragmentAmbiguous { address, .. }
             | Self::CutsBoundary { address, .. }
             | Self::MalformedBlock { address, .. } => Some(address),
-            Self::EmptyFragment | Self::InvalidCharacter { .. } => None,
+            Self::EmptyFragment | Self::InvalidCharacter { .. } | Self::UnusablePart { .. } => None,
         }
     }
 }
@@ -667,6 +680,10 @@ mod tests {
             address: address(),
             message: String::new(),
         });
+        all.push(EditError::UnusablePart {
+            name: String::new(),
+            message: String::new(),
+        });
         for error in &all {
             match error {
                 EditError::NoSuchBlock { .. }
@@ -675,7 +692,8 @@ mod tests {
                 | EditError::FragmentNotFound { .. }
                 | EditError::FragmentAmbiguous { .. }
                 | EditError::CutsBoundary { .. }
-                | EditError::MalformedBlock { .. } => {}
+                | EditError::MalformedBlock { .. }
+                | EditError::UnusablePart { .. } => {}
             }
         }
         all
@@ -750,6 +768,7 @@ mod tests {
                 "cuts_alternate_content",
                 "cuts_inline_content",
                 "malformed_block",
+                "unusable_part",
                 "stale_revision",
                 "invalid_address",
             ]
