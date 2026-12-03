@@ -7,13 +7,15 @@
 //! ```
 //!
 //! For every phase it prints the wall time, the peak heap above what was held when the
-//! phase started, and the heap the phase leaves held. Synthetic documents carry a
+//! phase started, and the heap the phase leaves held. Before opening the document, it
+//! extracts its text without opening it, into a string (`extract`) and into a writer that
+//! discards it (`to sink`), which is the pass alone. Synthetic documents carry a
 //! 16 MiB incompressible image part next to the main part, as scanned contracts do. With
 //! the `markdown` feature it also writes new documents from Markdown as long as the
 //! default limit allows, inserts the same texts into a document, and applies batches of
 //! insertions that each add a link.
 
-use std::io::{Cursor, Write};
+use std::io::{self, Cursor, Write};
 use std::time::Instant;
 
 use docxee::{BlockKind, Document, Limits};
@@ -54,6 +56,14 @@ fn measure(name: &str, bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>>
         .with_max_part_bytes(1 << 30)
         .with_max_total_bytes(1 << 30);
 
+    let mut text = String::new();
+    phase("extract", || {
+        docxee::extract_text_to_string(&bytes, &limits, &mut text)
+    })?;
+    phase("to sink", || {
+        docxee::extract_text(&bytes, &limits, io::sink())
+    })?;
+    drop(text);
     // The caller hands its buffer over, as a service that has just downloaded it would.
     let input = bytes.clone();
     let mut document = phase("open", || Document::open_with_limits(input, &limits))?;

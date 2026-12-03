@@ -75,6 +75,59 @@ runs on different days differ by a few per cent:
 
 A tree takes about fifteen times the XML it holds, and its arena doubles as it grows.
 
+### Text extraction
+
+Measured on 2026-12-03 on the same machine and with the same command, on the same
+documents: `extract_text_to_string` into an empty string, `extract_text` into
+`io::sink()`, which measures the pass alone, and, for comparison, `Document::open`
+followed by `text()`. The figures are the middle of three runs, which differed by about
+5%, taken after the pass came to read rows with the index's `RowReader`. Neither the
+extraction nor opening counts the archive, but opening takes it as a `Vec<u8>`, which a
+caller holding borrowed bytes copies first; extraction borrows it.
+
+| Paragraphs | Into a string | Held after | Into a sink | Open, then `text()` | Held after |
+|---:|---|---:|---|---|---:|
+| 1,000 | 2 ms, peak 0.5 MiB | 0.2 MiB | 2 ms, peak 0.1 MiB | 2 ms, peak 0.4 MiB | 0.3 MiB |
+| 10,000 | 21 ms, peak 2.8 MiB | 1.8 MiB | 21 ms, peak 0.1 MiB | 21 ms, peak 3.6 MiB | 3.5 MiB |
+| 50,000 | 103 ms, peak 10.9 MiB | 7.2 MiB | 102 ms, peak 0.1 MiB | 104 ms, peak 17.7 MiB | 17.2 MiB |
+
+The pass takes as long as opening: both are dominated by scanning the XML. What it saves is
+memory. Into a sink it holds the archive directory, the read buffers, the decompressor, one
+paragraph and a few words for each open table, 0.1 MiB at each of these sizes; into a
+string, also the string, which peaks as it grows. Opening holds the index, whose text is
+most of it, and `text()` then builds the text again beside it. Measured back to back against
+the version before extraction, opening the 50,000-paragraph document did not change
+measurably.
+
+What the pass holds does not grow with the length of the document. It grows, as
+opening's does, with the terms below. Each was measured on 2026-12-03 as the smallest
+allocation cap, found by bisection, under which extracting a document built to stress
+it into a sink succeeds:
+
+- **The styles part**, about eight times its decompressed size, as every style is kept
+  for what it hides: two million empty styles, a 52 MB part, need 409 MiB, and a
+  million, 26 MB, need 203 MiB.
+- **The relationships part of the main part**, about its decompressed size, as it is
+  read whole: a million relationships, a 64 MB part, need 61 MiB.
+- **The largest XML event of the main part**, about twice its size, as the scanner reads
+  each event whole: a 4 MiB comment in the body needs 8.1 MiB, and so do 4 MiB of
+  whitespace, a processing instruction or an attribute of a `w:sectPr`. A 4 MiB value
+  of `w:gridSpan` needs the same, as the pass reads it where the scanner holds it.
+- **The longest paragraph**, whose text the pass holds besides: 4 MiB of text in one
+  paragraph needs 12.1 MiB.
+- **The complex fields open at once**, a byte each: a paragraph of 1.5 million field
+  starts, a 341 KB archive, needs 2.1 MiB, as its list of open fields grows to 2 MiB.
+
+The pass caps none of them beyond the limits on part sizes: they cost extraction what
+they cost opening.
+
+The text is at most seven times the main part: a row writes at most 63 empty cells, and
+only where they keep a later cell in its column or make the first row as wide as the
+table. The most a byte of markup writes is a table of one row
+whose only content is a `w:gridAfter` of 63, 6.8 times its markup; ADR 0009 counts the
+rest. Why extraction is a pass of its own is in
+[ADR 0009](adr/0009-streaming-text-extraction.md).
+
 ### New documents from Markdown
 
 Measured on 2026-12-03 on the same machine with
@@ -184,6 +237,13 @@ on parts, 4,096, holds a batch to about 4,000 pictures, since each adds one.
   thousand insertions after one paragraph within the deadline. It applies a batch of three
   thousand insertions of a link each within the budget of an open; writing the
   relationships part whole for each, and keeping every version for undo, held 0.7 GiB.
+- The same suite extracts text under a cap of half a mebibyte: a document of 10,000
+  paragraphs and 200 tables, a main part over three mebibytes, a row of a hundred
+  thousand cells, and tables nested sixty-four deep. Holding the main part, an index of
+  it or a row would abort it. The shortest markup for each way of asking for empty
+  cells, in the default namespace, and text made only of line feeds are extracted under
+  a writer that refuses more than seven times the markup, and every hostile package
+  opening refuses is refused with the same error.
 - `cargo run --release --example measure` reproduces the tables above (the Markdown ones
   with `--features markdown`), and `cargo run --release --example measure -- file.docx`
   measures one real document.

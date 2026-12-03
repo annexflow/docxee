@@ -15,6 +15,9 @@
 //!   [`Document::replace_picture`] swaps the file behind a picture.
 //! - With the `markdown` feature, `Document::from_markdown` writes a new document from
 //!   Markdown.
+//! - [`extract_text`] writes the text of a document, its tables as Markdown rows, as it
+//!   reads the main part, without opening a [`Document`]: for search indexes and language
+//!   models.
 //!
 //! Every error a call returns has a stable [`code`](EditError::code), such as
 //! `fragment_ambiguous`, for a program to branch on, and a message that is complete on its
@@ -41,11 +44,13 @@ mod xml;
 #[cfg(feature = "markdown")]
 pub use document::Position;
 pub use document::{
-    Address, Block, BlockKind, Blocks, Document, Edit, Format, GridPlace, Match, Matches,
-    ParagraphStyle, ParseAddressError, Picture, Revision,
+    Address, Block, BlockKind, Blocks, Document, Edit, Extracted, Format, GridPlace, Match,
+    Matches, ParagraphStyle, ParseAddressError, Picture, Revision, extract_text,
+    extract_text_to_string,
 };
 pub use error::{
-    ArchiveError, BatchError, Boundary, EditError, OpenError, ReadError, SaveError, XmlError,
+    ArchiveError, BatchError, Boundary, EditError, ExtractError, OpenError, ReadError, SaveError,
+    XmlError,
 };
 pub use limits::Limits;
 pub use package::{Package, PartNames};

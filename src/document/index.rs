@@ -280,7 +280,7 @@ impl Index {
 
 /// What the children of an element mean.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Context {
+pub(super) enum Context {
     Document,
     Container,
     Table,
@@ -298,7 +298,7 @@ enum Context {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Holds {
+pub(super) enum Holds {
     Blocks,
     Rows,
     Cells,
@@ -309,7 +309,7 @@ type ScopeKey = (usize, Vec<(Box<str>, Box<str>)>);
 
 /// What closing an element completes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Completes {
+pub(super) enum Completes {
     Nothing,
     Body,
     Table,
@@ -335,18 +335,21 @@ enum Partial {
 
 /// The WordprocessingML elements that shape the block structure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Name {
+pub(super) enum Name {
     Document,
     Body,
     P,
     Tbl,
     TblPr,
     TblStyle,
+    TblGrid,
+    GridCol,
     Tr,
     TrPr,
     Tc,
     TcPr,
     GridBefore,
+    GridAfter,
     GridSpan,
     VMerge,
     Sdt,
@@ -356,7 +359,7 @@ enum Name {
 }
 
 impl Name {
-    fn of(local: &str) -> Self {
+    pub(super) fn of(local: &str) -> Self {
         match local {
             "document" => Self::Document,
             "body" => Self::Body,
@@ -364,11 +367,14 @@ impl Name {
             "tbl" => Self::Tbl,
             "tblPr" => Self::TblPr,
             "tblStyle" => Self::TblStyle,
+            "tblGrid" => Self::TblGrid,
+            "gridCol" => Self::GridCol,
             "tr" => Self::Tr,
             "trPr" => Self::TrPr,
             "tc" => Self::Tc,
             "tcPr" => Self::TcPr,
             "gridBefore" => Self::GridBefore,
+            "gridAfter" => Self::GridAfter,
             "gridSpan" => Self::GridSpan,
             "vMerge" => Self::VMerge,
             "sdt" => Self::Sdt,
@@ -394,7 +400,7 @@ struct Opened {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Role {
+pub(super) enum Role {
     /// `w:pPr` as the first child of the paragraph: its `w:pStyle` names the paragraph
     /// style.
     ParagraphProperties,
@@ -789,87 +795,19 @@ impl<R: BufRead> Builder<'_, R> {
     }
 
     /// Reads a paragraph up to its end tag and returns its text, and whether it has hidden
-    /// text: `w:t` content, `w:tab` as a tab, `w:br` or `w:cr` as a line feed and
-    /// `w:noBreakHyphen` as [`names::NO_BREAK_HYPHEN`], for children of runs that belong to
-    /// the paragraph, are not hidden and are not field code, skipping subtrees that
-    /// [`names::hides_text`] names. `table` is what the surrounding table's style sets.
+    /// text; see [`ParagraphReader::read`]. `table` is what the surrounding table's style
+    /// sets.
     fn paragraph_text(&mut self, table: Option<bool>) -> Result<(Box<str>, bool), ScanError> {
-        let mut reader = ParagraphReader {
-            word: self.word,
-            hiding: self.hiding,
-            text: &mut self.text,
-            roles: &mut self.roles,
-            fields: &mut self.fields,
+        let mut reader = ParagraphReader::new(
+            self.word,
+            self.hiding,
+            &mut self.text,
+            &mut self.roles,
+            &mut self.fields,
             table,
-            paragraph_style: None,
-            started: false,
-            hidden: false,
-        };
-        reader.text.clear();
-        reader.roles.clear();
-        let mut skipped = 0usize;
-        loop {
-            let Scanned {
-                space,
-                event,
-                namespaces,
-                ..
-            } = self.scanner.next()?;
-            let in_text = if skipped == 0 {
-                match reader.roles.last() {
-                    Some(Role::Text { hidden }) => Some(*hidden),
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            // Drawings are skipped for their text, but not for their ids.
-            if let Event::Start(ref element) | Event::Empty(ref element) = event
-                && let Some(id) = drawing_id(element)
-            {
-                self.drawing_ids = self.drawing_ids.max(id);
-            }
-            match event {
-                Event::Start(element) => {
-                    if skipped > 0 {
-                        skipped += 1;
-                    } else {
-                        match reader.open(space, &element, namespaces) {
-                            Some(role) => reader.roles.push(role),
-                            None => skipped = 1,
-                        }
-                    }
-                }
-                Event::Empty(element) => {
-                    if skipped == 0 {
-                        reader.open(space, &element, namespaces);
-                    }
-                }
-                Event::End(_) => {
-                    if skipped > 0 {
-                        skipped -= 1;
-                    } else if reader.roles.pop().is_none() {
-                        return Ok((reader.text.as_str().into(), reader.hidden));
-                    }
-                }
-                Event::Text(chunk) => match in_text {
-                    Some(false) => reader.text.push_str(&chunk.xml10_content()),
-                    Some(true) => reader.hidden |= !chunk.is_empty(),
-                    None => {}
-                },
-                Event::CData(chunk) => match in_text {
-                    Some(false) => reader.text.push_str(&chunk),
-                    Some(true) => reader.hidden |= !chunk.is_empty(),
-                    None => {}
-                },
-                Event::GeneralRef(reference) => match in_text {
-                    Some(false) => reader.text.push(reference_char(&reference)?),
-                    Some(true) => reader.hidden = true,
-                    None => {}
-                },
-                _ => {}
-            }
-        }
+        );
+        let hidden = reader.read(&mut self.scanner, &mut self.drawing_ids)?;
+        Ok((reader.text.as_str().into(), hidden))
     }
 }
 
@@ -881,7 +819,7 @@ struct OpenTable {
 }
 
 /// State of the paragraph being read.
-struct ParagraphReader<'a> {
+pub(super) struct ParagraphReader<'a> {
     word: Option<Space>,
     hiding: &'a Hiding,
     text: &'a mut String,
@@ -899,7 +837,109 @@ struct ParagraphReader<'a> {
     hidden: bool,
 }
 
-impl ParagraphReader<'_> {
+impl<'a> ParagraphReader<'a> {
+    /// A reader of the paragraph whose start tag the scanner has just read, which appends
+    /// its text to `text` and keeps its open elements in `roles`, both emptied first, and
+    /// steps `fields`, the complex fields open where it starts, through its field
+    /// characters. `table` is what the style of the table around it sets.
+    pub(super) fn new(
+        word: Option<Space>,
+        hiding: &'a Hiding,
+        text: &'a mut String,
+        roles: &'a mut Vec<Role>,
+        fields: &'a mut OpenFields<FieldStates>,
+        table: Option<bool>,
+    ) -> Self {
+        text.clear();
+        roles.clear();
+        Self {
+            word,
+            hiding,
+            text,
+            roles,
+            fields,
+            table,
+            paragraph_style: None,
+            started: false,
+            hidden: false,
+        }
+    }
+
+    /// Reads the paragraph up to its end tag: `w:t` content, `w:tab` as a tab, `w:br` or
+    /// `w:cr` as a line feed and `w:noBreakHyphen` as [`names::NO_BREAK_HYPHEN`], for
+    /// children of runs that belong to the paragraph, are not hidden and are not field
+    /// code, skipping subtrees that [`names::hides_text`] names. Returns whether hidden
+    /// text was left out, and raises `drawing_ids` to the largest drawing id inside.
+    pub(super) fn read<R: BufRead>(
+        &mut self,
+        scanner: &mut Scanner<R>,
+        drawing_ids: &mut u64,
+    ) -> Result<bool, ScanError> {
+        let mut skipped = 0usize;
+        loop {
+            let Scanned {
+                space,
+                event,
+                namespaces,
+                ..
+            } = scanner.next()?;
+            let in_text = if skipped == 0 {
+                match self.roles.last() {
+                    Some(Role::Text { hidden }) => Some(*hidden),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            // Drawings are skipped for their text, but not for their ids.
+            if let Event::Start(ref element) | Event::Empty(ref element) = event
+                && let Some(id) = drawing_id(element)
+            {
+                *drawing_ids = (*drawing_ids).max(id);
+            }
+            match event {
+                Event::Start(element) => {
+                    if skipped > 0 {
+                        skipped += 1;
+                    } else {
+                        match self.open(space, &element, namespaces) {
+                            Some(role) => self.roles.push(role),
+                            None => skipped = 1,
+                        }
+                    }
+                }
+                Event::Empty(element) => {
+                    if skipped == 0 {
+                        self.open(space, &element, namespaces);
+                    }
+                }
+                Event::End(_) => {
+                    if skipped > 0 {
+                        skipped -= 1;
+                    } else if self.roles.pop().is_none() {
+                        return Ok(self.hidden);
+                    }
+                }
+                Event::Text(chunk) => match in_text {
+                    Some(false) => self.text.push_str(&chunk.xml10_content()),
+                    Some(true) => self.hidden |= !chunk.is_empty(),
+                    None => {}
+                },
+                Event::CData(chunk) => match in_text {
+                    Some(false) => self.text.push_str(&chunk),
+                    Some(true) => self.hidden |= !chunk.is_empty(),
+                    None => {}
+                },
+                Event::GeneralRef(reference) => match in_text {
+                    Some(false) => self.text.push(reference_char(&reference)?),
+                    Some(true) => self.hidden = true,
+                    None => {}
+                },
+                _ => {}
+            }
+        }
+    }
+
     /// The role of an element opened inside the paragraph, or `None` when its subtree does
     /// not matter.
     ///
@@ -986,14 +1026,14 @@ impl ParagraphReader<'_> {
 }
 
 /// Text before or after the root element, which a tree parser refuses.
-fn outside_root() -> IndexError {
+pub(super) fn outside_root() -> IndexError {
     IndexError::Xml(XmlError::Malformed {
         message: "text outside the root element".to_owned(),
     })
 }
 
 /// The context of a WordprocessingML element and what closing it completes.
-fn classify(parent: Context, name: Name, has_body: bool) -> (Context, Completes) {
+pub(super) fn classify(parent: Context, name: Name, has_body: bool) -> (Context, Completes) {
     match (parent, name) {
         (Context::Document, Name::Body) if !has_body => (Context::Container, Completes::Body),
         (Context::Container, Name::Tbl) => (Context::Table, Completes::Table),

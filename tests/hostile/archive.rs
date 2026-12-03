@@ -56,6 +56,22 @@ impl Entry {
         }
     }
 
+    /// The entry with a CRC that its bytes do not have.
+    pub fn with_wrong_crc(self) -> Self {
+        Self {
+            crc: !self.crc,
+            ..self
+        }
+    }
+
+    /// The entry declaring `extra` bytes more than its data inflates to.
+    pub fn with_data_short_by(self, extra: u32) -> Self {
+        Self {
+            declared_size: self.declared_size + extra,
+            ..self
+        }
+    }
+
     /// Like [`Entry::zeros`] with an honest size and CRC, for checking the generator.
     pub fn honest_zeros(name: &str, mebibytes: usize) -> Self {
         let mut hasher = crc32fast::Hasher::new();

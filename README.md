@@ -21,10 +21,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-**Status:** early. The API is `0.x` and will change. It reads the block structure and
-text, searches it, replaces and formats text inside blocks, sets paragraph styles,
-inserts and replaces pictures and deletes blocks, one edit at a time or in atomic batches
-checked against a revision. With the `markdown` feature it also writes a new document
+**Status:** early. The API is `0.x` and will change. It reads the block structure and text,
+searches it, replaces and formats text inside blocks, sets paragraph styles, inserts and
+replaces pictures and deletes blocks, one edit at a time or in atomic batches checked
+against a revision. It also extracts the text of a document, tables as Markdown, in one
+streaming pass without opening it. With the `markdown` feature it also writes a new document
 from Markdown, and inserts blocks written from Markdown into an opened one.
 
 ## How it differs
@@ -53,7 +54,8 @@ that a parser reads the same value back), and attribute quoting is unified.
 It is also small and fast: opening indexes the main part in one pass straight from the
 decompressor and keeps only the index and the archive, so a document of 50,000 paragraphs,
 a main part of 39 MiB, opens in about 100 ms with a 14.3 MiB peak and holds 11.1 MiB
-besides its archive. See [docs/performance.md](docs/performance.md).
+besides its archive. Extracting its text takes as long and needs 0.1 MiB besides the
+text. See [docs/performance.md](docs/performance.md).
 
 ## What it does
 
@@ -89,6 +91,19 @@ besides its archive. See [docs/performance.md](docs/performance.md).
   code of a field. A program that reads
   documents for someone else then sees what that person sees, not instructions hidden
   from them. See [ADR 0002](docs/adr/0002-hidden-text.md).
+- **Extract text for search and language models.** `extract_text` writes the text of a
+  document to any `io::Write` as it reads the main part, without opening a `Document`: the
+  archive is borrowed, not copied, and memory does not grow with the length of the document.
+  It grows, as opening's does, with the styles part, the relationships of the main part, the
+  largest XML event and the longest paragraph; `extract_text` says how much. The package is
+  checked and refused as opening refuses it. A paragraph is a line as above, so a document
+  without tables reads exactly as `text()`; a table is a Markdown table whose cells keep
+  their grid columns and whose first row is as wide as its grid, with a cell's paragraphs
+  joined with `<br>`, its `|` escaped, and a nested table written into its cell. Text that
+  Word does not show is left out and flagged: hidden text and field codes as everywhere
+  else, and the text of a cell that a vertical merge covers. The text is at most seven times
+  as long as the main part. `extract_text_to_string` appends to a `String`. See [ADR
+  0009](docs/adr/0009-streaming-text-extraction.md).
 - **Walk and search lazily.** `blocks()` is an iterator, so `blocks().skip(n).take(m)` is
   one page of a long document; `find()` yields the paragraph and byte range of each
   occurrence, overlapping ones included.
@@ -186,7 +201,6 @@ Every kind of edit goes through one editing core
 1. Tables: rows, cells, their text and simple properties. Rows have addresses and cells
    their place in the grid; inserting and deleting rows and editing cells come next.
 2. Tracked changes: edits recorded as `w:ins` and `w:del`, accepting and rejecting them.
-3. Streaming text extraction for indexing, moved in from the first consumer's codebase.
 
 ## Safety
 
@@ -202,7 +216,11 @@ limit, or with tables the parser would pad past its length, is refused before it
 parsed, the writer stops at the part limit, and no table, link or nesting makes the
 output grow more than in proportion to the text, or the XML deeper. Inserting the
 longest text the limits allow, a batch of five thousand insertions and one of three
-thousand links stay within the same kind of cap and deadline.
+thousand links stay within the same kind of cap and deadline. Extracting text refuses
+every hostile package with the error opening gives, writes a large document, a row of a
+hundred thousand cells and tables nested 64 deep under a cap of half a mebibyte, and
+writes no more than seven times the markup of the shortest tables that ask for empty
+cells.
 
 ## Development
 
@@ -222,6 +240,7 @@ DOCXEE_CORPUS=~/docx-corpus cargo test --test editing roundtrip
 ```
 
 `cargo run --example outline -- file.docx` prints the blocks of a document;
+`cargo run --example extract -- file.docx` prints its extracted text;
 `cargo run --example replace -- in.docx out.docx p2 "old" "new"` performs one replacement;
 `cargo run --features markdown --example markdown -- in.md out.docx` writes a new document
 from Markdown; `cargo run --release --example measure` measures time and memory of each

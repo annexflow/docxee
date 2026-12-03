@@ -30,7 +30,7 @@ Load the skill before the matching action:
 
 | Path | What it owns |
 |---|---|
-| `src/package.rs`, `src/package/` | the ZIP container: limits on open, lazy reads, raw copy on save, a written part in its place and a new one after the last entry; `directory.rs` reads the declared entry count and counts the directory records from the bytes |
+| `src/package.rs`, `src/package/` | the ZIP container: limits on open (`Directory`, the one reading of the archive directory), lazy reads through an `Archive` view of bytes a `Package` owns or a caller lends, raw copy on save, a written part in its place and a new one after the last entry; `directory.rs` reads the declared entry count and counts the directory records from the bytes |
 | `src/xml.rs`, `src/xml/` | the streaming scanner (`scan.rs`: namespaces, depth, DTD, references) and the serializer (`serialize.rs`) |
 | `src/document.rs` | opening through the package relationships, saving by splicing edited paragraphs into the streamed main part, leaving deleted blocks out, writing inserted blocks at their offsets, and writing edited parts |
 | `src/document/edit.rs` | the editing core: a paragraph edited through its tree with the checks every kind of edit shares, and the journal a batch undoes |
@@ -41,8 +41,9 @@ Load the skill before the matching action:
 | `src/document/part_xml.rs`, `relationships.rs`, `content_types.rs` | the relationships and content types parts, read for their children and changed by splicing one element in or one value over; a batch reads the main part's relationships once, keeps them in its journal and splices each later addition into the bytes the document holds ([ADR 0011](docs/adr/0011-relationships-added-in-place.md)) |
 | `src/document/picture.rs`, `src/document/picture/` | pictures: `Picture`, insertion after a fragment (`drawing.rs`: the run split and the drawing), finding a block's pictures as a reader sees them (`locate.rs`), replacing a picture's file (`replace.rs`); drawing ids and media names |
 | `src/document/image_size.rs` | the size of a PNG, JPEG or GIF file read from its header, in EMU |
-| `src/document/index.rs` | the one streaming pass: block structure, byte ranges and scopes of blocks and table rows, paragraph text |
-| `src/document/grid.rs` | where a cell sits in its table's grid: `GridPlace`, the values of `w:gridBefore`, `w:gridSpan` and `w:vMerge`, and vertical merges counted in the streaming pass ([ADR 0008](docs/adr/0008-table-structure.md)) |
+| `src/document/index.rs` | the one streaming pass: block structure, byte ranges and scopes of blocks and table rows, paragraph text; the classification of elements and the paragraph reader that extraction shares |
+| `src/document/grid.rs` | where a cell sits in its table's grid: `GridPlace`, the values of `w:gridBefore`, `w:gridSpan`, `w:vMerge` and `w:gridAfter`, which properties count and where each cell starts (`RowReader`, shared with extraction), and vertical merges counted in the streaming pass ([ADR 0008](docs/adr/0008-table-structure.md)) |
+| `src/document/extract.rs`, `extract/lines.rs` | text extraction without opening a document: the package checked as opening checks it and the main part walked once with the index's classification, paragraph reader and row reader (`extract.rs`), and the text written as it is read, tables as Markdown rows cell by cell (`lines.rs`) ([ADR 0009](docs/adr/0009-streaming-text-extraction.md)) |
 | `src/document/names.rs` | interned element and attribute names, and the rules both readings of a paragraph share: what hides text, how a field character moves between code and result; the fields open where each paragraph starts, stored as a tree |
 | `src/document/address.rs` | the address grammar `p1`, `t1.r2`, `t1.r2.c3`, `sdt1.p2` |
 | `src/document/blocks.rs` | the lazy outline with rows before their cells, what an address points at, the container an edit changes, the refusal of rows and cells as whole blocks, block text, search |
@@ -56,10 +57,10 @@ Load the skill before the matching action:
 | `src/document/builtin_styles.rs` | the catalogue of Word's built-in paragraph styles: names, usual ids and docxee's own definitions, for setting a style and for writing new documents |
 | `src/markdown.rs`, `src/markdown/` | new documents from Markdown, behind the `markdown` feature: `Document::from_markdown` and the length limit; the writer that streams parser events into the main part (`writer.rs`), runs and their look (`run.rs`), tables row by row (`table.rs`), and the parts around the main part (`package.rs`) ([ADR 0005](docs/adr/0005-markdown-written-as-it-is-parsed.md)) |
 | `src/error.rs`, `src/limits.rs` | public error types with their codes, and limits |
-| `tests/editing/` | round trips, replacement, formatting (`format.rs`), paragraph styles (`styles.rs`), block structure, hidden text, content between a fragment's ends (`inline.rs`), pictures (`pictures.rs`, and what a picture edit must leave alone in `picture_edges.rs`), deleted blocks (`delete.rs`), new documents from Markdown (`markdown.rs`), inserted blocks (`insert.rs`), rows and the grid of cells (`tables.rs`); `compare.rs` compares packages part by part |
-| `tests/hostile/` | under an allocation cap: ZIP bombs, deep nesting, DTDs, a large document, a large deleted block and a long vertical merge (`main.rs`), archives (`container.rs`), markup (`markup.rs`) and relationships (`relationships.rs`) that two readers could read differently, pictures that declare vast sizes or hide in large blocks (`pictures.rs`), and Markdown that would outgrow its text, written or inserted (`markdown.rs`) |
+| `tests/editing/` | round trips, replacement, formatting (`format.rs`), paragraph styles (`styles.rs`), block structure, hidden text, content between a fragment's ends (`inline.rs`), pictures (`pictures.rs`, and what a picture edit must leave alone in `picture_edges.rs`), deleted blocks (`delete.rs`), new documents from Markdown (`markdown.rs`), inserted blocks (`insert.rs`), rows and the grid of cells (`tables.rs`), extracted text (`extract.rs`, held to what opening reads by `extract/expected.rs` over fixtures, the corpus and `extract/generated.rs`); `compare.rs` compares packages part by part |
+| `tests/hostile/` | under an allocation cap: ZIP bombs, deep nesting, DTDs, a large document, a large deleted block and a long vertical merge (`main.rs`), archives (`container.rs`), markup (`markup.rs`) and relationships (`relationships.rs`) that two readers could read differently, pictures that declare vast sizes or hide in large blocks (`pictures.rs`), Markdown that would outgrow its text, written or inserted (`markdown.rs`), and extraction refusing what opening refuses and writing large documents, rows and nesting in constant memory (`extract.rs`) |
 | `fuzz/` | fuzz targets for cargo-fuzz, a crate and workspace of its own that the package leaves out: arbitrary bytes opened and their first paragraphs edited (`open_bytes`), the same for an arbitrary main part in a valid package (`open_main_part`), edits and batches of the fixtures (`edits`) and Markdown (`markdown`); the checks they share, of a reading, a save and an edit (`src/lib.rs`) and corpora seeded from the fixtures (`seed.sh`) ([README](fuzz/README.md)) |
-| `examples/measure.rs` | time and heap of each operation, and of writing and inserting Markdown with the feature on ([docs/performance.md](docs/performance.md)) |
+| `examples/measure.rs` | time and heap of each operation, extraction included, and of writing and inserting Markdown with the feature on ([docs/performance.md](docs/performance.md)) |
 | `tests/fixtures/` | fixtures and how they were made ([README](tests/fixtures/README.md)); they ship in the package with the tests and examples |
 | `CHANGELOG.md` | what each release changes for users |
 | `docs/adr/` | why a decision was taken and what was rejected |
@@ -189,6 +190,26 @@ Load the skill before the matching action:
     paragraphs, and edits of whole blocks refuse it (`row_block`)
     ([ADR 0008](docs/adr/0008-table-structure.md)). `tests/editing/tables.rs` and the long
     vertical merge in `tests/hostile/main.rs` hold the cases.
+18. **Extracted text is what opening reads, and extraction refuses what opening
+    refuses.** A document without tables extracts byte for byte as `Document::text`
+    reads it, and every cell of a table stands at the grid column `Block::grid` gives:
+    the pass shares the index's classification, paragraph reader and `RowReader`, so
+    hidden text, field codes, deleted text and the properties that place a cell are read
+    the same way, and a change to what the index reads as a block, a row or a cell is
+    made in both loops. The package goes through the same
+    `Directory::read`, relationships, styles and length check, and is refused with the
+    same `OpenError`. Of the main part the pass holds the paragraph and the XML event
+    being read, never a row; the styles part and the main part's relationships cost it
+    what they cost opening ([docs/performance.md](docs/performance.md)). A row writes at
+    most 63 empty cells, only before a cell they keep in its column or to make the first
+    row as wide as `w:tblGrid`, so the text is at most seven times the main part; a new
+    way of writing empty cells needs its shortest form in the hostile test. The text of a
+    cell that a vertical merge covers is left out and flagged as hidden
+    ([ADR 0009](docs/adr/0009-streaming-text-extraction.md)). `tests/editing/extract.rs`
+    holds the text to the one built from the opened document (`extract/expected.rs`) over
+    the fixtures, the corpus and generated documents (`extract/generated.rs`), broken
+    ones included; `tests/hostile/extract.rs` holds the refusals, the memory cap and the
+    output bound.
 
 ## Rules for changes
 

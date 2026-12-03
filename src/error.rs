@@ -176,6 +176,20 @@ pub enum XmlError {
     },
 }
 
+/// Why the text of a document could not be extracted; see
+/// [`extract_text`](crate::extract_text).
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ExtractError {
+    /// The document is refused, as opening it would be refused.
+    #[error("{0}")]
+    Open(OpenError),
+    /// The writer the text goes to failed. The error is the writer's own, so a writer that
+    /// stops at a length of its choosing can tell its refusal apart.
+    #[error("could not write the text: {0}")]
+    Write(io::Error),
+}
+
 /// Why a package or a document could not be saved.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -606,6 +620,24 @@ impl XmlError {
     }
 }
 
+impl ExtractError {
+    /// A stable machine-readable name of the failure: the code of the refusal for a
+    /// document that does not open, `text_unwritable` when the writer failed; see
+    /// [`OpenError::code`].
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Open(error) => error.code(),
+            Self::Write(_) => "text_unwritable",
+        }
+    }
+}
+
+impl From<OpenError> for ExtractError {
+    fn from(error: OpenError) -> Self {
+        Self::Open(error)
+    }
+}
+
 impl SaveError {
     /// A stable machine-readable name of the failure; see [`OpenError::code`].
     pub fn code(&self) -> &'static str {
@@ -1032,6 +1064,18 @@ mod tests {
         all
     }
 
+    fn extract_errors() -> Vec<ExtractError> {
+        let all = vec![ExtractError::Write(io::Error::other("full"))];
+        for error in &all {
+            match error {
+                ExtractError::Write(_)
+                // Its codes are those of `OpenError`.
+                | ExtractError::Open(_) => {}
+            }
+        }
+        all
+    }
+
     fn batch_errors() -> Vec<BatchError> {
         let all = vec![BatchError::StaleRevision {
             base: Revision::from(0),
@@ -1057,6 +1101,7 @@ mod tests {
             .map(OpenError::code)
             .chain(xml_errors().iter().map(XmlError::code))
             .chain(save_errors().iter().map(SaveError::code))
+            .chain(extract_errors().iter().map(ExtractError::code))
             .chain(edit_errors().iter().map(EditError::code))
             .chain(batch_errors().iter().map(BatchError::code))
             .chain([ParseAddressError::code(&invalid_address)])
@@ -1084,6 +1129,7 @@ mod tests {
                 "xml_malformed",
                 "archive_unwritable",
                 "serialization_failed",
+                "text_unwritable",
                 "no_such_block",
                 "empty_fragment",
                 "empty_format",
@@ -1146,6 +1192,14 @@ mod tests {
                 wrapped.to_string().ends_with(&error.to_string()),
                 "{wrapped}"
             );
+            assert!(std::error::Error::source(&wrapped).is_none());
+        }
+        for error in open_errors() {
+            let code = error.code();
+            let message = error.to_string();
+            let wrapped = ExtractError::from(error);
+            assert_eq!(wrapped.code(), code);
+            assert_eq!(wrapped.to_string(), message);
             assert!(std::error::Error::source(&wrapped).is_none());
         }
         for error in edit_errors() {

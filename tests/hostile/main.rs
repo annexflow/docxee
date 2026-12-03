@@ -9,6 +9,7 @@
 
 mod archive;
 mod container;
+mod extract;
 #[cfg(feature = "markdown")]
 mod markdown;
 mod markup;

@@ -6,6 +6,10 @@
 //! `w:gridSpan`, and a cell whose `w:vMerge` continues joins the cell above it in the same
 //! grid column. The pass keeps the cells of the row above and of the row being read, so a
 //! merge of any length costs one step per cell. See ADR 0008.
+//!
+//! Which properties count, what their values say and where each cell starts is
+//! [`RowReader`], which text extraction reads rows with as well, so that both place every
+//! cell alike.
 
 use std::borrow::Cow;
 
@@ -103,6 +107,9 @@ pub(super) enum Property {
     /// `w:vMerge` of a cell, and whether it continues a merge; `false` for one that starts
     /// a merge or holds a value it cannot hold, which counts as absent.
     VerticalMerge(bool),
+    /// `w:gridAfter` of a row: grid columns left empty after its last cell. It places no
+    /// cell; text extraction makes a table's first row as wide with it.
+    GridAfter(u32),
 }
 
 impl Property {
@@ -111,6 +118,7 @@ impl Property {
     pub(super) fn read(local: &str, value: Option<Cow<'_, str>>) -> Option<Self> {
         match local {
             "gridBefore" => value.as_deref().and_then(number).map(Self::GridBefore),
+            "gridAfter" => value.as_deref().and_then(number).map(Self::GridAfter),
             "gridSpan" => value
                 .as_deref()
                 .and_then(number)
@@ -150,19 +158,16 @@ struct Spot {
     top: (usize, usize),
 }
 
-/// The grid of a table being indexed, row by row.
+/// The cells of a row as they are read: which of the row's and cells' properties count,
+/// and the grid column where each cell starts. The index and text extraction read rows
+/// with it, each keeping the row above in its own way.
 #[derive(Debug, Default)]
-pub(super) struct GridReader {
-    /// The row being read, counted from 0 among the table's rows.
-    row: usize,
-    /// The grid column where the next cell of the row starts, from 1.
+pub(super) struct RowReader {
+    /// The grid column where the next cell starts, from 1; while a cell is read, where it
+    /// starts.
     column: u32,
-    /// The cells of the row above, in grid order.
-    above: Vec<Spot>,
-    /// Position in `above` of the first cell that does not start before the next cell.
-    cursor: usize,
-    /// The cells of the row read so far.
-    current: Vec<Spot>,
+    /// Whether the row has had a cell, after which its properties no longer count.
+    has_cell: bool,
     /// Whether the row's and the cell's properties were read; only the first count.
     row_properties: bool,
     cell_properties: bool,
@@ -171,24 +176,26 @@ pub(super) struct GridReader {
     continues: bool,
 }
 
-impl GridReader {
+impl RowReader {
     /// A row starts.
     pub(super) fn start_row(&mut self) {
-        self.column = 1;
-        self.cursor = 0;
-        self.row_properties = false;
+        *self = Self {
+            column: 1,
+            ..Self::default()
+        };
     }
 
     /// Whether properties of the row (`w:trPr`) are read: the first ones, before the row's
     /// first cell.
     pub(super) fn reads_row_properties(&mut self) -> bool {
-        let first = self.current.is_empty() && !self.row_properties;
+        let first = !self.has_cell && !self.row_properties;
         self.row_properties = true;
         first
     }
 
     /// A cell starts.
     pub(super) fn start_cell(&mut self) {
+        self.has_cell = true;
         self.cell_properties = false;
         self.span = 1;
         self.continues = false;
@@ -208,14 +215,80 @@ impl GridReader {
             Property::GridBefore(columns) => self.column = columns.saturating_add(1),
             Property::GridSpan(span) => self.span = span,
             Property::VerticalMerge(continues) => self.continues = continues,
+            Property::GridAfter(_) => {}
         }
+    }
+
+    /// The grid column where the next cell starts or, while a cell is read, where it
+    /// starts.
+    pub(super) fn column(&self) -> u32 {
+        self.column
+    }
+
+    /// Whether the cell being read continues a vertical merge, if a cell above it starts
+    /// at its grid column.
+    pub(super) fn continues(&self) -> bool {
+        self.continues
+    }
+
+    /// The cell being read ends: the grid column it starts at and the columns it spans.
+    /// The next cell starts after them.
+    pub(super) fn end_cell(&mut self) -> (u32, u32) {
+        let column = self.column;
+        self.column = column.saturating_add(self.span);
+        (column, self.span)
+    }
+}
+
+/// The grid of a table being indexed, row by row.
+#[derive(Debug, Default)]
+pub(super) struct GridReader {
+    /// The row being read, counted from 0 among the table's rows.
+    row: usize,
+    /// The cells of the row being read.
+    cells: RowReader,
+    /// The cells of the row above, in grid order.
+    above: Vec<Spot>,
+    /// Position in `above` of the first cell that does not start before the next cell.
+    cursor: usize,
+    /// The cells of the row read so far.
+    current: Vec<Spot>,
+}
+
+impl GridReader {
+    /// A row starts.
+    pub(super) fn start_row(&mut self) {
+        self.cells.start_row();
+        self.cursor = 0;
+    }
+
+    /// Whether properties of the row (`w:trPr`) are read: the first ones, before the row's
+    /// first cell.
+    pub(super) fn reads_row_properties(&mut self) -> bool {
+        self.cells.reads_row_properties()
+    }
+
+    /// A cell starts.
+    pub(super) fn start_cell(&mut self) {
+        self.cells.start_cell();
+    }
+
+    /// Whether properties of the cell (`w:tcPr`) are read: the first ones, when the cell
+    /// has no content yet, which the caller knows.
+    pub(super) fn reads_cell_properties(&mut self, empty: bool) -> bool {
+        self.cells.reads_cell_properties(empty)
+    }
+
+    /// Takes a property of the row or of the cell being read.
+    pub(super) fn set(&mut self, property: Property) {
+        self.cells.set(property);
     }
 
     /// The cell being read ends: where it sits, and for a continuation the cell at the top
     /// of its merge, which covers one row more.
     pub(super) fn end_cell(&mut self) -> (GridPlace, Option<(usize, usize)>) {
-        let column = self.column;
-        self.column = column.saturating_add(self.span);
+        let continues = self.cells.continues();
+        let (column, span) = self.cells.end_cell();
         while self
             .above
             .get(self.cursor)
@@ -228,15 +301,11 @@ impl GridReader {
             .get(self.cursor)
             .filter(|spot| spot.column == column);
         let (rows, top) = match above {
-            Some(spot) if self.continues => (0, spot.top),
+            Some(spot) if continues => (0, spot.top),
             _ => (1, (self.row, self.current.len())),
         };
         self.current.push(Spot { column, top });
-        let place = GridPlace {
-            column,
-            span: self.span,
-            rows,
-        };
+        let place = GridPlace { column, span, rows };
         (place, (rows == 0).then_some(top))
     }
 
