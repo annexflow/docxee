@@ -123,12 +123,23 @@ in a table wider than Word makes.
   document 0.1 MiB besides the text, against 14.3 MiB for opening. It takes as long as
   opening, about 100 ms there, as both are dominated by scanning the XML. What it holds
   does not grow with the length of the document. It grows, as opening's does, with the
-  styles part, about eight times its decompressed size, as every style is kept for what
-  it hides; with the relationships part of the main part, which is read whole; with the
-  largest XML event of the main part, about twice its size, as the scanner reads each
-  event whole; with the longest paragraph, whose text it holds besides; with the depth
-  of nesting, which the limits bound; and with the complex fields open at once, a byte
-  each. This decision caps none of them: they cost extraction what they cost opening.
+  styles that say something about hiding, not with how many styles there are. While the
+  styles part is read, it holds the ids of the styles that set `w:vanish` or name a base
+  and of the bases they name, about twenty bytes each besides their length and up to
+  twice that as their tables grow, so that a million styles that each name the next as
+  their base need 29 MiB. For the whole pass it holds each style whose answer differs
+  from what an id naming no style gets, about seventeen bytes besides its id, so that a
+  million that each hide keep 23 MiB. A style that sets nothing and names no base costs
+  nothing, unless the default style of its kind sets something: then every such style of
+  that kind answers otherwise and is held for the whole pass, and the styles part is
+  read a second time, up to the last of them, so that a million of them under a default
+  style that hides need 25 MiB and keep 23 MiB. Two million that set nothing under no
+  such default need 0.1 MiB, where keeping every style needed 409 MiB. It grows with the
+  relationships part of the main part, which is read whole; with the largest XML event
+  of the main part, about twice its size, as the scanner reads each event whole; with
+  the longest paragraph, whose text it holds besides; with the depth of nesting, which
+  the limits bound; and with the complex fields open at once, a byte each. This decision
+  caps none of them: they cost extraction what they cost opening.
   The values of grid properties are read where the scanner holds them, not copied, so a
   long one costs what any long attribute costs. The measurements are in
   [docs/performance.md](../performance.md).
