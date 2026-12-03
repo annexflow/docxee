@@ -211,6 +211,7 @@ pub(super) struct Names {
     pub(super) p: NameId,
     pub(super) p_pr: NameId,
     pub(super) p_style: NameId,
+    pub(super) p_pr_change: NameId,
     pub(super) r: NameId,
     pub(super) r_pr: NameId,
     /// The `w:val` attribute.
@@ -278,6 +279,7 @@ impl Names {
             p: name("p"),
             p_pr: name("pPr"),
             p_style: name("pStyle"),
+            p_pr_change: name("pPrChange"),
             r: name("r"),
             r_pr: name("rPr"),
             val: name("val"),

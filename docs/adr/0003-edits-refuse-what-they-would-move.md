@@ -79,6 +79,15 @@ Option 4, with these details:
   between its ends, and their runs are formatted in place. Fields, content controls,
   tracked changes, ruby, alternate content, hidden text, content that is not text and
   elements docxee does not know still refuse it, at either end of the fragment.
+- An edit is refused, with `cuts_tracked_change`, when the properties it would change
+  are a tracked change of formatting: formatting a run whose `w:rPr` holds `w:rPrChange`,
+  and setting the style of a paragraph whose `w:pPr` holds `w:pPrChange`. Such a change
+  keeps the properties as they were before it, whole, so rejecting it would undo the edit
+  too, and accepting it would show the edit as part of the reviewer's change. Writing the
+  new value into the recorded properties as well, or dropping the change, would alter a
+  review that docxee, which does not track its own edits, took no part in. A tracked
+  change of the paragraph mark's formatting (`w:rPrChange` in the paragraph's `w:rPr`)
+  records no style and does not refuse one.
 - Text in a field's code is no longer searchable. Documents with nested fields, such as
   mail-merge templates, now report hidden text, since the inner field's result sits in the
   outer field's code.

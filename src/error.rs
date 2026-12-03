@@ -281,8 +281,9 @@ pub enum EditError {
         /// Occurrences found, overlapping ones included.
         occurrences: usize,
     },
-    /// The fragment starts on one side of a structural boundary and ends on the other, or
-    /// the block to delete holds one end of a structure whose other end lies outside it.
+    /// The fragment starts on one side of a structural boundary and ends on the other, the
+    /// block to delete holds one end of a structure whose other end lies outside it, or
+    /// the properties an edit would change are a tracked change of formatting.
     #[error("the edit cuts {boundary} in block {address}")]
     #[non_exhaustive]
     CutsBoundary {
@@ -529,7 +530,8 @@ pub enum Boundary {
     ContentControl,
     /// A tracked insertion, deletion or move (`w:ins`, `w:del`, `w:moveFrom`, `w:moveTo`),
     /// or, for a formatting edit, a run whose formatting is a tracked change
-    /// (`w:rPrChange`). For a deletion: a tracked move, whose other half lies elsewhere, or
+    /// (`w:rPrChange`), and for a paragraph style, a paragraph whose properties are one
+    /// (`w:pPrChange`). For a deletion: a tracked move, whose other half lies elsewhere, or
     /// one end of a tracked change to custom XML.
     TrackedChange,
     /// A run of hidden text between the ends of the fragment: the visible text around it
