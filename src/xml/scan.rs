@@ -28,6 +28,8 @@ const OFFICE_RELATIONSHIPS: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 /// Namespace of the attributes that name a relationship, strict conformance.
 const OFFICE_RELATIONSHIPS_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
+/// The namespace the prefix `xml` is bound to by definition.
+const XML: &str = "http://www.w3.org/XML/1998/namespace";
 
 /// The namespace of an element, as far as this crate tells namespaces apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,11 +101,12 @@ impl From<XmlError> for ScanError {
 /// Events of a part with the namespace of each element.
 ///
 /// Every element counts toward the depth and attribute limits, and a DTD, a declared
-/// encoding other than UTF-8, invalid UTF-8, malformed or repeated attributes, undeclared
-/// prefixes and unknown entities end the scan. These are the faults that would make a
-/// reader see something other than what docxee sees. The scanner is not a validator:
-/// other malformations, such as a character XML forbids, pass here and are caught when an
-/// edit parses the paragraph as a tree, which refuses it with
+/// encoding other than UTF-8, invalid UTF-8, malformed attributes, an attribute repeated
+/// under one prefix or under two bound to one namespace, undeclared prefixes and unknown
+/// entities end the scan. These are the faults that would make a reader see something
+/// other than what docxee sees. The scanner is not a validator: other malformations, such
+/// as a character XML forbids, pass here and are caught when an edit parses the paragraph
+/// as a tree, which refuses it with
 /// [`EditError::MalformedBlock`](crate::EditError::MalformedBlock).
 pub(crate) struct Scanner<R> {
     reader: Reader<R>,
@@ -370,6 +373,9 @@ impl Namespaces {
                 self.resolve(key, true)?;
             }
         }
+        if keys.shared_local {
+            self.check_expanded_names(&keys)?;
+        }
         let mut relationship = None;
         for (key, number) in numbered {
             if self.resolve(key, true)? == Space::OfficeRelationships {
@@ -405,6 +411,53 @@ impl Namespaces {
         }
         Ok(space)
     }
+
+    /// Refuses an element whose attributes, `keys`, include two with one namespace and
+    /// local name under different prefixes, which Namespaces in XML forbids: readers differ
+    /// on which value counts. The element's declarations are in scope and its prefixes
+    /// resolve. Declarations are left out: they are in a namespace no prefix may be bound
+    /// to.
+    #[cold]
+    #[inline(never)]
+    fn check_expanded_names(&self, keys: &Keys<'_>) -> Result<(), XmlError> {
+        // Local name and namespace first, so that the two names of one attribute meet; then
+        // the position, so that the message names them in document order.
+        let mut expanded: Vec<(&str, &str, usize, &str)> = Vec::with_capacity(keys.count());
+        for (position, key) in keys.names().enumerate() {
+            let Some((prefix, local)) = key.split_once(':') else {
+                continue;
+            };
+            if prefix == "xmlns" {
+                continue;
+            }
+            if let Some(uri) = self.uri_of_prefix(prefix) {
+                expanded.push((local, uri, position, key));
+            }
+        }
+        expanded.sort_unstable();
+        for pair in expanded.windows(2) {
+            let [(local, uri, _, first), (next_local, next_uri, _, second)] = *pair else {
+                unreachable!("windows of two");
+            };
+            if local == next_local && uri == next_uri {
+                return Err(XmlError::Malformed {
+                    message: format!(
+                        "attribute {first} is repeated as {second}: both prefixes are bound to {uri:?}"
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The URI a prefix is bound to in the current scope; `xml` is bound by definition.
+    fn uri_of_prefix(&self, prefix: &str) -> Option<&str> {
+        if prefix == "xml" {
+            return Some(XML);
+        }
+        let index = *self.by_prefix.get(prefix)?.last()?;
+        Some(&self.bindings[index].uri)
+    }
 }
 
 /// Attributes of an element with their syntax checked but not their uniqueness, which
@@ -417,6 +470,13 @@ fn unchecked_attributes<'a>(element: &'a BytesStart<'_>) -> Attributes<'a> {
 
 /// Attribute names seen on one element. Word writes a handful per element, so names are
 /// compared pairwise on the stack; past that, a set takes over.
+///
+/// Two prefixed names that share a local name, such as `w:val` and `v:val`, may be one
+/// attribute under two prefixes bound to one namespace. They are only noted here, since a
+/// prefix may be declared on the element after the attribute that uses it:
+/// [`Namespaces::check_expanded_names`] compares their namespaces once the element's
+/// declarations are read. A name past the inline ones is noted whenever it has a prefix.
+/// Such pairs are rare, so most elements pay only for comparing names from their ends.
 #[derive(Default)]
 struct Keys<'a> {
     inline: [&'a str; 16],
@@ -424,12 +484,29 @@ struct Keys<'a> {
     /// Names past the inline ones, and a set of all names once there are any.
     extra: Vec<&'a str>,
     set: Option<HashSet<&'a str>>,
+    /// Whether two prefixed names may share a local name.
+    shared_local: bool,
 }
 
 impl<'a> Keys<'a> {
     fn insert(&mut self, key: &'a str) -> Result<(), XmlError> {
         let repeated = if self.count < self.inline.len() {
-            let repeated = self.inline[..self.count].iter().any(|seen| same(seen, key));
+            // Names that are equal, or share a local name, end alike: most pairs differ in
+            // their last byte.
+            let mut repeated = false;
+            for seen in &self.inline[..self.count] {
+                if seen.as_bytes().last() != key.as_bytes().last() {
+                    continue;
+                }
+                match common_end(seen, key) {
+                    End::Equal => {
+                        repeated = true;
+                        break;
+                    }
+                    End::Local => self.shared_local = true,
+                    End::Other => {}
+                }
+            }
             self.inline[self.count] = key;
             self.count += 1;
             repeated
@@ -438,6 +515,7 @@ impl<'a> Keys<'a> {
                 .set
                 .get_or_insert_with(|| self.inline.iter().copied().collect());
             self.extra.push(key);
+            self.shared_local |= key.contains(':');
             !set.insert(key)
         };
         if repeated {
@@ -487,6 +565,39 @@ fn binding_prefix(key: &str) -> Option<&str> {
         return Some("");
     }
     rest.strip_prefix(':')
+}
+
+/// What the bytes two names end with tell of them.
+enum End {
+    /// They are equal.
+    Equal,
+    /// The bytes they end with hold a colon, as two prefixed names with one local name do.
+    Local,
+    Other,
+}
+
+/// Compares two names from their ends, where names that are equal or share a local name
+/// agree.
+#[inline]
+fn common_end(a: &str, b: &str) -> End {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut common = 0;
+    let mut colon = false;
+    while common < a.len() && common < b.len() {
+        let byte = a[a.len() - 1 - common];
+        if byte != b[b.len() - 1 - common] {
+            break;
+        }
+        colon |= byte == b':';
+        common += 1;
+    }
+    if common == a.len() && common == b.len() {
+        End::Equal
+    } else if colon {
+        End::Local
+    } else {
+        End::Other
+    }
 }
 
 /// String equality for the short names of prefixes and attributes, compared in place rather
@@ -634,6 +745,73 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// Namespaces in XML names an attribute by its namespace and local name, so two prefixes
+    /// bound to one namespace repeat it: declared around the element, on it after the
+    /// attributes, in the scope an edit reads a block in, or `xml` and a second prefix for
+    /// its namespace, among the first sixteen names or past them. The message names both.
+    /// One local name in two namespaces, or in a namespace and in none, is two attributes.
+    #[test]
+    fn an_attribute_repeated_under_another_prefix_is_refused() {
+        let filler: String = (0..20).map(|index| format!(" k{index}=''")).collect();
+        let repeated = [
+            (
+                "<a xmlns:p='urn:z' xmlns:q='urn:z' p:x='1' q:x='2'/>".to_owned(),
+                "attribute p:x is repeated as q:x",
+            ),
+            (
+                "<a p:x='1' q:x='2' xmlns:q='urn:z' xmlns:p='urn:z'/>".to_owned(),
+                "attribute p:x is repeated as q:x",
+            ),
+            (
+                "<a xmlns:p='urn:z'><b xmlns:q='urn:z' q:x='1' p:x='2'/></a>".to_owned(),
+                "attribute q:x is repeated as p:x",
+            ),
+            (
+                "<a xmlns:p='http://www.w3.org/XML/1998/namespace' xml:space='preserve' p:space=''/>"
+                    .to_owned(),
+                "attribute xml:space is repeated as p:space",
+            ),
+            (
+                format!("<a xmlns:p='urn:z' xmlns:q='urn:z' p:x='1'{filler} q:x='2'/>"),
+                "attribute p:x is repeated as q:x",
+            ),
+            (
+                format!("<a xmlns:p='urn:z' xmlns:q='urn:z'{filler} p:x='1' q:x='2'/>"),
+                "attribute p:x is repeated as q:x",
+            ),
+        ];
+        for (text, expected) in &repeated {
+            match scan(text, 8) {
+                Err(XmlError::Malformed { message }) => {
+                    assert!(message.starts_with(expected), "{text}: {message}");
+                }
+                other => panic!("{text}: {other:?}"),
+            }
+        }
+        let many: String = (0..40)
+            .map(|index| format!(" xmlns:p{index}='urn:{index}' p{index}:x=''"))
+            .collect();
+        for text in [
+            "<a xmlns:p='urn:y' xmlns:q='urn:z' p:x='1' q:x='2'/>".to_owned(),
+            "<a xmlns:p='urn:z' x='1' p:x='2'/>".to_owned(),
+            "<a xmlns:x='urn:z' xmlns:p='urn:z' p:x='1'/>".to_owned(),
+            format!("<a{many}/>"),
+        ] {
+            assert_eq!(scan(&text, 8), Ok(()), "{text}");
+        }
+
+        let bindings = ["p", "q"].map(|prefix| (prefix.to_owned(), "urn:z".to_owned()));
+        let mut scanner =
+            Scanner::within(&b"<b p:x='1' q:x='2'/>"[..], &Limits::default(), &bindings);
+        assert!(
+            matches!(
+                scanner.next(),
+                Err(ScanError::Xml(XmlError::Malformed { .. }))
+            ),
+            "inherited bindings"
+        );
     }
 
     #[test]
