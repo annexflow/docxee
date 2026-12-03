@@ -9,7 +9,8 @@ what keeps it that way.
   untouched entries straight out of them. Handing over a `Vec<u8>` avoids a copy.
 - **The index.** One streaming pass over the main part records the block structure, the
   byte range and namespace scope of every block and table row, where each cell sits in
-  its table's grid, and the text of every paragraph. The text is most of the index.
+  its table's grid and what a fill needs to know of its markup, and the text of every
+  paragraph. The text is most of the index.
 - **What the styles hide.** Of the styles part the document keeps the styles whose
   answer about hiding differs from what an id naming no style gets, usually none. A
   style that says nothing about hiding costs nothing, however many there are, unless
@@ -17,7 +18,8 @@ what keeps it that way.
   kind answer otherwise (the numbers are under [Text extraction](#text-extraction)).
 - **Nothing else.** The main part is never in memory whole: the index pass reads it
   through a 64 KiB buffer straight from the decompressor. An edit streams out the one
-  paragraph it changes and parses it as a tree; saving streams the main part again,
+  paragraph it changes and parses it as a tree, and a batch of fills streams out the
+  paragraphs it fills a mebibyte at a time; saving streams the main part again,
   splices the edited paragraphs in, leaves the deleted blocks out and writes the inserted
   ones at their place.
 - **Inserted blocks.** Blocks inserted from Markdown have no bytes in the original part,
@@ -30,7 +32,8 @@ Peaks are transient: opening holds the index as it grows, saving holds the outpu
 
 Measured on 2026-12-03 on an Apple M5 Pro with `cargo run --release --example measure`,
 which generates Word-like documents: paragraphs of three formatted runs with revision IDs,
-a table every fifty paragraphs, and a 16 MiB incompressible image part. "Peak" is the
+a table every fifty paragraphs whose last row ends in two empty cells, an empty paragraph
+ten from the end, and a 16 MiB incompressible image part. "Peak" is the
 highest heap above what was held when the phase started; "held" is what the phase leaves
 allocated. The 16 MiB archive itself is allocated before opening and counts in neither.
 
@@ -52,7 +55,8 @@ resolves the namespace of the attributes it reads. Measured back to back against
 version without it, opening the 50,000-paragraph document went from 96 ms to 101 ms.
 Leaving field codes out of the text and the edit rules of
 [ADR 0003](adr/0003-edits-refuse-what-they-would-move.md), measured the same way, changed
-nothing measurable.
+nothing measurable, and neither did recording what a fill needs of each cell's markup:
+106 ms with it and 107 ms without, the median of nine runs each, taken in turn.
 
 Opening reads about 380 MiB of XML per second. On the 50,000-paragraph document the
 time splits roughly into:
@@ -156,6 +160,54 @@ table. The most a byte of markup writes is a table of one row
 whose only content is a `w:gridAfter` of 63, 6.8 times its markup; ADR 0009 counts the
 rest. Why extraction is a pass of its own is in
 [ADR 0009](adr/0009-streaming-text-extraction.md).
+
+### Filling empty blocks
+
+Measured on 2026-12-03 on the same machine and with the same command: `fill_text` on the
+empty paragraph near the end and on the first empty cell of the table in the middle, then
+one batch that fills the second empty cell of every table.
+
+| Paragraphs | Paragraph near the end | Cell of the middle table | Batch of fills |
+|---:|---|---|---|
+| 1,000 | 0.1 ms | 0.1 ms | 20 fills, 0.3 ms |
+| 10,000 | 1.0 ms | 0.5 ms | 200 fills, 5.3 ms |
+| 50,000 | 4.7 ms | 2.4 ms | 1,000 fills, 72 ms, peak 0.4 MiB, holds 0.2 MiB |
+
+The other peaks are 0.1 MiB, and the fills alone hold nothing measurable. A fill streams
+the paragraph it writes out of the main part, as a replacement does, and reads the part
+up to it: the cell of the middle table costs what deleting that table costs, and the
+paragraph near the end twice that. A cell of several paragraphs costs one more pass, for
+all the paragraphs after its first: measured on the same day with a program outside the
+repository, a cell of 10,000 empty paragraphs at the end of a 51 MiB main part fills in
+75 ms, where reading the part up to each paragraph took 42 s. What a cell holds besides
+its blocks comes from the index.
+
+A batch reads the paragraphs its fills parse ahead, in the order of its fills, a window of
+at most 1 MiB at a time. Each paragraph counts its XML and 16 bytes, which is what the
+window allocates besides the XML: a window of the smallest paragraphs, `<w:p/>`, allocates
+1,048,564 bytes. A window holds thousands of blanks of a few hundred bytes each, so most of
+the batch's time is finding each address's block in the outline, which every edit does. The
+same batch took 2.3 s when each fill read the part up to its paragraph, and 4.9 s when each
+also read its cell's row.
+
+A window holds the paragraphs of the fill that needs one not at hand and of the fills after
+it in the batch, and reads the part up to the farthest of them, which that paragraph's fill
+alone would read up to as well. So a batch that applies, in any order, reads the part once
+for each window and never further than its fills alone. A paragraph that a later fill parses
+again once its window has passed is read alone, as that fill alone reads it, and a batch
+refused part way may have read one window for fills it never reached. Measured the same way,
+16,000 fills of blanks at the end of a 15 MiB main part take 1.1 s in document order, in the
+reverse and shuffled alike, and 17 s one at a time; 12,000 shuffled fills of blanks at the
+start of a 40 MiB part, and one more at its end, take 0.22 s, against 1.0 s one at a time.
+Reading ahead in document order from the paragraph a fill missed, as an earlier version did,
+took 12 s and 6.4 s for these two batches, since a fill out of order read a whole window
+again.
+
+A batch holds one window at a time: measured the same way, a batch of fills of 400
+paragraphs that read as empty but hold 50 KB of alternate content each, a 19 MiB main part,
+peaks at 1.1 MiB before its first fill is refused, where reading all of them ahead held
+19.2 MiB. Other edits of a batch still read the part up to their paragraph, each of them.
+Why fills read the part as they do is in [ADR 0010](adr/0010-filling-empty-blocks.md).
 
 ### New documents from Markdown
 
@@ -298,6 +350,17 @@ one.
   open fields for each paragraph held gigabytes), and opens and edits text after 60,000
   open fields within its deadline (searching them for every child of a run took a
   quarter of a minute in a debug build).
+- The same suite applies a batch of five thousand fills of the empty cells of a 5 MiB table,
+  whose blanks take two windows, within its deadline (reading the part up to each cell took
+  25 s there in an unoptimized build, and reading it for each fill past the first window
+  33 s), and fills a cell of twenty thousand empty paragraphs after 3 MiB of text within its
+  deadline (reading the part up to each paragraph took 166 s). A batch of fills of 10 MiB of
+  paragraphs that hold alternate content is refused under a cap of 4 MiB; reading all of
+  them ahead would abort it. A batch of seven thousand fills of blanks that take two
+  windows, before 6 MiB of text, in a shuffled order and then a fill of a blank at the end
+  of the part, takes less than twice as long as the same batch in document order and less
+  than the fills alone (reading ahead in document order from the paragraph a fill missed
+  took ten times as long in an unoptimized build, 13.6 s against 1.35 s).
 - With the `markdown` feature, the same suite refuses before parsing a text over the limit
   and tables the parser would pad past their text (sixty small tables of 240 KiB held
   2.1 GiB of its memory), stops the writer at the part limit, writes a table padded up to

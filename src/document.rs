@@ -9,6 +9,7 @@ mod content_types;
 mod delete;
 mod edit;
 mod extract;
+mod fill;
 mod format;
 mod grid;
 mod image_size;
@@ -35,6 +36,7 @@ use std::sync::OnceLock;
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
 
+use self::edit::ReadAhead;
 use self::index::{Index, IndexError};
 use self::parts::Held;
 use self::styles::{FirstReading, Hiding, StylesError};
@@ -119,6 +121,9 @@ pub struct Document {
     limits: Limits,
     /// Size of the main part with the edited paragraphs in place of the old ones.
     main_size: u64,
+    /// What a batch reads ahead for its fills while it is applied; empty otherwise. See
+    /// `edit/read.rs`.
+    read_ahead: ReadAhead,
 }
 
 impl Document {
@@ -165,6 +170,7 @@ impl Document {
             styles,
             referenced_styles: OnceLock::new(),
             limits: *limits,
+            read_ahead: ReadAhead::default(),
         })
     }
 

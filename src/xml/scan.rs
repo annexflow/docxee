@@ -259,24 +259,40 @@ const CACHED_PREFIXES: usize = 8;
 impl Namespaces {
     /// The value of the attribute of `element` whose local name is `local` and whose
     /// namespace is `space`. The prefix decides the namespace, never the local name alone:
-    /// `x:val` with `x` bound elsewhere, or a declaration `xmlns:val`, is not `w:val`.
+    /// `x:val` with `x` bound elsewhere, or a declaration `xmlns:val`, is not `w:val`. The
+    /// scanner refused an element that repeats an attribute, under one prefix or under two
+    /// bound to one namespace, so repeats are not looked for again here: in a namespace of
+    /// its own, such as WordprocessingML's, the attribute found is the only one. A `space`
+    /// that stands for several namespaces, such as `Space::Other`, can match two, and the
+    /// first is returned.
     pub(crate) fn attribute<'a>(
         &self,
         element: &'a BytesStart<'_>,
         space: Space,
         local: &str,
     ) -> Option<Cow<'a, str>> {
-        element.attributes().flatten().find_map(|attribute| {
-            let (prefix, name) = attribute.key.into_inner().split_once(':')?;
-            if name != local || prefix == "xmlns" || self.space_of_prefix(prefix) != Some(space) {
-                return None;
-            }
-            Some(
-                attribute
-                    .normalized_value(XmlVersion::Implicit1_0)
-                    .unwrap_or_default(),
-            )
-        })
+        unchecked_attributes(element)
+            .flatten()
+            .find_map(|attribute| {
+                let (prefix, name) = attribute.key.into_inner().split_once(':')?;
+                if name != local || prefix == "xmlns" || self.cached_space(prefix) != Some(space) {
+                    return None;
+                }
+                Some(
+                    attribute
+                        .normalized_value(XmlVersion::Implicit1_0)
+                        .unwrap_or_default(),
+                )
+            })
+    }
+
+    /// The namespace a prefix is bound to in the current scope, from the cache when the
+    /// prefix was resolved since the bindings last changed.
+    fn cached_space(&self, prefix: &str) -> Option<Space> {
+        match self.cache.iter().find(|(cached, _)| same(cached, prefix)) {
+            Some((_, space)) => Some(*space),
+            None => self.space_of_prefix(prefix),
+        }
     }
 
     /// The namespace a prefix is bound to in the current scope.

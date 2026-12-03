@@ -21,12 +21,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-**Status:** early. The API is `0.x` and will change. It reads the block structure and text,
-searches it, replaces and formats text inside blocks, sets paragraph styles, inserts and
-replaces pictures and deletes blocks, one edit at a time or in atomic batches checked
-against a revision. It also extracts the text of a document, tables as Markdown, in one
-streaming pass without opening it. With the `markdown` feature it also writes a new document
-from Markdown, and inserts blocks written from Markdown into an opened one.
+**Status:** early. The API is `0.x` and will change. It reads the block structure and
+text, searches it, replaces and formats text inside blocks, fills empty paragraphs and
+cells, sets paragraph styles, inserts and replaces pictures and deletes blocks, one edit
+at a time or in atomic batches checked against a revision. It also extracts the text of a
+document, tables as Markdown, in one streaming pass without opening it. With the
+`markdown` feature it also writes a new document from Markdown, and inserts blocks written
+from Markdown into an opened one.
 
 ## How it differs
 
@@ -121,6 +122,19 @@ text. See [docs/performance.md](docs/performance.md).
   which writing the text anew would drop. An edit that would change the text anywhere
   else is refused as well. See
   [ADR 0003](docs/adr/0003-edits-refuse-what-they-would-move.md).
+- **Fill empty paragraphs and cells.** `fill_text` writes text into a paragraph or a table
+  cell that has none, such as a blank of a form or a cell of a table template, where
+  `replace_text` has no fragment to find. The text goes into a new run at the end of the
+  paragraph, a cell's first, formatted as the paragraph mark, as Word formats text typed
+  there; tabs and line feeds become `w:tab` and `w:br`. Marks without text stay where they
+  are, but a bookmark or permission range that starts and ends in the paragraph takes the
+  text inside it, so a bookmarked blank names what fills it. A block with text, a table, a
+  row, a content control and a cell that continues a merge are refused, and so are a cell
+  whose insertion, deletion or change of merge is tracked (`w:cellIns`, `w:cellDel`,
+  `w:cellMerge`), a cell of a row whose insertion or deletion is, a paragraph or cell that
+  holds hidden text, a field, a link, a picture, alternate content or anything else its text
+  does not show, and text the mark or the styles would hide. See
+  [ADR 0010](docs/adr/0010-filling-empty-blocks.md).
 - **Format a fragment, and only it.** `format_text` turns bold, italic, a single
   underline or strikethrough on or off for a fragment found as `replace_text` finds it.
   Runs are split only where the fragment starts or ends inside them, so the text outside
@@ -223,7 +237,10 @@ thousand links stay within the same kind of cap and deadline. Extracting text re
 every hostile package with the error opening gives, writes a large document, a row of a
 hundred thousand cells and tables nested 64 deep under a cap of half a mebibyte, and
 writes no more than seven times the markup of the shortest tables that ask for empty
-cells.
+cells. A batch of five thousand fills of table cells and one fill of a cell of twenty
+thousand paragraphs apply within the same kind of deadline, a batch of seven thousand
+fills in a shuffled order takes less than twice as long as in document order, and a batch
+of fills holds a mebibyte of what it reads ahead however much it names.
 
 ## Development
 

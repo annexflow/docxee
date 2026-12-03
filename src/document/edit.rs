@@ -1,9 +1,14 @@
 //! The editing core: a paragraph edited through its tree, and the journal that lets a batch
-//! undo what its edits overwrote or deleted. See ADR 0004.
+//! undo what its edits overwrote or deleted. How the paragraph is read is in `read.rs`. See
+//! ADR 0004.
+
+mod read;
 
 use std::io::{self, Read};
 use std::mem;
-use std::ops::Range;
+
+pub(super) use read::ReadAhead;
+use read::malformed;
 
 use super::Document;
 use super::address::Address;
@@ -49,32 +54,20 @@ impl Document {
             Visibility<'_>,
         ) -> Result<String, EditError>,
     ) -> Result<(), EditError> {
-        let malformed = |message: String| EditError::MalformedBlock {
-            address: address.clone(),
-            message,
-        };
-        let mut tree = self.paragraph_tree(id).map_err(malformed)?;
-        let visibility = Visibility {
-            hiding: &self.hiding,
-            table: self.index.paragraphs[id].table,
-            fields: self.index.fields(id),
-        };
-        let before = tree.text(visibility);
-        if before.text.as_str() != &*self.index.paragraphs[id].text {
-            return Err(malformed(
-                "the paragraph reads differently as a tree than while streaming".to_owned(),
-            ));
-        }
+        let (mut tree, visibility, before) = self.read_paragraph(address, id)?;
         let expected = change(&mut tree, &before, visibility)?;
         // Misplaced markup, such as a run's properties after its first child, could make
         // an edit change text it does not edit.
         let after = tree.text(visibility);
         if after.text != expected {
             return Err(malformed(
+                address,
                 "the edit would change text it does not edit".to_owned(),
             ));
         }
-        let xml = tree.to_xml().map_err(malformed)?;
+        let xml = tree
+            .to_xml()
+            .map_err(|message| malformed(address, message))?;
         let main_size = self.main_size - self.paragraph_length(id) as u64 + xml.len() as u64;
         self.check_size(&self.main, main_size, self.total_size(main_size, None))?;
         self.main_size = main_size;
@@ -132,35 +125,6 @@ impl Document {
         self.edits
             .get(&id)
             .map_or(self.index.paragraphs[id].range.len(), String::len)
-    }
-
-    /// The current XML of a paragraph parsed as a tree: the edited XML, or the original
-    /// bytes streamed out of the package.
-    fn paragraph_tree(&self, id: usize) -> Result<ParagraphTree, String> {
-        let paragraph = &self.index.paragraphs[id];
-        let original;
-        let xml = match self.edits.get(&id) {
-            Some(xml) => xml.as_str(),
-            None => {
-                original = self.original_bytes(paragraph.range.clone())?;
-                &original
-            }
-        };
-        ParagraphTree::parse(xml, &self.index.bindings(paragraph.scope), self.index.word)
-    }
-
-    /// Bytes of the original main part in `range`, streamed without keeping the rest.
-    fn original_bytes(&self, range: Range<usize>) -> Result<String, String> {
-        let bytes = self
-            .package
-            .stream_part(&self.main, |input| {
-                skip(input, range.start as u64)?;
-                let mut bytes = vec![0; range.len()];
-                input.read_exact(&mut bytes)?;
-                Ok(bytes)
-            })
-            .map_err(|error| error.to_string())?;
-        String::from_utf8(bytes).map_err(|error| error.to_string())
     }
 }
 

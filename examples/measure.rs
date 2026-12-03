@@ -10,8 +10,9 @@
 //! phase started, and the heap the phase leaves held. Before opening the document, it
 //! extracts its text without opening it, into a string (`extract`) and into a writer that
 //! discards it (`to sink`), which is the pass alone. Synthetic documents carry a
-//! 16 MiB incompressible image part next to the main part, as scanned contracts do. With
-//! the `markdown` feature it also writes new documents from Markdown as long as the
+//! 16 MiB incompressible image part next to the main part, as scanned contracts do, and
+//! blanks to fill: an empty paragraph near the end and two empty cells in every table.
+//! With the `markdown` feature it also writes new documents from Markdown as long as the
 //! default limit allows, inserts the same texts into a document, and applies batches of
 //! insertions that each add a link. Last, it applies batches of pictures, one in each
 //! paragraph of a document of short paragraphs.
@@ -107,10 +108,45 @@ fn measure(name: &str, bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>>
         .filter(|block| block.kind() == BlockKind::Table)
         .nth(tables / 2)
         .map(|block| block.address().clone());
+    // The blanks: the last empty paragraph of the body, and the empty cells that Word shows,
+    // two in every table of a synthetic document. A real document's blanks may hold what a
+    // fill refuses, which is reported.
+    let blank = document
+        .blocks()
+        .filter(|block| block.kind() == BlockKind::Paragraph && block.text().is_empty())
+        .map(|block| block.address().clone())
+        .filter(|address| !address.to_string().contains('.'))
+        .last();
+    let cells = document
+        .blocks()
+        .filter(|block| block.kind() == BlockKind::Cell && block.text().is_empty())
+        .filter(|block| block.grid().is_some_and(|place| !place.continues_above()))
+        .map(|block| block.address().clone())
+        .collect::<Vec<_>>();
     drop((outline, page, found, text));
     phase("replace", || {
         document.replace_text(&address, &fragment, "replaced text")
     })?;
+    if let Some(blank) = blank {
+        report(phase("fill", || document.fill_text(&blank, "filled text")));
+    }
+    // The first empty cell of the table in the middle alone, then the second empty cell of
+    // every table in one batch.
+    if cells.len() >= 2 {
+        let middle = (cells.len() / 2) & !1;
+        report(phase("fill cell", || {
+            document.fill_text(&cells[middle], "filled")
+        }));
+        let edits = cells
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .map(|cell| Edit::fill_text(cell.clone(), "filled"))
+            .collect::<Vec<_>>();
+        println!("  a batch of {} cell fills:", edits.len());
+        let base = document.revision();
+        report(phase("fill batch", || document.apply(base, &edits)));
+    }
     if let Some(table) = table {
         phase("delete", || document.delete_block(&table))?;
     }
@@ -183,6 +219,13 @@ fn markdown() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Prints why a phase was refused, which a real document's content can make it.
+fn report<T>(result: Result<T, impl std::fmt::Display>) {
+    if let Err(error) = result {
+        println!("  refused: {error}");
+    }
+}
+
 /// Applies batches of insertions of a 1 × 1 PNG, one after the text of each paragraph of a
 /// document of as many short paragraphs, with the limit on parts raised for the largest,
 /// since each picture adds one.
@@ -251,7 +294,8 @@ fn main_part_size(bytes: &[u8]) -> u64 {
 }
 
 /// A Word-like document: paragraphs of three formatted runs with revision IDs, a table every
-/// fifty paragraphs, and an incompressible image part of `image_bytes`.
+/// fifty paragraphs whose last row ends in two empty cells, an empty paragraph ten from the
+/// end, and an incompressible image part of `image_bytes`.
 fn synthetic(paragraphs: usize, image_bytes: usize) -> Vec<u8> {
     let mut body = String::new();
     for index in 0..paragraphs {
@@ -260,6 +304,10 @@ fn synthetic(paragraphs: usize, image_bytes: usize) -> Vec<u8> {
             for row in 0..5 {
                 body.push_str("<w:tr>");
                 for column in 0..3 {
+                    if row == 4 && column > 0 {
+                        body.push_str(r#"<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:rPr><w:sz w:val="22"/></w:rPr></w:pPr></w:p></w:tc>"#);
+                        continue;
+                    }
                     body.push_str(&format!(
                         r#"<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>cell {index}.{row}.{column}</w:t></w:r></w:p></w:tc>"#
                     ));
@@ -267,6 +315,16 @@ fn synthetic(paragraphs: usize, image_bytes: usize) -> Vec<u8> {
                 body.push_str("</w:tr>");
             }
             body.push_str("</w:tbl>");
+        }
+        if index + 10 == paragraphs {
+            body.push_str(&format!(
+                concat!(
+                    r#"<w:p w14:paraId="{id:08X}" w14:textId="77777777">"#,
+                    r#"<w:pPr><w:spacing w:after="120"/><w:rPr><w:sz w:val="22"/></w:rPr></w:pPr></w:p>"#
+                ),
+                id = index
+            ));
+            continue;
         }
         body.push_str(&format!(
             concat!(
