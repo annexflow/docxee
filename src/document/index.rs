@@ -1108,9 +1108,7 @@ mod tests {
     const WORD_LIKE_STYLES: &str = include_str!("../../tests/fixtures/word-like/word/styles.xml");
 
     fn styles() -> Hiding {
-        Hiding::read(WORD_LIKE_STYLES.as_bytes(), &Limits::default())
-            .expect("styles read")
-            .0
+        Hiding::read_bytes(WORD_LIKE_STYLES.as_bytes(), &Limits::default()).expect("styles read")
     }
 
     /// The edit path finds a fragment in the streamed text and edits the tree: both must

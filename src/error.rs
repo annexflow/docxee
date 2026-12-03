@@ -26,6 +26,10 @@ pub enum OpenError {
         limit: usize,
     },
     /// One part declares more bytes than [`Limits::max_part_bytes`](crate::Limits::max_part_bytes).
+    ///
+    /// A styles part that names more distinct style ids than fit in 32 bits is refused the
+    /// same way, with the bytes read before the refusal as the limit. That takes a part of
+    /// tens of gigabytes, which only a limit far above the default lets through.
     #[error("part {name} declares {size} bytes, more than the limit of {limit}")]
     #[non_exhaustive]
     PartTooLarge {

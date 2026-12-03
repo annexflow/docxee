@@ -17,11 +17,12 @@ mod pictures;
 mod relationships;
 
 use std::alloc::System;
+use std::fmt::Write as _;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use cap::Cap;
-use docxee::{BlockKind, Document, Edit, Limits, OpenError, Package, XmlError};
+use docxee::{BlockKind, Document, Edit, Limits, OpenError, Package, XmlError, extract_text};
 
 use archive::{Entry, docx_parts, mebibytes_to_bytes, zip};
 
@@ -46,16 +47,25 @@ fn open_bounded(bytes: &[u8]) -> Result<Document, OpenError> {
     bounded(BUDGET, || Document::open(bytes))
 }
 
-/// Runs `work` allowed to allocate `budget` bytes above what is held when it starts.
+/// Runs `work` allowed to allocate `budget` bytes above what is held when it starts, within
+/// the deadline.
 fn bounded<T>(budget: usize, work: impl FnOnce() -> T) -> T {
+    let started = Instant::now();
+    let result = capped(budget, work);
+    let elapsed = started.elapsed();
+    assert!(elapsed < DEADLINE, "took {elapsed:?}");
+    result
+}
+
+/// Runs `work` under the allocation cap of [`bounded`] without its deadline, for an input
+/// whose time follows its size and is no test of speed: scanning a part of tens of megabytes
+/// takes seconds in an unoptimized build.
+fn capped<T>(budget: usize, work: impl FnOnce() -> T) -> T {
     ALLOCATOR
         .set_limit(ALLOCATOR.allocated() + budget)
         .expect("the cap is above current usage");
-    let started = Instant::now();
     let result = work();
-    let elapsed = started.elapsed();
     ALLOCATOR.set_limit(usize::MAX).expect("the cap is lifted");
-    assert!(elapsed < DEADLINE, "took {elapsed:?}");
     result
 }
 
@@ -541,23 +551,108 @@ fn styled_docx(body: &str, styles: &str) -> Vec<u8> {
 }
 
 /// Each style is resolved once: a chain of styles costs its length, not its length squared,
-/// which for twenty thousand styles took seconds.
+/// which for twenty thousand styles took seconds. A chain that comes to what an id naming
+/// no style gets is not kept once resolved: the opened document holds under 64 KiB besides
+/// its archive, where keeping every paragraph style held 0.9 MiB.
 #[test]
 fn a_long_chain_of_styles_resolves_in_linear_time() {
     let _alone = alone();
     let mut styles = String::new();
     for index in 0..20_000 {
         styles.push_str(&format!(
-            r#"<w:style w:type="character" w:styleId="s{index}"><w:basedOn w:val="s{}"/></w:style>"#,
+            r#"<w:style w:type="paragraph" w:styleId="s{index}"><w:basedOn w:val="s{}"/></w:style>"#,
             index + 1
         ));
     }
     let bytes = styled_docx(
-        r#"<w:p><w:r><w:rPr><w:rStyle w:val="s0"/></w:rPr><w:t>text</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="s0"/></w:pPr><w:r><w:t>text</w:t></w:r></w:p>"#,
         &styles,
     );
-    let document = open_bounded(&bytes).expect("opens");
+    let before = ALLOCATOR.allocated();
+    let document = bounded(BUDGET, move || Document::open(bytes)).expect("opens");
+    let held = ALLOCATOR.allocated() - before;
+    assert!(
+        held < 64 << 10,
+        "the document holds {held} bytes besides its archive"
+    );
     assert_eq!(document.text(), "text");
+}
+
+/// What styles cost follows what they say about hiding, not how many there are. A million
+/// styles that set nothing and name no base, a styles part of 30 MB, are not kept: the
+/// document's text is extracted, and the document opens, each within a quarter of a
+/// mebibyte, the style that hides still read. Keeping every style took 203 MiB.
+#[test]
+fn a_million_styles_that_set_nothing_are_not_kept() {
+    let _alone = alone();
+    let mut styles = String::new();
+    for index in 0..1_000_000 {
+        write!(styles, r#"<w:style w:styleId="s{index}"/>"#).expect("a string accepts writes");
+    }
+    styles.push_str(
+        r#"<w:style w:type="character" w:styleId="Secret"><w:rPr><w:vanish/></w:rPr></w:style>"#,
+    );
+    let bytes = styled_docx(
+        concat!(
+            r#"<w:p><w:pPr><w:pStyle w:val="s999999"/></w:pPr><w:r><w:t>shown</w:t></w:r></w:p>"#,
+            r#"<w:p><w:r><w:rPr><w:rStyle w:val="Secret"/></w:rPr><w:t>hidden</w:t></w:r>"#,
+            r#"<w:r><w:t>plain</w:t></w:r></w:p>"#
+        ),
+        &styles,
+    );
+    drop(styles);
+    let budget = 256 << 10;
+
+    let mut text = Vec::with_capacity(64);
+    let extracted = capped(budget, || {
+        extract_text(&bytes, &Limits::default(), &mut text)
+    })
+    .expect("extracts");
+    assert_eq!(text, b"shown\nplain");
+    assert!(extracted.has_hidden_text());
+    let document = capped(budget, move || Document::open(bytes)).expect("opens");
+    assert_eq!(document.text(), "shown\nplain");
+    assert!(document.has_hidden_text());
+}
+
+/// Styles take time that follows their part, read once, and a second time up to the last
+/// style that sets nothing of a kind whose default style sets something. Fifty thousand
+/// styles that set nothing are extracted and opened within the deadline, each in under a
+/// second in an unoptimized build: read once; read again to their end for one paragraph
+/// style after them that sets nothing, under a default paragraph style that hides; and read
+/// again for all of them, under that default. A reading that took time squared in the
+/// styles would take minutes.
+#[test]
+fn styles_are_read_once_or_twice_within_the_deadline() {
+    let _alone = alone();
+    const HIDING_DEFAULT: &str = r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:vanish/></w:rPr></w:style>"#;
+    let body = concat!(
+        r#"<w:p><w:pPr><w:pStyle w:val="Blank"/></w:pPr><w:r><w:t>blank</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="Missing"/></w:pPr><w:r><w:t>missing</w:t></w:r></w:p>"#,
+    );
+    for (kind, default, expected) in [
+        ("paragraph", "", "blank\nmissing"),
+        ("character", HIDING_DEFAULT, "blank\n"),
+        ("paragraph", HIDING_DEFAULT, "blank\n"),
+    ] {
+        let mut styles = String::from(default);
+        for index in 0..50_000 {
+            write!(styles, r#"<w:style w:type="{kind}" w:styleId="s{index}"/>"#)
+                .expect("a string accepts writes");
+        }
+        styles.push_str(r#"<w:style w:styleId="Blank"/>"#);
+        let bytes = styled_docx(body, &styles);
+        drop(styles);
+
+        let mut text = Vec::with_capacity(64);
+        bounded(BUDGET, || {
+            extract_text(&bytes, &Limits::default(), &mut text)
+        })
+        .expect("extracts");
+        assert_eq!(text, expected.as_bytes(), "{kind} styles under {default:?}");
+        let document = bounded(BUDGET, move || Document::open(bytes)).expect("opens");
+        assert_eq!(document.text(), expected, "{kind} styles under {default:?}");
+    }
 }
 
 /// Namespace scopes store their own declarations and share equal ones: rows that each

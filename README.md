@@ -95,16 +95,18 @@ text. See [docs/performance.md](docs/performance.md).
 - **Extract text for search and language models.** `extract_text` writes the text of a
   document to any `io::Write` as it reads the main part, without opening a `Document`: the
   archive is borrowed, not copied, and memory does not grow with the length of the document.
-  It grows, as opening's does, with the styles part, the relationships of the main part, the
-  largest XML event and the longest paragraph; `extract_text` says how much. The package is
-  checked and refused as opening refuses it. A paragraph is a line as above, so a document
-  without tables reads exactly as `text()`; a table is a Markdown table whose cells keep
-  their grid columns and whose first row is as wide as its grid, with a cell's paragraphs
-  joined with `<br>`, its `|` escaped, and a nested table written into its cell. Text that
-  Word does not show is left out and flagged: hidden text and field codes as everywhere
-  else, and the text of a cell that a vertical merge covers. The text is at most seven times
-  as long as the main part. `extract_text_to_string` appends to a `String`. See [ADR
-  0009](docs/adr/0009-streaming-text-extraction.md).
+  It grows, as opening's does, with the styles that say something about hiding rather than
+  with how many styles there are, though when the default style of a kind says something,
+  every style of that kind counts; with the relationships of the main part, the largest XML
+  event and the longest paragraph; `extract_text` says how much. The package is checked and
+  refused as opening refuses it. A paragraph is a line as above, so a document without
+  tables reads exactly as `text()`; a table is a Markdown table whose cells keep their grid
+  columns and whose first row is as wide as its grid, with a cell's paragraphs joined with
+  `<br>`, its `|` escaped, and a nested table written into its cell. Text that Word does not
+  show is left out and flagged: hidden text and field codes as everywhere else, and the text
+  of a cell that a vertical merge covers. The text is at most seven times as long as the
+  main part. `extract_text_to_string` appends to a `String`. See
+  [ADR 0009](docs/adr/0009-streaming-text-extraction.md).
 - **Walk and search lazily.** `blocks()` is an iterator, so `blocks().skip(n).take(m)` is
   one page of a long document; `find()` yields the paragraph and byte range of each
   occurrence, overlapping ones included.
