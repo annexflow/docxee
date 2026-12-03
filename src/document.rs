@@ -8,6 +8,7 @@ mod builtin_styles;
 mod content_types;
 mod delete;
 mod edit;
+mod extract;
 mod format;
 mod grid;
 mod image_size;
@@ -37,7 +38,7 @@ use quick_xml::events::{BytesStart, Event};
 use self::index::{Index, IndexError};
 use self::styles::Hiding;
 use crate::error::ArchiveError;
-use crate::package::Content;
+use crate::package::{Archive, Content};
 use crate::xml::{ScanError, Scanned, Scanner, Space, skip_byte_order_mark};
 use crate::{Limits, OpenError, Package, SaveError, XmlError};
 
@@ -45,6 +46,7 @@ pub use self::address::{Address, ParseAddressError};
 pub use self::batch::{Edit, Revision};
 pub use self::blocks::{Block, BlockKind, Blocks, Match, Matches};
 pub use self::builtin_styles::ParagraphStyle;
+pub use self::extract::{Extracted, extract_text, extract_text_to_string};
 pub use self::format::Format;
 pub use self::grid::GridPlace;
 #[cfg(feature = "markdown")]
@@ -53,6 +55,9 @@ pub use self::picture::Picture;
 
 /// Package relationships part, where the main document is named.
 const PACKAGE_RELATIONSHIPS: &str = "_rels/.rels";
+
+/// Size of the buffer a streaming pass reads the main part through.
+const MAIN_BUFFER: usize = 64 * 1024;
 
 /// A DOCX document opened for lossless editing.
 ///
@@ -127,36 +132,17 @@ impl Document {
     /// nesting depth limit and refuses DTDs. Only these two parts are decompressed.
     pub fn open_with_limits(bytes: impl Into<Vec<u8>>, limits: &Limits) -> Result<Self, OpenError> {
         let package = Package::open_with_limits(bytes, limits)?;
-        let main = main_part_name(&package, limits)?;
-        let (hiding, styles) = read_hiding(&package, &main, limits)?;
-        let corrupt = |error: ArchiveError| OpenError::CorruptPart {
-            name: main.clone(),
-            error,
-        };
-        let index = package
+        let archive = package.archive();
+        let main = main_part_name(archive, limits)?;
+        let (hiding, styles) = read_hiding(archive, &main, limits)?;
+        let index = archive
             .stream_part(&main, |input| {
-                let input = BufReader::with_capacity(64 * 1024, input);
+                let input = BufReader::with_capacity(MAIN_BUFFER, input);
                 Ok(Index::build(input, limits, &hiding))
             })
-            .map_err(corrupt)?
-            .map_err(|error| match error {
-                IndexError::Xml(error) => OpenError::Xml {
-                    name: main.clone(),
-                    error,
-                },
-                IndexError::Io(error) => corrupt(ArchiveError::io(error)),
-                IndexError::NotWordDocument => OpenError::NotWordDocument { name: main.clone() },
-            })?;
-        let declared = package.declared_size(&main).unwrap_or(0);
-        if index.length != declared {
-            return Err(corrupt(ArchiveError::io(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "decompresses to {} bytes, {declared} declared",
-                    index.length
-                ),
-            ))));
-        }
+            .map_err(|error| corrupt_part(&main, error))?
+            .map_err(|error| index_failure(&main, error))?;
+        check_length(archive, &main, index.length)?;
         Ok(Self {
             main_size: index.length,
             package,
@@ -336,16 +322,54 @@ fn copy_exact(input: &mut dyn Read, out: &mut dyn Write, count: u64) -> io::Resu
 
 /// Finds the main document part through the package relationships: the `officeDocument`
 /// relationship, in transitional and strict conformance alike.
-fn main_part_name(package: &Package, limits: &Limits) -> Result<String, OpenError> {
-    let target = relationship_target(package, PACKAGE_RELATIONSHIPS, &OFFICE_DOCUMENT, limits)?
+fn main_part_name(archive: Archive<'_>, limits: &Limits) -> Result<String, OpenError> {
+    let target = relationship_target(archive, PACKAGE_RELATIONSHIPS, &OFFICE_DOCUMENT, limits)?
         .ok_or(OpenError::NoMainDocument)?;
     let name = resolve_target("", &target).ok_or_else(|| OpenError::MissingPart {
         name: target.clone(),
     })?;
-    package
+    archive
         .canonical_name(&name)
         .map(str::to_owned)
         .ok_or(OpenError::MissingPart { name })
+}
+
+/// The refusal of a main part `main` whose index pass stopped with `error`.
+fn index_failure(main: &str, error: IndexError) -> OpenError {
+    match error {
+        IndexError::Xml(error) => OpenError::Xml {
+            name: main.to_owned(),
+            error,
+        },
+        IndexError::Io(error) => corrupt_part(main, ArchiveError::io(error)),
+        IndexError::NotWordDocument => OpenError::NotWordDocument {
+            name: main.to_owned(),
+        },
+    }
+}
+
+/// Refuses a part `name` that decompressed to `length` bytes when the archive declares
+/// another size: the stream stops one byte past the declared size, so a longer part reads
+/// as one byte longer.
+fn check_length(archive: Archive<'_>, name: &str, length: u64) -> Result<(), OpenError> {
+    let declared = archive.declared_size(name).unwrap_or(0);
+    if length == declared {
+        return Ok(());
+    }
+    Err(corrupt_part(
+        name,
+        ArchiveError::io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("decompresses to {length} bytes, {declared} declared"),
+        )),
+    ))
+}
+
+fn corrupt_part(name: &str, error: ArchiveError) -> OpenError {
+    OpenError::CorruptPart {
+        name: name.to_owned(),
+        error,
+    }
 }
 
 /// The relationship type of the main document, transitional and strict.
@@ -363,15 +387,15 @@ const STYLES: [&str; 2] = [
 /// Reads the styles part of the main part, if it has one, for what its styles hide, and
 /// returns it with the part's name.
 fn read_hiding(
-    package: &Package,
+    archive: Archive<'_>,
     main: &str,
     limits: &Limits,
 ) -> Result<(Hiding, Option<String>), OpenError> {
     let (relationships, directory) = relationships::part_of(main);
-    if package.canonical_name(&relationships).is_none() {
+    if archive.canonical_name(&relationships).is_none() {
         return Ok((Hiding::default(), None));
     }
-    let Some(target) = relationship_target(package, &relationships, &STYLES, limits)? else {
+    let Some(target) = relationship_target(archive, &relationships, &STYLES, limits)? else {
         return Ok((Hiding::default(), None));
     };
     // A styles part that is named but cannot be found refuses the document: reading on
@@ -379,29 +403,17 @@ fn read_hiding(
     let name = resolve_target(&directory, &target).ok_or_else(|| OpenError::MissingPart {
         name: target.clone(),
     })?;
-    let name = package
+    let name = archive
         .canonical_name(&name)
         .ok_or(OpenError::MissingPart { name })?;
-    let (hiding, length) = package
+    let (hiding, length) = archive
         .stream_part(name, |input| {
             let input = BufReader::with_capacity(64 * 1024, input);
             Ok(Hiding::read(input, limits))
         })
-        .map_err(|error| OpenError::CorruptPart {
-            name: name.to_owned(),
-            error,
-        })?
+        .map_err(|error| corrupt_part(name, error))?
         .map_err(|error| scan_failure(name, error))?;
-    let declared = package.declared_size(name).unwrap_or(0);
-    if length != declared {
-        return Err(OpenError::CorruptPart {
-            name: name.to_owned(),
-            error: ArchiveError::io(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("decompresses to {length} bytes, {declared} declared"),
-            )),
-        });
-    }
+    check_length(archive, name, length)?;
     Ok((hiding, Some(name.to_owned())))
 }
 
@@ -410,7 +422,7 @@ fn read_hiding(
 /// relationship. More than one such relationship is refused, since readers could pick
 /// different ones.
 fn relationship_target(
-    package: &Package,
+    archive: Archive<'_>,
     relationships: &str,
     kinds: &[&str],
     limits: &Limits,
@@ -419,7 +431,7 @@ fn relationship_target(
         name: relationships.to_owned(),
         error,
     };
-    let bytes = package.read_part(relationships)?;
+    let bytes = archive.read_part(relationships)?;
     let mut text = bytes.as_slice();
     skip_byte_order_mark(&mut text).map_err(|error| scan_failure(relationships, error))?;
     let mut scanner = Scanner::new(text, limits);

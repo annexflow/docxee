@@ -30,9 +30,23 @@ use crate::{Limits, OpenError, ReadError, SaveError};
 #[derive(Debug, Clone)]
 pub struct Package {
     source: Vec<u8>,
+    directory: Directory,
+}
+
+/// The entries of an archive as its directory declares them, read within [`Limits`].
+#[derive(Debug, Clone)]
+pub(crate) struct Directory {
     entries: Vec<Entry>,
     /// Sum of the decompressed sizes the archive declares.
     total: u64,
+}
+
+/// The parts of a package, read from archive bytes that someone else holds: a [`Package`]
+/// lends its own, and text extraction borrows the caller's without copying them.
+#[derive(Clone, Copy)]
+pub(crate) struct Archive<'a> {
+    source: &'a [u8],
+    directory: &'a Directory,
 }
 
 #[derive(Debug, Clone)]
@@ -60,45 +74,14 @@ impl Package {
     /// directory; no entry is decompressed.
     pub fn open_with_limits(bytes: impl Into<Vec<u8>>, limits: &Limits) -> Result<Self, OpenError> {
         let source = bytes.into();
-        let too_many = |count: usize| OpenError::TooManyParts {
-            count,
-            limit: limits.max_parts(),
-        };
-        // The ZIP reader parses every directory record before it can be asked how many
-        // there are, so the count the end records declare is checked first.
-        if let Some(declared) = directory::declared_entries(&source)
-            && declared > limits.max_parts() as u64
-        {
-            return Err(too_many(usize::try_from(declared).unwrap_or(usize::MAX)));
-        }
-        let mut archive =
-            ZipArchive::new(Cursor::new(source.as_slice())).map_err(ArchiveError::zip)?;
-        let count = archive.len();
-        if count > limits.max_parts() {
-            return Err(too_many(count));
-        }
-        // The ZIP reader keys entries by name, so an exact repeat hides one entry, and it
-        // reads only as many records as the end record declares. Counting the records in
-        // the directory exposes both.
-        let records = directory::count_records(&source, archive.central_directory_start());
-        if archive.has_duplicate_names() || records != count {
-            return Err(OpenError::DuplicateEntries {
-                listed: records.max(count),
-                distinct: count,
-            });
-        }
-        let (entries, total) = read_directory(&mut archive, limits)?;
-        Ok(Self {
-            source,
-            entries,
-            total,
-        })
+        let directory = Directory::read(&source, limits)?;
+        Ok(Self { source, directory })
     }
 
     /// Names of the parts in archive order, without a leading `/`.
     pub fn part_names(&self) -> PartNames<'_> {
         PartNames {
-            entries: self.entries.iter(),
+            entries: self.directory.entries.iter(),
         }
     }
 
@@ -108,14 +91,7 @@ impl Package {
     /// Decompression stops one byte past the size the archive declares, so a header that
     /// understates the size cannot make it exceed the limit checked on open.
     pub fn read_part(&self, name: &str) -> Result<Vec<u8>, ReadError> {
-        let entry = self.entry(name).ok_or_else(|| ReadError::MissingPart {
-            name: name.to_owned(),
-        })?;
-        self.read_entry(entry)
-            .map_err(|error| ReadError::CorruptPart {
-                name: entry.name.clone(),
-                error,
-            })
+        self.archive().read_part(name)
     }
 
     /// Writes the package back, every entry copied from the source archive as the type's
@@ -124,9 +100,17 @@ impl Package {
         self.save_with(Vec::new())
     }
 
+    /// The parts of the package, read from the bytes it holds.
+    pub(crate) fn archive(&self) -> Archive<'_> {
+        Archive {
+            source: &self.source,
+            directory: &self.directory,
+        }
+    }
+
     /// Canonical name of a part: the spelling the archive uses.
     pub(crate) fn canonical_name(&self, name: &str) -> Option<&str> {
-        self.entry(name).map(|entry| entry.name.as_str())
+        self.archive().canonical_name(name)
     }
 
     /// Writes the package back with `parts` written anew or left out; every other entry is
@@ -153,7 +137,7 @@ impl Package {
         writer
             .set_raw_comment(archive.comment().into())
             .map_err(ArchiveError::zip)?;
-        for entry in &self.entries {
+        for entry in &self.directory.entries {
             let source = archive
                 .by_index_raw(entry.index)
                 .map_err(ArchiveError::zip)?;
@@ -206,17 +190,103 @@ impl Package {
         Ok(output.into_inner())
     }
 
-    fn entry(&self, name: &str) -> Option<&Entry> {
+    /// Streams a part through `read`; see [`Archive::stream_part`].
+    pub(crate) fn stream_part<T>(
+        &self,
+        name: &str,
+        read: impl FnOnce(&mut dyn Read) -> io::Result<T>,
+    ) -> Result<T, ArchiveError> {
+        self.archive().stream_part(name, read)
+    }
+
+    /// Decompressed size the archive declares for a part.
+    pub(crate) fn declared_size(&self, name: &str) -> Option<u64> {
+        self.archive().declared_size(name)
+    }
+
+    /// Number of entries, directories included, as [`Limits::max_parts`] counts them.
+    pub(crate) fn entry_count(&self) -> usize {
+        self.directory.entries.len()
+    }
+
+    /// Sum of the decompressed sizes the archive declares, as
+    /// [`Limits::max_total_bytes`] counts it.
+    pub(crate) fn declared_total(&self) -> u64 {
+        self.directory.total
+    }
+}
+
+impl Directory {
+    /// Reads the directory of the archive in `source` without decompressing any entry,
+    /// refusing it as soon as it breaks one of `limits` or lists a name twice.
+    pub(crate) fn read(source: &[u8], limits: &Limits) -> Result<Self, OpenError> {
+        let too_many = |count: usize| OpenError::TooManyParts {
+            count,
+            limit: limits.max_parts(),
+        };
+        // The ZIP reader parses every directory record before it can be asked how many
+        // there are, so the count the end records declare is checked first.
+        if let Some(declared) = directory::declared_entries(source)
+            && declared > limits.max_parts() as u64
+        {
+            return Err(too_many(usize::try_from(declared).unwrap_or(usize::MAX)));
+        }
+        let mut archive = ZipArchive::new(Cursor::new(source)).map_err(ArchiveError::zip)?;
+        let count = archive.len();
+        if count > limits.max_parts() {
+            return Err(too_many(count));
+        }
+        // The ZIP reader keys entries by name, so an exact repeat hides one entry, and it
+        // reads only as many records as the end record declares. Counting the records in
+        // the directory exposes both.
+        let records = directory::count_records(source, archive.central_directory_start());
+        if archive.has_duplicate_names() || records != count {
+            return Err(OpenError::DuplicateEntries {
+                listed: records.max(count),
+                distinct: count,
+            });
+        }
+        let (entries, total) = read_directory(&mut archive, limits)?;
+        Ok(Self { entries, total })
+    }
+
+    /// Lends the parts of the archive in `source`, whose directory this is.
+    pub(crate) fn over<'a>(&'a self, source: &'a [u8]) -> Archive<'a> {
+        Archive {
+            source,
+            directory: self,
+        }
+    }
+}
+
+impl<'a> Archive<'a> {
+    /// Decompresses a part; see [`Package::read_part`].
+    pub(crate) fn read_part(self, name: &str) -> Result<Vec<u8>, ReadError> {
+        let entry = self.entry(name).ok_or_else(|| ReadError::MissingPart {
+            name: name.to_owned(),
+        })?;
+        self.read_entry(entry)
+            .map_err(|error| ReadError::CorruptPart {
+                name: entry.name.clone(),
+                error,
+            })
+    }
+
+    /// Canonical name of a part: the spelling the archive uses.
+    pub(crate) fn canonical_name(self, name: &str) -> Option<&'a str> {
+        self.entry(name).map(|entry| entry.name.as_str())
+    }
+
+    fn entry(self, name: &str) -> Option<&'a Entry> {
         let name = name.trim_start_matches('/');
-        let parts = || self.entries.iter().filter(|entry| !entry.is_dir);
+        let parts = || self.directory.entries.iter().filter(|entry| !entry.is_dir);
         parts()
             .find(|entry| entry.name == name)
             .or_else(|| parts().find(|entry| entry.name.eq_ignore_ascii_case(name)))
     }
 
-    fn read_entry(&self, entry: &Entry) -> Result<Vec<u8>, ArchiveError> {
-        let mut archive =
-            ZipArchive::new(Cursor::new(self.source.as_slice())).map_err(ArchiveError::zip)?;
+    fn read_entry(self, entry: &Entry) -> Result<Vec<u8>, ArchiveError> {
+        let mut archive = ZipArchive::new(Cursor::new(self.source)).map_err(ArchiveError::zip)?;
         let reader = archive.by_index(entry.index).map_err(ArchiveError::zip)?;
         let mut bytes = Vec::with_capacity(usize::try_from(entry.size).unwrap_or(0));
         reader
@@ -237,10 +307,10 @@ impl Package {
     }
 
     /// Streams a part through `read`. The stream stops one byte past the declared size;
-    /// a caller that reads to the end compares what it read with [`Package::declared_size`],
+    /// a caller that reads to the end compares what it read with [`Archive::declared_size`],
     /// and the decompressor checks the checksum when the end is reached.
     pub(crate) fn stream_part<T>(
-        &self,
+        self,
         name: &str,
         read: impl FnOnce(&mut dyn Read) -> io::Result<T>,
     ) -> Result<T, ArchiveError> {
@@ -250,8 +320,7 @@ impl Package {
                 format!("part {name} is missing"),
             ))
         })?;
-        let mut archive =
-            ZipArchive::new(Cursor::new(self.source.as_slice())).map_err(ArchiveError::zip)?;
+        let mut archive = ZipArchive::new(Cursor::new(self.source)).map_err(ArchiveError::zip)?;
         let mut reader = archive
             .by_index(entry.index)
             .map_err(ArchiveError::zip)?
@@ -260,19 +329,8 @@ impl Package {
     }
 
     /// Decompressed size the archive declares for a part.
-    pub(crate) fn declared_size(&self, name: &str) -> Option<u64> {
+    pub(crate) fn declared_size(self, name: &str) -> Option<u64> {
         self.entry(name).map(|entry| entry.size)
-    }
-
-    /// Number of entries, directories included, as [`Limits::max_parts`] counts them.
-    pub(crate) fn entry_count(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// Sum of the decompressed sizes the archive declares, as
-    /// [`Limits::max_total_bytes`] counts it.
-    pub(crate) fn declared_total(&self) -> u64 {
-        self.total
     }
 }
 

@@ -59,5 +59,13 @@ The first release, 0.1.0.
 - `Block::grid` gives a cell's place in its table's grid as a `GridPlace`: its grid
   column, how many columns and rows it spans, and whether it continues a vertical merge
   from the cell above.
+- `extract_text` writes the text of a document to an `io::Write` in one streaming pass,
+  without opening a `Document` or copying the archive, and `extract_text_to_string` appends
+  it to a `String`. Paragraphs read as `Document::text` reads them, tables as Markdown rows
+  whose cells keep the grid columns `Block::grid` gives, with nested tables inside their
+  cell. Text that Word does not show, hidden text, field codes and cells a vertical merge
+  covers, is left out and flagged by `Extracted::has_hidden_text`. A document is refused
+  with the `OpenError` opening gives; a failing writer is `ExtractError::Write`, with the
+  code `text_unwritable`.
 - Every error a call returns has a stable `code()` and a message that is complete on its
   own.
