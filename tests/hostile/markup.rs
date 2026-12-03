@@ -3,12 +3,19 @@
 
 use std::fmt::Write;
 
-use docxee::{Document, Limits, OpenError, XmlError};
+use docxee::{Address, Document, EditError, Limits, OpenError, Picture, XmlError};
 
 use crate::archive::{Entry, docx_parts, zip};
 use crate::{BUDGET, alone, bounded, document, open_bounded};
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+const XML: &str = "http://www.w3.org/XML/1998/namespace";
+const CONTENT_TYPES: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
+const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+const STYLES: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles";
+const HEADER: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header";
+const OFFICE_DOCUMENT: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
 
 /// A minimal DOCX with `xml` as its main part.
 fn with_main(xml: &str) -> Vec<u8> {
@@ -186,4 +193,181 @@ fn fields_open_across_many_paragraphs_are_stored_once() {
     bounded(BUDGET, || document.replace_text(&last, "shown", "seen")).expect("replaces");
     assert_eq!(document.block_text(&last).as_deref(), Some("seen"));
     assert!(!document.has_hidden_text());
+}
+
+/// Namespaces in XML forbids two attributes of one element with one namespace and local
+/// name, under one prefix or two: `w:val` and `v:val`, with `v` bound to the
+/// WordprocessingML namespace too, are one attribute written twice. Readers disagree on
+/// which value counts: docxee read the first, so `<w:vanish w:val="0" v:val="1"/>` showed
+/// it text that a reader taking the last value hides. Every part that opening reads
+/// refuses such an element as malformed, wherever its prefixes are declared, and the
+/// message names both attributes.
+#[test]
+fn an_attribute_repeated_under_another_prefix_is_refused() {
+    let _alone = alone();
+    let main =
+        |body: &str| format!(r#"<w:document xmlns:w="{W}"><w:body>{body}</w:body></w:document>"#);
+    let relationships = |kind: &str, target: &str, attributes: &str| {
+        format!(
+            concat!(
+                r#"<Relationships xmlns="{RELATIONSHIPS}"><Relationship Id="rId1" Type="{kind}" "#,
+                r#"Target="{target}"{attributes}/></Relationships>"#
+            ),
+            RELATIONSHIPS = RELATIONSHIPS,
+            kind = kind,
+            target = target,
+            attributes = attributes,
+        )
+    };
+    // The package is honest but for `part`, which holds `xml`.
+    let package = |part: &str, xml: &str| {
+        let mut entries = docx_parts(document(main("<w:p/>").as_bytes()));
+        let styles_relationship = relationships(STYLES, "styles.xml", "");
+        entries.push(Entry::stored(
+            "word/_rels/document.xml.rels",
+            styles_relationship.as_bytes(),
+        ));
+        let styles = format!(r#"<w:styles xmlns:w="{W}"/>"#);
+        entries.push(Entry::stored("word/styles.xml", styles.as_bytes()));
+        let entry = entries
+            .iter_mut()
+            .find(|entry| entry.name == part)
+            .expect("a part of the package");
+        *entry = Entry::stored(part, xml.as_bytes());
+        zip(&entries)
+    };
+    let repeated = r#" xmlns:a="urn:z" xmlns:b="urn:z" a:mode="1" b:mode="2""#;
+    let cases = [
+        (
+            "word/document.xml",
+            main(&format!(
+                r#"<w:p xmlns:v="{W}"><w:pPr><w:pStyle w:val="Normal" v:val="Secret"/></w:pPr></w:p>"#
+            )),
+            ["w:val", "v:val"],
+        ),
+        (
+            // Declared on the element itself, after the attributes that use it.
+            "word/document.xml",
+            main(&format!(
+                r#"<w:p><w:r><w:rPr><w:vanish w:val="0" v:val="1" xmlns:v="{W}"/></w:rPr><w:t>x</w:t></w:r></w:p>"#
+            )),
+            ["w:val", "v:val"],
+        ),
+        (
+            // `xml` is bound by definition, and a second prefix for its namespace repeats
+            // `xml:space`.
+            "word/document.xml",
+            main(&format!(
+                r#"<w:p><w:r><w:t xmlns:v="{XML}" xml:space="preserve" v:space="default"> x </w:t></w:r></w:p>"#
+            )),
+            ["xml:space", "v:space"],
+        ),
+        (
+            "word/styles.xml",
+            format!(
+                r#"<w:styles xmlns:w="{W}" xmlns:v="{W}"><w:style w:type="paragraph" v:type="character" w:styleId="S"/></w:styles>"#
+            ),
+            ["w:type", "v:type"],
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            relationships(STYLES, "styles.xml", repeated),
+            ["a:mode", "b:mode"],
+        ),
+        (
+            "_rels/.rels",
+            relationships(OFFICE_DOCUMENT, "word/document.xml", repeated),
+            ["a:mode", "b:mode"],
+        ),
+    ];
+    open_bounded(&package("word/document.xml", &main("<w:p/>"))).expect("an honest package opens");
+    for (part, xml, [first, second]) in cases {
+        let error = open_bounded(&package(part, &xml))
+            .map(drop)
+            .expect_err(&xml);
+        let OpenError::Xml {
+            ref name,
+            error: XmlError::Malformed { ref message, .. },
+            ..
+        } = error
+        else {
+            panic!("{xml}: {error:?}");
+        };
+        assert_eq!(name, part, "{xml}");
+        assert_eq!(error.code(), "xml_malformed", "{xml}");
+        assert!(
+            message.contains(&format!("attribute {first} is repeated as {second}")),
+            "{xml}: {message}"
+        );
+    }
+}
+
+/// A part that only an edit reads is checked as opening checks one. Inserting a picture
+/// reads the content types and, for their drawing ids, the headers the main part names;
+/// when one of them repeats an attribute under another prefix, the insertion is refused
+/// with the part and both attributes named, and the document stays as it was.
+#[test]
+fn an_edit_refuses_a_part_it_reads_that_repeats_an_attribute_under_another_prefix() {
+    let _alone = alone();
+    let repeated = r#" xmlns:a="urn:z" xmlns:b="urn:z" a:mode="1" b:mode="2""#;
+    let types = |attributes: &str| {
+        format!(
+            r#"<Types xmlns="{CONTENT_TYPES}"><Default Extension="xml" ContentType="application/xml"{attributes}/></Types>"#
+        )
+    };
+    let header = |attributes: &str| format!(r#"<w:hdr xmlns:w="{W}"><w:p{attributes}/></w:hdr>"#);
+    let package = |types: &str, header: &str| {
+        let main = format!(
+            r#"<w:document xmlns:w="{W}"><w:body><w:p><w:r><w:t>Seal</w:t></w:r></w:p></w:body></w:document>"#
+        );
+        let relationships = format!(
+            r#"<Relationships xmlns="{RELATIONSHIPS}"><Relationship Id="rId1" Type="{HEADER}" Target="header1.xml"/></Relationships>"#
+        );
+        let mut entries = docx_parts(document(main.as_bytes()));
+        let entry = entries
+            .iter_mut()
+            .find(|entry| entry.name == "[Content_Types].xml")
+            .expect("a content types part");
+        *entry = Entry::stored("[Content_Types].xml", types.as_bytes());
+        entries.push(Entry::stored(
+            "word/_rels/document.xml.rels",
+            relationships.as_bytes(),
+        ));
+        entries.push(Entry::stored("word/header1.xml", header.as_bytes()));
+        zip(&entries)
+    };
+    let picture = Picture::new(b"GIF89a\x01\x00\x01\x00".to_vec());
+    let p1: Address = "p1".parse().expect("an address");
+    let insert = |bytes: Vec<u8>| {
+        let mut document = open_bounded(&bytes).expect("opens");
+        let result = bounded(BUDGET, || document.insert_picture(&p1, "Seal", &picture));
+        (document, result)
+    };
+
+    let (_, honest) = insert(package(&types(""), &header("")));
+    honest.expect("an honest package takes the picture");
+    for (part, bytes) in [
+        (
+            "[Content_Types].xml",
+            package(&types(repeated), &header("")),
+        ),
+        ("word/header1.xml", package(&types(""), &header(repeated))),
+    ] {
+        let (document, result) = insert(bytes);
+        let error = result.expect_err(part);
+        let EditError::UnusablePart {
+            ref name,
+            ref message,
+            ..
+        } = error
+        else {
+            panic!("{part}: {error:?}");
+        };
+        assert_eq!(name, part);
+        assert!(
+            message.contains("attribute a:mode is repeated as b:mode"),
+            "{part}: {message}"
+        );
+        assert!(!document.is_edited(), "{part}");
+    }
 }

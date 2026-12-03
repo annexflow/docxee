@@ -207,6 +207,12 @@ fn what_opening_refuses_extraction_refuses_with_the_same_error() {
                 r#"<w:document xmlns:w="{W}"><w:body><x:p/></w:body></w:document>"#
             )),
         ),
+        (
+            "an attribute repeated under another prefix",
+            main(&format!(
+                r#"<w:document xmlns:w="{W}" xmlns:v="{W}"><w:body><w:p><w:r><w:rPr><w:vanish w:val="0" v:val="1"/></w:rPr></w:r></w:p></w:body></w:document>"#
+            )),
+        ),
     ];
     for (case, bytes) in cases {
         let opened = bounded(BUDGET, || Document::open(bytes.as_slice()))
