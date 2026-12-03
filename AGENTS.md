@@ -37,9 +37,9 @@ Load the skill before the matching action:
 | `src/document/delete.rs` | deleting a block whole: what keeps a block from going (a range it cuts, a comment, a move, a section break, the paragraph a container ends with), read from the block's streamed bytes, and the block put back on undo ([ADR 0006](docs/adr/0006-blocks-deleted-whole.md)) |
 | `src/document/insert.rs`, `insert/fragment.rs` | inserting blocks written from Markdown, behind the `markdown` feature: where they go and what keeps them out (`insert.rs`), and the blocks written in the document's styles, read back by the index and turned into inserted blocks (`fragment.rs`) ([ADR 0007](docs/adr/0007-blocks-inserted-from-markdown.md)) |
 | `src/document/inserted.rs` | inserted blocks in the outline: written at their offset when saving, and measured |
-| `src/document/parts.rs` | parts other than the main part, read and replaced, added or removed whole |
-| `src/document/part_xml.rs`, `relationships.rs`, `content_types.rs` | the relationships and content types parts, read for their children and changed by splicing one element in or one value over; a batch reads the main part's relationships once, keeps them in its journal and splices each later addition into the bytes the document holds ([ADR 0011](docs/adr/0011-relationships-added-in-place.md)) |
-| `src/document/picture.rs`, `src/document/picture/` | pictures: `Picture`, insertion after a fragment (`drawing.rs`: the run split and the drawing), finding a block's pictures as a reader sees them (`locate.rs`), replacing a picture's file (`replace.rs`); drawing ids and media names |
+| `src/document/parts.rs` | parts other than the main part, read and replaced, added or removed whole; the running sums the limits on parts are checked against (`Held`) and the names added parts are held under (`added_names`), both kept as parts are written, removed and undone ([ADR 0013](docs/adr/0013-picture-ids-kept-in-a-batch.md)) |
+| `src/document/part_xml.rs`, `relationships.rs`, `content_types.rs` | the relationships and content types parts, read for their children and changed by splicing one element in or one value over; a batch reads the main part's relationships and the content types part once, keeps them in its journal and splices each later addition into the bytes the document holds ([ADR 0011](docs/adr/0011-relationships-added-in-place.md), [ADR 0013](docs/adr/0013-picture-ids-kept-in-a-batch.md)) |
+| `src/document/picture.rs`, `src/document/picture/` | pictures: `Picture`, insertion after a fragment (`drawing.rs`: the run split and the drawing), finding a block's pictures as a reader sees them (`locate.rs`), replacing a picture's file (`replace.rs`); the names a new picture takes, which a batch keeps and follows (`ids.rs`) |
 | `src/document/image_size.rs` | the size of a PNG, JPEG or GIF file read from its header, in EMU |
 | `src/document/index.rs` | the one streaming pass: block structure, byte ranges and scopes of blocks and table rows, paragraph text; the classification of elements and the paragraph reader that extraction shares |
 | `src/document/grid.rs` | where a cell sits in its table's grid: `GridPlace`, the values of `w:gridBefore`, `w:gridSpan`, `w:vMerge` and `w:gridAfter`, which properties count and where each cell starts (`RowReader`, shared with extraction), and vertical merges counted in the streaming pass ([ADR 0008](docs/adr/0008-table-structure.md)) |
@@ -148,8 +148,12 @@ Load the skill before the matching action:
     every drawing id of the main part, its headers, footers, notes and comments. A picture
     whose blip names a second file, such as an SVG version, is not replaced. Word gives
     copies of one picture one relationship, and refuses a document whose drawing ids
-    repeat. `tests/editing/pictures.rs` and `tests/editing/picture_edges.rs` hold the
-    cases.
+    repeat. A batch reads those names once, keeps them in its journal and follows every
+    record it gains ([ADR 0013](docs/adr/0013-picture-ids-kept-in-a-batch.md)): a new kind
+    of record, or an edit that changes drawing ids, parts, `Override` elements or the main
+    part's relationships without one, is followed in `src/document/picture/ids.rs` or
+    drops what it affects, or a name is taken twice. `tests/editing/pictures.rs` and
+    `tests/editing/picture_edges.rs` hold the cases.
 14. **Markdown is text, and costs what its text costs.** Raw HTML and anything that looks
     like markup is written as escaped text, never as XML, and only an inline `<br>`
     becomes a line break; only `http`, `https` and `mailto` links become hyperlinks;

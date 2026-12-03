@@ -4,13 +4,12 @@
 //! so that it copies the part once rather than once for each edit.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::mem;
 use std::ops::Range;
 
 use super::edit::Journal;
 use super::part_xml::PartXml;
-use super::{Document, resolve_target};
+use super::{Document, content_types, resolve_target};
 use crate::xml::escape_attribute;
 use crate::{EditError, Limits};
 
@@ -128,36 +127,6 @@ impl Relationships {
     /// The relationship with `Id` `id`.
     pub(super) fn get(&self, id: &str) -> Option<&Relationship> {
         self.list.iter().find(|relationship| relationship.id == id)
-    }
-
-    /// An `Id` no relationship of the part has, compared ignoring ASCII case: `rId` and the
-    /// smallest number larger than `above` that makes one. `None` when the numbers past
-    /// `above` run out.
-    pub(super) fn unused_id(&self, above: u64) -> Option<String> {
-        let used: HashSet<String> = self
-            .list
-            .iter()
-            .map(|relationship| relationship.id.to_ascii_lowercase())
-            .collect();
-        (above.checked_add(1)?..=u64::MAX)
-            .map(|number| format!("rId{number}"))
-            .find(|id| !used.contains(&id.to_ascii_lowercase()))
-    }
-
-    /// `bytes`, the part this was read from, with a new internal relationship added after
-    /// the others, or a new part holding only that relationship.
-    pub(super) fn with_relationship(
-        &self,
-        bytes: &[u8],
-        id: &str,
-        kind: &str,
-        target: &str,
-    ) -> Vec<u8> {
-        let (element, _) = element(&self.element_name(), id, kind, target, false);
-        match &self.xml {
-            Some(xml) => xml.appended(bytes, &element),
-            None => new_part(&element).into_bytes(),
-        }
     }
 
     /// The number `n` of the largest id `rId<n>` of the part, ignoring ASCII case, or zero.
@@ -329,10 +298,10 @@ pub(super) struct Cached {
     /// gives them to the document. A batch that reads the part and adds nothing keeps them
     /// to its end.
     read: Option<Vec<u8>>,
-    /// Whether the batch has added relationships to the part, recording in its journal
-    /// the bytes the part had before. Later additions are spliced into the bytes the
+    /// Where in the journal the batch recorded the bytes the part had before its first
+    /// addition, which wrote the part whole. Later additions are spliced into the bytes the
     /// document holds, and record nothing: undoing the batch restores those bytes.
-    written: bool,
+    written_at: Option<usize>,
     /// What reading the part would refuse it with, once an addition made it break the
     /// limits on XML: the next edit that reads it here is refused with it, as one reading
     /// the bytes is.
@@ -354,8 +323,8 @@ impl Cached {
 }
 
 impl Journal {
-    /// Drops the relationships kept for the batch when an edit writes or removes their
-    /// part whole, part `name`.
+    /// Drops the relationships or content types kept for the batch when an edit writes or
+    /// removes their part whole, part `name`.
     pub(super) fn forget(&mut self, name: &str) {
         if self
             .relationships
@@ -364,6 +333,27 @@ impl Journal {
         {
             self.relationships = None;
         }
+        if name.eq_ignore_ascii_case(content_types::PART) {
+            self.content_types = None;
+        }
+    }
+
+    /// The relationships kept for the batch, which the caller has read through
+    /// [`Document::batch_relationships`].
+    pub(super) fn kept_relationships(&self) -> &Relationships {
+        &self
+            .relationships
+            .as_ref()
+            .expect("the caller read the relationships")
+            .relationships
+    }
+
+    /// Where the batch recorded the relationships part it keeps when its first addition
+    /// wrote the part whole, if it did.
+    pub(super) fn relationships_written_at(&self) -> Option<usize> {
+        self.relationships
+            .as_ref()
+            .and_then(|cached| cached.written_at)
     }
 }
 
@@ -410,7 +400,7 @@ impl Document {
                     name: kept.to_owned(),
                     relationships,
                     read,
-                    written: false,
+                    written_at: None,
                     refused: None,
                 }
             }
@@ -441,7 +431,7 @@ impl Document {
         let Cached {
             mut relationships,
             read,
-            written,
+            written_at,
             ..
         } = journal
             .relationships
@@ -450,22 +440,18 @@ impl Document {
         let added = relationships.elements(kind, targets, external);
         let refused = relationships.refusal(&added, &self.limits);
         let held = match self.parts.get(&name) {
-            Some(Some(bytes)) if written => Some(bytes.len()),
+            Some(Some(bytes)) if written_at.is_some() => Some(bytes.len()),
             _ => None,
         };
-        if let Some(size) = held {
+        let written_at = if let Some(size) = held {
             let size = relationships.size_with(size, &added) as u64;
             self.check_size(
                 &name,
                 size,
                 self.total_size(self.main_size, Some((&name, size))),
             )?;
-            let bytes = self
-                .parts
-                .get_mut(&name)
-                .and_then(Option::as_mut)
-                .expect("the part is held, as checked above");
-            relationships.add(bytes, added);
+            self.splice_held(&name, |bytes| relationships.add(bytes, added));
+            written_at
         } else {
             let mut bytes = match read {
                 Some(bytes) => bytes,
@@ -474,32 +460,38 @@ impl Document {
             };
             relationships.add(&mut bytes, added);
             self.set_part(&name, bytes, journal)?;
-        }
+            Some(journal.len() - 1)
+        };
         journal.relationships = Some(Cached {
             name,
             relationships,
             read: None,
-            written: true,
+            written_at,
             refused,
         });
         Ok(())
     }
 
-    /// An `Id` for a new relationship of the main part, which `relationships` holds: one
-    /// that no relationship has and no reference in the main part names.
-    pub(super) fn new_relationship_id(
+    /// The bytes of relationships part `name` as the batch that `journal` records left
+    /// them, with the relationship `id` pointing at `target`, or `None` when the part has
+    /// no such relationship or its target cannot be located.
+    pub(super) fn retargeted(
         &self,
-        relationships: &Relationships,
-    ) -> Result<String, EditError> {
-        let above = self.index.relationship_ids;
-        relationships
-            .unused_id(above)
-            .ok_or_else(|| EditError::UnusablePart {
-                name: self.main.clone(),
-                message: format!(
-                    "its relationship ids reach rId{above}, leaving none for a new one"
-                ),
-            })
+        name: &str,
+        id: &str,
+        target: &str,
+        journal: &mut Journal,
+    ) -> Result<Option<Vec<u8>>, EditError> {
+        self.batch_relationships(name, journal)?;
+        let cached = journal
+            .relationships
+            .as_ref()
+            .expect("the read above keeps the part's relationships");
+        let bytes = match &cached.read {
+            Some(bytes) => Cow::Borrowed(bytes.as_slice()),
+            None => self.part(name)?,
+        };
+        Ok(cached.relationships.retargeted(&bytes, id, target))
     }
 
     /// How many internal relationships, in every relationships part of the document, target
@@ -561,19 +553,15 @@ mod tests {
         }
     }
 
-    /// A new relationship takes an `Id` the part does not use in any case, and a
-    /// retargeted one keeps every other byte of the part.
+    /// A retargeted relationship keeps every other byte of the part.
     #[test]
-    fn ids_are_unused_and_retargeting_changes_one_value() {
+    fn retargeting_changes_one_value() {
         let xml = concat!(
             "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>",
             "<Relationship Id='RID1' Type='urn:t' Target='a.png'/>",
             "<Relationship Id='rId3' Type='urn:t' Target='b.png'/></Relationships>"
         );
         let relationships = Relationships::read(xml.as_bytes(), &Limits::default()).expect("reads");
-        assert_eq!(relationships.unused_id(0).as_deref(), Some("rId2"));
-        assert_eq!(relationships.unused_id(2).as_deref(), Some("rId4"));
-        assert_eq!(relationships.unused_id(u64::MAX), None);
         let retargeted = relationships
             .retargeted(xml.as_bytes(), "rId3", "media/c'd.png")
             .expect("found");

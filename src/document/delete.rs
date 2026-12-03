@@ -234,6 +234,13 @@ pub(super) struct Deleted {
     main_size: u64,
 }
 
+impl Deleted {
+    /// The paragraphs whose edits the deletion dropped with the block.
+    pub(super) fn edited(&self) -> impl Iterator<Item = usize> + '_ {
+        self.edits.keys().copied()
+    }
+}
+
 /// Whether `last` may end a container, which must end with a paragraph when `paragraph`
 /// is true; `None` stands for a container left empty, which none may be. A content
 /// control ends its container with the last of its own blocks.
