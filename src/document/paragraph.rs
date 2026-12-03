@@ -270,14 +270,14 @@ impl ParagraphTree {
     }
 
     /// The first child element of `node`.
-    fn first_child(&self, node: Node) -> Option<Node> {
+    pub(super) fn first_child(&self, node: Node) -> Option<Node> {
         self.xot
             .children(node)
             .find(|&child| self.xot.is_element(child))
     }
 
     /// The first child element of `node` named `name`.
-    fn child(&self, node: Node, name: NameId) -> Option<Node> {
+    pub(super) fn child(&self, node: Node, name: NameId) -> Option<Node> {
         self.xot
             .children(node)
             .find(|&child| self.name(child) == Some(name))

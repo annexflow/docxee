@@ -33,7 +33,7 @@ Load the skill before the matching action:
 | `src/package.rs`, `src/package/` | the ZIP container: limits on open (`Directory`, the one reading of the archive directory), lazy reads through an `Archive` view of bytes a `Package` owns or a caller lends, raw copy on save, a written part in its place and a new one after the last entry; `directory.rs` reads the declared entry count and counts the directory records from the bytes |
 | `src/xml.rs`, `src/xml/` | the streaming scanner (`scan.rs`: namespaces, depth, DTD, references) and the serializer (`serialize.rs`) |
 | `src/document.rs` | opening through the package relationships, saving by splicing edited paragraphs into the streamed main part, leaving deleted blocks out, writing inserted blocks at their offsets, and writing edited parts |
-| `src/document/edit.rs` | the editing core: a paragraph edited through its tree with the checks every kind of edit shares, and the journal a batch undoes |
+| `src/document/edit.rs`, `edit/read.rs` | the editing core: a paragraph read or edited through its tree with the checks every kind of edit shares, and the journal a batch undoes (`edit.rs`); reading paragraphs for edits, one at a time, a cell's in one pass, and a batch's fills' ahead a window at a time, in the order of its fills (`read.rs`) |
 | `src/document/delete.rs` | deleting a block whole: what keeps a block from going (a range it cuts, a comment, a move, a section break, the paragraph a container ends with), read from the block's streamed bytes, and the block put back on undo ([ADR 0006](docs/adr/0006-blocks-deleted-whole.md)) |
 | `src/document/insert.rs`, `insert/fragment.rs` | inserting blocks written from Markdown, behind the `markdown` feature: where they go and what keeps them out (`insert.rs`), and the blocks written in the document's styles, read back by the index and turned into inserted blocks (`fragment.rs`) ([ADR 0007](docs/adr/0007-blocks-inserted-from-markdown.md)) |
 | `src/document/inserted.rs` | inserted blocks in the outline: written at their offset when saving, and measured |
@@ -41,7 +41,7 @@ Load the skill before the matching action:
 | `src/document/part_xml.rs`, `relationships.rs`, `content_types.rs` | the relationships and content types parts, read for their children and changed by splicing one element in or one value over; a batch reads the main part's relationships once, keeps them in its journal and splices each later addition into the bytes the document holds ([ADR 0011](docs/adr/0011-relationships-added-in-place.md)) |
 | `src/document/picture.rs`, `src/document/picture/` | pictures: `Picture`, insertion after a fragment (`drawing.rs`: the run split and the drawing), finding a block's pictures as a reader sees them (`locate.rs`), replacing a picture's file (`replace.rs`); drawing ids and media names |
 | `src/document/image_size.rs` | the size of a PNG, JPEG or GIF file read from its header, in EMU |
-| `src/document/index.rs` | the one streaming pass: block structure, byte ranges and scopes of blocks and table rows, paragraph text; the classification of elements and the paragraph reader that extraction shares |
+| `src/document/index.rs` | the one streaming pass: block structure, byte ranges and scopes of blocks and table rows, paragraph text, and what a fill needs to know of each cell's markup and its row's; the classification of elements and the paragraph reader that extraction shares |
 | `src/document/grid.rs` | where a cell sits in its table's grid: `GridPlace`, the values of `w:gridBefore`, `w:gridSpan`, `w:vMerge` and `w:gridAfter`, which properties count and where each cell starts (`RowReader`, shared with extraction), and vertical merges counted in the streaming pass ([ADR 0008](docs/adr/0008-table-structure.md)) |
 | `src/document/extract.rs`, `extract/lines.rs` | text extraction without opening a document: the package checked as opening checks it and the main part walked once with the index's classification, paragraph reader and row reader (`extract.rs`), and the text written as it is read, tables as Markdown rows cell by cell (`lines.rs`) ([ADR 0009](docs/adr/0009-streaming-text-extraction.md)) |
 | `src/document/names.rs` | interned element and attribute names, and the rules both readings of a paragraph share: what hides text, how a field character moves between code and result; the fields open where each paragraph starts, stored as a tree |
@@ -52,14 +52,15 @@ Load the skill before the matching action:
 | `src/document/styles.rs` | which styles hide text, read from `styles.xml`, and the rule for a run that both readers share |
 | `src/document/paragraph.rs` | one paragraph as a tree: parse with inherited namespaces, text items, write back |
 | `src/document/replace.rs` | text replacement and its refusals: what may lie between a fragment's ends |
+| `src/document/fill.rs`, `fill/cell.rs` | filling an empty paragraph or cell: what an empty paragraph may hold, and the run written at its end or inside a bookmark or permission range that starts and ends there, formatted as the paragraph mark (`fill.rs`); merges on the way to the block and what a cell to fill holds besides its paragraphs, recorded for every cell by the streaming pass in the padding of its index entry (`cell.rs`) ([ADR 0010](docs/adr/0010-filling-empty-blocks.md)) |
 | `src/document/format.rs` | formatting of a fragment and its refusals: what may lie between its ends, runs split at its ends, run properties in schema order |
 | `src/document/paragraph_style.rs` | paragraph styles by built-in name: the style found in or added to the styles part, `w:pStyle` set on a block's paragraphs, and the refusals |
 | `src/document/builtin_styles.rs` | the catalogue of Word's built-in paragraph styles: names, usual ids and docxee's own definitions, for setting a style and for writing new documents |
 | `src/markdown.rs`, `src/markdown/` | new documents from Markdown, behind the `markdown` feature: `Document::from_markdown` and the length limit; the writer that streams parser events into the main part (`writer.rs`), runs and their look (`run.rs`), tables row by row (`table.rs`), and the parts around the main part (`package.rs`) ([ADR 0005](docs/adr/0005-markdown-written-as-it-is-parsed.md)) |
 | `src/error.rs`, `src/limits.rs` | public error types with their codes, and limits |
-| `tests/editing/` | round trips, replacement, formatting (`format.rs`), paragraph styles (`styles.rs`), block structure, hidden text, content between a fragment's ends (`inline.rs`), pictures (`pictures.rs`, and what a picture edit must leave alone in `picture_edges.rs`), deleted blocks (`delete.rs`), new documents from Markdown (`markdown.rs`), inserted blocks (`insert.rs`), rows and the grid of cells (`tables.rs`), extracted text (`extract.rs`, held to what opening reads by `extract/expected.rs` over fixtures, the corpus and `extract/generated.rs`); `compare.rs` compares packages part by part |
-| `tests/hostile/` | under an allocation cap: ZIP bombs, deep nesting, DTDs, a large document, a large deleted block and a long vertical merge (`main.rs`), archives (`container.rs`), markup (`markup.rs`) and relationships (`relationships.rs`) that two readers could read differently, pictures that declare vast sizes or hide in large blocks (`pictures.rs`), Markdown that would outgrow its text, written or inserted (`markdown.rs`), and extraction refusing what opening refuses and writing large documents, rows and nesting in constant memory (`extract.rs`) |
-| `fuzz/` | fuzz targets for cargo-fuzz, a crate and workspace of its own that the package leaves out: arbitrary bytes opened and their first paragraphs edited (`open_bytes`), the same for an arbitrary main part in a valid package (`open_main_part`), edits and batches of the fixtures (`edits`) and Markdown (`markdown`); the checks they share, of a reading, a save and an edit (`src/lib.rs`) and corpora seeded from the fixtures (`seed.sh`) ([README](fuzz/README.md)) |
+| `tests/editing/` | round trips, replacement, filling empty blocks (`fill.rs`), formatting (`format.rs`), paragraph styles (`styles.rs`), block structure, hidden text, content between a fragment's ends (`inline.rs`), pictures (`pictures.rs`, and what a picture edit must leave alone in `picture_edges.rs`), deleted blocks (`delete.rs`), new documents from Markdown (`markdown.rs`), inserted blocks (`insert.rs`), rows and the grid of cells (`tables.rs`), extracted text (`extract.rs`, held to what opening reads by `extract/expected.rs` over fixtures, the corpus and `extract/generated.rs`); `compare.rs` compares packages part by part |
+| `tests/hostile/` | under an allocation cap: ZIP bombs, deep nesting, DTDs, a large document, a large deleted block, a long vertical merge and large fills (`main.rs`), archives (`container.rs`), markup (`markup.rs`) and relationships (`relationships.rs`) that two readers could read differently, pictures that declare vast sizes or hide in large blocks (`pictures.rs`), Markdown that would outgrow its text, written or inserted (`markdown.rs`), and extraction refusing what opening refuses and writing large documents, rows and nesting in constant memory (`extract.rs`) |
+| `fuzz/` | fuzz targets for cargo-fuzz, a crate and workspace of its own that the package leaves out: arbitrary bytes opened, their first paragraphs edited and their first empty blocks filled (`open_bytes`), the same for an arbitrary main part in a valid package (`open_main_part`), edits, fills and batches of the fixtures (`edits`) and Markdown (`markdown`); the checks they share, of a reading, a save and an edit (`src/lib.rs`) and corpora seeded from the fixtures (`seed.sh`) ([README](fuzz/README.md)) |
 | `examples/measure.rs` | time and heap of each operation, extraction included, and of writing and inserting Markdown with the feature on ([docs/performance.md](docs/performance.md)) |
 | `tests/fixtures/` | fixtures and how they were made ([README](tests/fixtures/README.md)); they ship in the package with the tests and examples |
 | `CHANGELOG.md` | what each release changes for users |
@@ -130,7 +131,9 @@ Load the skill before the matching action:
     formatting, the text as it was) is refused
     ([ADR 0003](docs/adr/0003-edits-refuse-what-they-would-move.md)). A new kind of inline
     element is refused by default; making it pass is a decision, with a test in
-    `tests/editing/inline.rs` (for formatting, in `tests/editing/format.rs`).
+    `tests/editing/inline.rs` (for formatting, in `tests/editing/format.rs`). A fill puts
+    its run after the marks of an empty paragraph, or inside a bookmark or permission
+    range that starts and ends there, so it moves nothing either (rule 19).
 12. **A style is found by its name, and adding one changes nothing else.** A built-in
     style is looked up by `w:name`, ignoring ASCII case, never by `w:styleId`, which
     documents made in other languages translate (`Überschrift1`); a name that two readers
@@ -210,6 +213,20 @@ Load the skill before the matching action:
     the fixtures, the corpus and generated documents (`extract/generated.rs`), broken
     ones included; `tests/hostile/extract.rs` holds the refusals, the memory cap and the
     output bound.
+19. **A fill writes only into what is empty, and only where Word shows the text.** Empty is
+    read from the markup, not from the outline's text: a paragraph from its tree, and a
+    cell's own children, its properties and its row's by the streaming pass, which records
+    what a fill needs in the padding of the cell's index entry, so that a fill reads no
+    bytes of the cell. Content a block's text does not show, such as hidden text, a picture,
+    alternate content or an imported document, refuses the fill, and so does a cell that
+    continues a merge, vertically or by `w:hMerge`, or whose insertion, deletion or change
+    of merge is tracked, or whose row's insertion or deletion is, with every block inside
+    it. A fill reads a cell's paragraphs in one pass over the main part, and a batch the
+    paragraphs its fills parse ahead, in the order of its fills and a mebibyte at a time, so
+    that a batch that applies, in any order, reads no more of the part than its fills alone
+    ([ADR 0010](docs/adr/0010-filling-empty-blocks.md)). `tests/editing/fill.rs` holds the
+    cases, and `tests/hostile/main.rs` large cells and batches of fills, shuffled ones
+    included.
 
 ## Rules for changes
 

@@ -282,12 +282,13 @@ pub enum EditError {
         occurrences: usize,
     },
     /// The fragment starts on one side of a structural boundary and ends on the other, the
-    /// block to delete holds one end of a structure whose other end lies outside it, or
-    /// the properties an edit would change are a tracked change of formatting.
+    /// block to delete holds one end of a structure whose other end lies outside it, the
+    /// properties an edit would change are a tracked change of formatting, or the block to
+    /// fill holds a structure or content that the new text would stand next to.
     #[error("the edit cuts {boundary} in block {address}")]
     #[non_exhaustive]
     CutsBoundary {
-        /// The block that was searched or is to be deleted.
+        /// The block that was searched, or is to be deleted or filled.
         address: Address,
         /// The boundary the fragment crosses.
         boundary: Boundary,
@@ -295,7 +296,8 @@ pub enum EditError {
     /// The paragraph that holds the fragment passed the checks on open but cannot be
     /// edited: it does not parse as a tree, for example because it holds characters XML
     /// does not allow, or the edit would change its text outside the fragment, which
-    /// markup out of its schema place can cause.
+    /// markup out of its schema place can cause. A cell to fill that has no paragraph,
+    /// where Word expects one at the end of every cell, is refused the same way.
     #[error("block {address} cannot be edited: {message}")]
     #[non_exhaustive]
     MalformedBlock {
@@ -336,7 +338,9 @@ pub enum EditError {
         message: String,
     },
     /// The block is a table, or holds one, and the edit applies to paragraphs outside
-    /// tables: a table's paragraphs are reached through its cells.
+    /// tables: a table's paragraphs are reached through its cells. A fill refuses a table
+    /// and a cell that holds one alike: the text goes into a paragraph or a cell the
+    /// caller names.
     #[error("block {address} is or holds a table; address its cells or paragraphs instead")]
     #[non_exhaustive]
     TableBlock {
@@ -344,7 +348,8 @@ pub enum EditError {
         address: Address,
     },
     /// The edit would change which text of the block Word hides: the style it sets hides
-    /// text, or the block's present style hides text that the new one would show. Hidden
+    /// text, the block's present style hides text that the new one would show, or the
+    /// paragraph mark's properties or the styles would hide the text a fill writes. Hidden
     /// text stays hidden, and shown text shown.
     #[error("the edit would change which text of block {address} is hidden")]
     #[non_exhaustive]
@@ -372,8 +377,10 @@ pub enum EditError {
         /// What size it would get and why that is refused.
         message: String,
     },
-    /// A picture would be inserted inside a structure that a new run must not join, such
-    /// as a hyperlink, a tracked change or the result of a field.
+    /// The place where an edit would put new content lies inside a structure the content
+    /// must not join: a picture inserted inside a hyperlink, a tracked change or the
+    /// result of a field, blocks inserted inside a complex field, or text written into a
+    /// paragraph inside one.
     #[error("the insertion point in block {address} lies inside {boundary}")]
     #[non_exhaustive]
     InsideBoundary {
@@ -417,11 +424,11 @@ pub enum EditError {
         /// The cell that was addressed.
         address: Address,
     },
-    /// The edit takes or adds whole blocks, and the address names a table row: rows cannot
-    /// be deleted or have blocks inserted next to them yet. A block inside one of the row's
-    /// cells can be addressed instead.
+    /// The edit takes or adds whole blocks, or fills one, and the address names a table
+    /// row: rows cannot be deleted or filled, or have blocks inserted next to them, yet. A
+    /// block inside one of the row's cells can be addressed instead.
     #[error(
-        "block {address} is a table row; rows cannot be deleted or have blocks inserted next to them yet, but a block inside one of its cells can be addressed"
+        "block {address} is a table row; rows cannot be deleted or filled, or have blocks inserted next to them, yet, but a block inside one of its cells can be addressed"
     )]
     #[non_exhaustive]
     RowBlock {
@@ -476,6 +483,35 @@ pub enum EditError {
         /// The limit for this text.
         limit: u64,
     },
+    /// The block to fill is not empty: its text holds a character, a tab or a break, such
+    /// as a page break. [`Document::fill_text`](crate::Document::fill_text) writes only
+    /// into a paragraph or a cell whose text is empty, and overwrites nothing.
+    #[error(
+        "block {address} is not empty: its text holds a character, a tab or a break, and a fill writes only into an empty block"
+    )]
+    #[non_exhaustive]
+    BlockNotEmpty {
+        /// The block that was to be filled.
+        address: Address,
+    },
+    /// The text to fill a block with is empty, so the edit would write nothing.
+    #[error("the text to fill the block with is empty")]
+    EmptyText,
+    /// The block to fill is, or lies in, a table cell that continues a merge: its
+    /// `w:vMerge` continues the cell above it
+    /// ([`GridPlace::continues_above`](crate::GridPlace::continues_above)), or its
+    /// `w:hMerge` has no value or one other than `restart`, and continues the cell before
+    /// it. Word shows the cell where the merge starts across the space of such a cell, and
+    /// not what the cell holds, so the text would not show. The cell where the merge
+    /// starts can be filled instead.
+    #[error(
+        "block {address} is or lies in a table cell that continues a merge, whose content Word does not show"
+    )]
+    #[non_exhaustive]
+    MergedCell {
+        /// The block that was to be filled.
+        address: Address,
+    },
 }
 
 /// Why a batch of edits was refused. A refused batch leaves the document unchanged.
@@ -513,8 +549,8 @@ impl BatchError {
     }
 }
 
-/// A structure that an edit must not cut: inside a paragraph, for an edit of its text, or
-/// between blocks, for a deletion.
+/// A structure that an edit must not cut: inside a paragraph, for an edit of its text,
+/// between blocks, for a deletion, or inside an empty block, for a fill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Boundary {
@@ -526,22 +562,29 @@ pub enum Boundary {
     /// The start or end of a comment range (`w:commentRangeStart`, `w:commentRangeEnd`),
     /// or, for a deletion, the mark a comment is anchored to (`w:commentReference`).
     Comment,
-    /// An inline content control (`w:sdt`).
+    /// An inline content control (`w:sdt`), or, for a fill, a block-level one that is
+    /// the block to fill or one of the blocks of the cell to fill. A content control
+    /// around a row or a cell is not one of its blocks.
     ContentControl,
     /// A tracked insertion, deletion or move (`w:ins`, `w:del`, `w:moveFrom`, `w:moveTo`),
     /// or, for a formatting edit, a run whose formatting is a tracked change
     /// (`w:rPrChange`), and for a paragraph style, a paragraph whose properties are one
     /// (`w:pPrChange`). For a deletion: a tracked move, whose other half lies elsewhere, or
-    /// one end of a tracked change to custom XML.
+    /// one end of a tracked change to custom XML. For a fill: also a paragraph mark that is
+    /// a tracked deletion or the source of a move, which would join the text to the next
+    /// paragraph once accepted, and a cell or row whose insertion, deletion or change of
+    /// merge is tracked, which a reviewer's decision would remove with the text or hide.
     TrackedChange,
     /// A run of hidden text between the ends of the fragment: the visible text around it
-    /// would move or change while the hidden text stayed as it was.
+    /// would move or change while the hidden text stayed as it was. For a fill, hidden
+    /// text in the paragraph to fill, which the new text would stand next to.
     HiddenText,
     /// A hyperlink (`w:hyperlink`): replacing across its edge would stretch the link over
     /// other text or delete it.
     Hyperlink,
     /// Inline markup around text: a smart tag (`w:smartTag`), custom XML (`w:customXml`),
-    /// or a bidirectional embedding or override (`w:dir`, `w:bdo`).
+    /// or a bidirectional embedding or override (`w:dir`, `w:bdo`). For a fill, also
+    /// custom XML around blocks of the cell to fill.
     Markup,
     /// Ruby (`w:ruby`): its guide text (`w:rt`) and base text (`w:rubyBase`) are edited
     /// one at a time.
@@ -553,14 +596,19 @@ pub enum Boundary {
     /// `w:type` or `w:clear`): written anew it would be a plain line break.
     Break,
     /// Alternate content (`mc:AlternateContent`): only the branch the text comes from could
-    /// change, and readers that take another branch would show the old text.
+    /// change, and readers that take another branch would show the old text. For a fill,
+    /// alternate content in the paragraph or the cell to fill, which may hold text, or a
+    /// table, that the block's text does not show.
     AlternateContent,
     /// Content between the ends of the fragment that is not text, such as a symbol
     /// (`w:sym`), a picture, a formula, a note reference or an element docxee does not
     /// know: it would end up after the new text. So does a wrapper docxee does not know
     /// that holds one end of the fragment but not the other, and anything but text, such
     /// as an XML comment, inside a text element (`w:t`) that the edit writes anew: writing
-    /// its text would drop it.
+    /// its text would drop it. For a fill, such content in the paragraph or the cell to
+    /// fill, which the new text would stand next to: among a cell's blocks, an imported
+    /// document (`w:altChunk`), an element docxee does not know, or the cell's properties
+    /// out of their place.
     InlineContent,
 }
 
@@ -706,6 +754,9 @@ impl EditError {
             Self::EmptyMarkdown => "empty_markdown",
             Self::MarkdownTooLarge { .. } => "markdown_insert_too_large",
             Self::MarkdownTablesTooSparse { .. } => "markdown_insert_tables_too_sparse",
+            Self::BlockNotEmpty { .. } => "block_not_empty",
+            Self::EmptyText => "empty_text",
+            Self::MergedCell { .. } => "merged_cell",
         }
     }
 
@@ -726,7 +777,9 @@ impl EditError {
             | Self::CellBlock { address }
             | Self::RowBlock { address }
             | Self::RequiredBlock { address }
-            | Self::SectionBreak { address } => Some(address),
+            | Self::SectionBreak { address }
+            | Self::BlockNotEmpty { address }
+            | Self::MergedCell { address } => Some(address),
             Self::EmptyFragment
             | Self::EmptyFormat
             | Self::InvalidCharacter { .. }
@@ -738,7 +791,8 @@ impl EditError {
             | Self::InvalidPictureSize { .. }
             | Self::EmptyMarkdown
             | Self::MarkdownTooLarge { .. }
-            | Self::MarkdownTablesTooSparse { .. } => None,
+            | Self::MarkdownTablesTooSparse { .. }
+            | Self::EmptyText => None,
         }
     }
 
@@ -759,7 +813,9 @@ impl EditError {
             | Self::CellBlock { address }
             | Self::RowBlock { address }
             | Self::RequiredBlock { address }
-            | Self::SectionBreak { address } => base.clone_into(address),
+            | Self::SectionBreak { address }
+            | Self::BlockNotEmpty { address }
+            | Self::MergedCell { address } => base.clone_into(address),
             Self::EmptyFragment
             | Self::EmptyFormat
             | Self::InvalidCharacter { .. }
@@ -771,7 +827,8 @@ impl EditError {
             | Self::InvalidPictureSize { .. }
             | Self::EmptyMarkdown
             | Self::MarkdownTooLarge { .. }
-            | Self::MarkdownTablesTooSparse { .. } => {}
+            | Self::MarkdownTablesTooSparse { .. }
+            | Self::EmptyText => {}
         }
         self
     }
@@ -1032,6 +1089,9 @@ mod tests {
             EditError::EmptyMarkdown,
             EditError::MarkdownTooLarge { size: 0, limit: 0 },
             EditError::MarkdownTablesTooSparse { cells: 0, limit: 0 },
+            EditError::BlockNotEmpty { address: address() },
+            EditError::EmptyText,
+            EditError::MergedCell { address: address() },
         ]);
         for error in &all {
             match error {
@@ -1060,7 +1120,10 @@ mod tests {
                 | EditError::SectionBreak { .. }
                 | EditError::EmptyMarkdown
                 | EditError::MarkdownTooLarge { .. }
-                | EditError::MarkdownTablesTooSparse { .. } => {}
+                | EditError::MarkdownTablesTooSparse { .. }
+                | EditError::BlockNotEmpty { .. }
+                | EditError::EmptyText
+                | EditError::MergedCell { .. } => {}
             }
         }
         all
@@ -1170,6 +1233,9 @@ mod tests {
                 "empty_markdown",
                 "markdown_insert_too_large",
                 "markdown_insert_tables_too_sparse",
+                "block_not_empty",
+                "empty_text",
+                "merged_cell",
                 "stale_revision",
                 "invalid_address",
             ]

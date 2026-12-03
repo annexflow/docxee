@@ -21,7 +21,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use cap::Cap;
-use docxee::{Document, Limits, OpenError, Package, XmlError};
+use docxee::{BlockKind, Document, Edit, Limits, OpenError, Package, XmlError};
 
 use archive::{Entry, docx_parts, mebibytes_to_bytes, zip};
 
@@ -306,6 +306,224 @@ fn deleting_a_large_block_keeps_none_of_it() {
     });
     let reopened = Document::open(saved).expect("reopens");
     assert_eq!(reopened.text(), "starts\n\n");
+}
+
+/// A batch of fills reads the paragraphs it fills ahead, a window of about a mebibyte at a
+/// time, and what a cell holds besides its blocks comes from the index: five thousand
+/// fills of the empty cells of a 5 MiB table, whose blanks carry paragraph properties and
+/// take two windows, apply within the deadline and the memory cap, in document order and
+/// in the reverse. Reading the part up to each cell took 25 seconds in an unoptimized
+/// build, and reading it for each fill past the first window 33 seconds.
+#[test]
+fn a_batch_of_fills_reads_ahead_a_window_at_a_time() {
+    let _alone = alone();
+    let rows = 5_000;
+    let clause = "The supplier shall deliver the goods within thirty days. ".repeat(10);
+    let blank = concat!(
+        r#"<w:p><w:pPr><w:pStyle w:val="FormField"/>"#,
+        r#"<w:spacing w:before="120" w:after="120" w:line="276" w:lineRule="auto"/>"#,
+        r#"<w:ind w:left="113" w:right="113"/><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/>"#,
+        r#"<w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:pPr></w:p>"#,
+    );
+    let mut xml = String::from(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl>"#,
+    );
+    for row in 1..=rows {
+        xml.push_str(&format!(
+            r#"<w:tr><w:tc><w:p><w:r><w:t>{row}. {clause}</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{blank}</w:tc></w:tr>"#
+        ));
+    }
+    xml.push_str("</w:tbl><w:p/></w:body></w:document>");
+    assert!(rows * blank.len() > 1 << 20, "the blanks take two windows");
+    let bytes = zip(&docx_parts(Entry::deflated(
+        "word/document.xml",
+        xml.as_bytes(),
+    )));
+    drop(xml);
+    let mut edits: Vec<Edit> = (1..=rows)
+        .map(|row| {
+            let cell = format!("t1.r{row}.c2").parse().expect("an address");
+            Edit::fill_text(cell, format!("value {row}"))
+        })
+        .collect();
+
+    for _ in ["in document order", "in the reverse"] {
+        let saved = bounded(BUDGET, || {
+            let mut document = Document::open(bytes.as_slice()).expect("opens");
+            let base = document.revision();
+            document.apply(base, &edits).expect("fills every cell");
+            document.save().expect("saves")
+        });
+        let reopened = Document::open(saved).expect("reopens");
+        let filled = reopened
+            .blocks()
+            .filter(|block| block.kind() == BlockKind::Cell && block.text().starts_with("value "))
+            .count();
+        assert_eq!(filled, rows);
+        edits.reverse();
+    }
+}
+
+/// A batch reads the part once for each window of the fills that come next in it, whatever
+/// their order in the document: seven thousand blanks at the start of a 6 MiB part, filled
+/// in a shuffled order and then one blank at the very end of the part, take less than
+/// twice the time of the same fills in document order and less than the time of the
+/// fills alone. Reading ahead in document order around each fill that missed, up to the
+/// farthest planned paragraph that fit, took ten times as long as the batch in document
+/// order in an unoptimized build, and longer than the fills alone.
+#[test]
+fn a_batch_of_fills_in_any_order_reads_the_part_once_for_each_window() {
+    let _alone = alone();
+    let blanks = 7_000;
+    let texts = 20_000;
+    let blank = concat!(
+        r#"<w:p><w:pPr><w:pStyle w:val="FormField"/><w:spacing w:before="120" w:after="120"/>"#,
+        r#"<w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="22"/></w:rPr></w:pPr></w:p>"#,
+    );
+    let clause = "The supplier shall deliver the goods within thirty days. ".repeat(4);
+    let mut xml = String::from(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>"#,
+    );
+    xml.push_str(&blank.repeat(blanks));
+    assert!(
+        blanks * blank.len() > 1 << 20,
+        "the blanks take two windows"
+    );
+    for index in 0..texts {
+        xml.push_str(&format!(
+            r#"<w:p><w:r><w:t>{index}. {clause}</w:t></w:r></w:p>"#
+        ));
+    }
+    xml.push_str(blank);
+    xml.push_str("</w:body></w:document>");
+    assert!(xml.len() > 6 << 20);
+    let bytes = zip(&docx_parts(Entry::deflated(
+        "word/document.xml",
+        xml.as_bytes(),
+    )));
+    drop(xml);
+    // A fixed shuffle of the blanks, then the far one.
+    let mut order: Vec<usize> = (1..=blanks).collect();
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    for index in (1..order.len()).rev() {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let other = usize::try_from(state % (index as u64 + 1)).expect("an index");
+        order.swap(index, other);
+    }
+    order.push(blanks + texts + 1);
+    let fills = |order: &[usize]| -> Vec<Edit> {
+        let address = |paragraph| format!("p{paragraph}").parse().expect("an address");
+        order
+            .iter()
+            .map(|&paragraph| Edit::fill_text(address(paragraph), "x"))
+            .collect()
+    };
+    let batch = |edits: &[Edit]| {
+        let mut document = Document::open(bytes.as_slice()).expect("opens");
+        let base = document.revision();
+        let started = Instant::now();
+        bounded(BUDGET, || document.apply(base, edits)).expect("fills every blank");
+        started.elapsed()
+    };
+
+    let shuffled = batch(&fills(&order));
+    let mut sorted = order.clone();
+    sorted.sort_unstable();
+    let in_order = batch(&fills(&sorted));
+    assert!(
+        shuffled < in_order * 2,
+        "shuffled {shuffled:?}, in document order {in_order:?}"
+    );
+    // The fills alone, timed on the first hundred of the shuffled order.
+    let sample = 100;
+    let mut document = Document::open(bytes.as_slice()).expect("opens");
+    let started = Instant::now();
+    for &paragraph in &order[..sample] {
+        let address = format!("p{paragraph}").parse().expect("an address");
+        document.fill_text(&address, "x").expect("fills");
+    }
+    let alone = started.elapsed() / sample as u32 * order.len() as u32;
+    assert!(shuffled < alone, "shuffled {shuffled:?}, alone {alone:?}");
+}
+
+/// What a batch reads ahead is bounded by what it may hold at once, not by the part: a
+/// batch that names a hundred and sixty paragraphs that read as empty but hold 64 KiB of
+/// alternate content each, 10 MiB in all, holds no more than a few mebibytes, where reading
+/// every one of them ahead held the 10 MiB before the first fill was refused.
+#[test]
+fn a_batch_of_fills_holds_one_window_of_what_it_reads_ahead() {
+    let _alone = alone();
+    let count = 160;
+    let filler = "lorem ipsum ".repeat((64 << 10) / 12);
+    let mut xml = String::from(concat!(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#,
+        r#" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><w:body>"#,
+    ));
+    for index in 0..count {
+        xml.push_str(&format!(
+            r#"<w:p><w:r><mc:AlternateContent><mc:Choice Requires="x"><w:t>{index} {filler}</w:t></mc:Choice></mc:AlternateContent></w:r></w:p>"#
+        ));
+    }
+    xml.push_str("<w:p/></w:body></w:document>");
+    assert!(xml.len() > 10 << 20);
+    let bytes = zip(&docx_parts(Entry::deflated(
+        "word/document.xml",
+        xml.as_bytes(),
+    )));
+    drop(xml);
+    let mut document = Document::open(bytes).expect("opens");
+    // The fill of the blank at the end comes first and is applied; the next is refused.
+    let mut edits = vec![Edit::fill_text(
+        format!("p{}", count + 1).parse().expect("an address"),
+        "filled",
+    )];
+    edits.extend((1..=count).map(|index| {
+        let paragraph = format!("p{index}").parse().expect("an address");
+        Edit::fill_text(paragraph, "x")
+    }));
+
+    let base = document.revision();
+    let error = bounded(4 << 20, || document.apply(base, &edits)).expect_err("refused");
+    assert_eq!(error.code(), "cuts_alternate_content");
+    assert!(!document.is_edited());
+}
+
+/// One fill of a cell checks the cell's paragraphs in one pass over the main part: a cell
+/// of twenty thousand empty paragraphs after 3 MiB of text fills within the deadline,
+/// where reading the part up to each paragraph took twenty thousand passes.
+#[test]
+fn one_fill_of_a_large_cell_reads_the_part_once() {
+    let _alone = alone();
+    let clause = "The supplier shall deliver the goods within thirty days. ".repeat(10);
+    let mut xml = String::from(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>"#,
+    );
+    for index in 0..5_000 {
+        xml.push_str(&format!(
+            r#"<w:p><w:r><w:t>{index}. {clause}</w:t></w:r></w:p>"#
+        ));
+    }
+    xml.push_str("<w:tbl><w:tr><w:tc>");
+    xml.push_str(&"<w:p/>".repeat(20_000));
+    xml.push_str("</w:tc></w:tr></w:tbl><w:p/></w:body></w:document>");
+    assert!(xml.len() > 3 << 20);
+    let bytes = zip(&docx_parts(Entry::deflated(
+        "word/document.xml",
+        xml.as_bytes(),
+    )));
+    drop(xml);
+    let cell = "t1.r1.c1".parse().expect("an address");
+
+    let saved = bounded(BUDGET, || {
+        let mut document = Document::open(bytes.as_slice()).expect("opens");
+        document.fill_text(&cell, "Filled").expect("fills");
+        document.save().expect("saves")
+    });
+    let reopened = Document::open(saved).expect("reopens");
+    let text = reopened.block_text(&cell).expect("a cell");
+    assert!(text.starts_with("Filled\n\n"), "{:?}", &text[..20]);
 }
 
 /// The parts of a minimal DOCX whose main part has a styles part.
