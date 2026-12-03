@@ -37,7 +37,7 @@ use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
 
 use self::index::{Index, IndexError};
-use self::styles::Hiding;
+use self::styles::{FirstReading, Hiding, StylesError};
 use crate::error::ArchiveError;
 use crate::package::{Archive, Content};
 use crate::xml::{ScanError, Scanned, Scanner, Space, skip_byte_order_mark};
@@ -387,8 +387,8 @@ const STYLES: [&str; 2] = [
     "http://purl.oclc.org/ooxml/officeDocument/relationships/styles",
 ];
 
-/// Reads the styles part of the main part, if it has one, for what its styles hide, and
-/// returns it with the part's name.
+/// Reads the styles part of the main part, if it has one, for what its styles hide, a
+/// second time when the first reading asks for it, and returns it with the part's name.
 fn read_hiding(
     archive: Archive<'_>,
     main: &str,
@@ -409,15 +409,38 @@ fn read_hiding(
     let name = archive
         .canonical_name(&name)
         .ok_or(OpenError::MissingPart { name })?;
-    let (hiding, length) = archive
+    let (first, length) = stream_styles(archive, name, |input| Hiding::read(input, limits))?;
+    check_length(archive, name, length)?;
+    let hiding = match first {
+        FirstReading::Done(hiding) => *hiding,
+        FirstReading::Again(second) => {
+            stream_styles(archive, name, |input| second.read(input, limits))?
+        }
+    };
+    Ok((hiding, Some(name.to_owned())))
+}
+
+/// Streams styles part `name` to `read` through a buffer of 64 KiB. A part that names more
+/// style ids than docxee numbers is refused as too large, with how far it was read as the
+/// limit.
+fn stream_styles<T>(
+    archive: Archive<'_>,
+    name: &str,
+    read: impl FnOnce(BufReader<&mut dyn Read>) -> Result<T, StylesError>,
+) -> Result<T, OpenError> {
+    archive
         .stream_part(name, |input| {
-            let input = BufReader::with_capacity(64 * 1024, input);
-            Ok(Hiding::read(input, limits))
+            Ok(read(BufReader::with_capacity(64 * 1024, input)))
         })
         .map_err(|error| corrupt_part(name, error))?
-        .map_err(|error| scan_failure(name, error))?;
-    check_length(archive, name, length)?;
-    Ok((hiding, Some(name.to_owned())))
+        .map_err(|error| match error {
+            StylesError::Scan(error) => scan_failure(name, error),
+            StylesError::TooManyStyles { read } => OpenError::PartTooLarge {
+                name: name.to_owned(),
+                size: archive.declared_size(name).unwrap_or(read),
+                limit: read,
+            },
+        })
 }
 
 /// The target of the internal relationship in part `relationships` whose type is one of
