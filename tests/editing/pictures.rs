@@ -683,6 +683,47 @@ fn a_picture_sharing_its_relationship_gets_one_of_its_own() {
     );
 }
 
+/// The copies of a picture are counted in the main part as saving writes it, in document
+/// order, whatever order the edits before came in: blocks inserted before a paragraph an
+/// earlier edit changed come before it. The copy after both still counts, so the replaced
+/// copy gets a relationship of its own.
+#[cfg(feature = "markdown")]
+#[test]
+fn copies_of_a_picture_are_counted_in_document_order_after_insertions() {
+    use docxee::Position;
+
+    let old = png(1, 1, None);
+    let bytes = docx(
+        &format!(
+            r#"<w:p><w:r>{}</w:r></w:p><w:p><w:r><w:t>Middle</w:t></w:r></w:p><w:p><w:r>{}</w:r></w:p>"#,
+            inline("rId1", 1, (9525, 9525)),
+            inline("rId1", 2, (9525, 9525))
+        ),
+        &image_relationship("rId1", "media/image1.png"),
+        &[("word/media/image1.png", &old)],
+    );
+    let mut document = Document::open(bytes.as_slice()).expect("opens");
+    document
+        .replace_text(&address("p2"), "Middle", "Centre")
+        .expect("replaces");
+    document
+        .insert_markdown(&address("p1"), Position::Before, "Intro")
+        .expect("inserts");
+    let file = png(2, 2, None);
+    document
+        .replace_picture(&address("p2"), 0, file.clone())
+        .expect("replaces the picture");
+    let saved = compare::parts(&document.save().expect("saves"));
+    assert_eq!(saved["word/media/image1.png"], old);
+    assert_eq!(saved["word/media/image2.png"], file);
+    let main = text(&saved["word/document.xml"]);
+    let order = ["Intro", r#"r:embed="rId2""#, "Centre", r#"r:embed="rId1""#].map(|marker| {
+        main.find(marker)
+            .unwrap_or_else(|| panic!("{marker} in {main}"))
+    });
+    assert!(order.is_sorted(), "{main}");
+}
+
 /// A media part that another relationship also names is not overwritten: the picture's
 /// relationship moves to a new part, and the old one stays for the other.
 #[test]

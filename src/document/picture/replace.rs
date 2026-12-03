@@ -197,7 +197,7 @@ impl Document {
     fn relationship_users(&self, id: &str) -> Result<usize, EditError> {
         let counted =
             self.package.stream_part(&self.main, |input| {
-                let edits = self
+                let mut edits: Vec<_> = self
                     .edits
                     .iter()
                     .map(|(&paragraph, xml)| {
@@ -207,9 +207,13 @@ impl Document {
                         )
                     })
                     .collect();
+                // Ids put inserted paragraphs after every paragraph the part had; their
+                // empty ranges, at the offset they are written at, come before a range
+                // that starts there, as saving writes them.
+                edits.sort_by_key(|(range, _)| (range.start, range.end));
                 let spliced = Spliced {
                     input,
-                    edits,
+                    edits: edits.into(),
                     position: 0,
                     pending: &[],
                 };
@@ -248,11 +252,12 @@ impl Document {
 }
 
 /// The main part as edits left it, read from the original bytes with each edited
-/// paragraph in place of its range, as saving writes it.
+/// paragraph in place of its range and each inserted paragraph at its offset, as saving
+/// writes them. Deleted blocks are read too, which can only count more users.
 struct Spliced<'a> {
     input: &'a mut dyn Read,
-    /// Edited paragraphs not reached yet, in document order: the range each replaces and
-    /// its XML.
+    /// Edited and inserted paragraphs not reached yet, in document order: the range each
+    /// replaces, empty for an inserted one, and its XML.
     edits: VecDeque<(Range<usize>, &'a [u8])>,
     /// Bytes of the original part consumed so far.
     position: usize,
