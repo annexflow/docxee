@@ -42,7 +42,7 @@ Load the skill before the matching action:
 | `src/document/picture.rs`, `src/document/picture/` | pictures: `Picture`, insertion after a fragment (`drawing.rs`: the run split and the drawing), finding a block's pictures as a reader sees them (`locate.rs`), replacing a picture's file (`replace.rs`); drawing ids and media names |
 | `src/document/image_size.rs` | the size of a PNG, JPEG or GIF file read from its header, in EMU |
 | `src/document/index.rs` | the one streaming pass: block structure, byte ranges and scopes of blocks, paragraph text |
-| `src/document/names.rs` | interned element and attribute names, and the rules both readings of a paragraph share: what hides text, how a field character moves between code and result |
+| `src/document/names.rs` | interned element and attribute names, and the rules both readings of a paragraph share: what hides text, how a field character moves between code and result; the fields open where each paragraph starts, stored as a tree |
 | `src/document/address.rs` | the address grammar `p1`, `t1.r2.c3`, `sdt1.p2` |
 | `src/document/blocks.rs` | the lazy outline, what an address points at, the container an edit changes, block text, search |
 | `src/document/search.rs` | how a fragment is matched, the same for `find`, `replace_text` and `format_text`: the only occurrence in a block, overlapping occurrences, a carriage return as a line feed |

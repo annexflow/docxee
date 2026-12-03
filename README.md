@@ -186,9 +186,9 @@ Every kind of edit goes through one editing core
 The crate forbids unsafe code. It is meant to open untrusted uploads: the limits
 are checked before the work they guard, and the hostile-input suite
 (`tests/hostile`) opens ZIP bombs with lying headers, deep nesting, entity expansion,
-attribute and namespace floods, and packages built to be read differently by another
-reader, under an allocation cap that aborts the test run if decompression or parsing
-outgrows it.
+attribute and namespace floods, fields left open over tens of thousands of paragraphs,
+and packages built to be read differently by another reader, under an allocation cap
+that aborts the test run if decompression or parsing outgrows it.
 The same suite holds a large document to the size of its main part, and, with the
 `markdown` feature, a new document to the length of its Markdown text: a text past the
 limit, or with tables the parser would pad past its length, is refused before it is
