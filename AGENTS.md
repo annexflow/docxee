@@ -41,10 +41,11 @@ Load the skill before the matching action:
 | `src/document/part_xml.rs`, `relationships.rs`, `content_types.rs` | the relationships and content types parts, read for their children and changed by splicing one element in or one value over |
 | `src/document/picture.rs`, `src/document/picture/` | pictures: `Picture`, insertion after a fragment (`drawing.rs`: the run split and the drawing), finding a block's pictures as a reader sees them (`locate.rs`), replacing a picture's file (`replace.rs`); drawing ids and media names |
 | `src/document/image_size.rs` | the size of a PNG, JPEG or GIF file read from its header, in EMU |
-| `src/document/index.rs` | the one streaming pass: block structure, byte ranges and scopes of blocks, paragraph text |
+| `src/document/index.rs` | the one streaming pass: block structure, byte ranges and scopes of blocks and table rows, paragraph text |
+| `src/document/grid.rs` | where a cell sits in its table's grid: `GridPlace`, the values of `w:gridBefore`, `w:gridSpan` and `w:vMerge`, and vertical merges counted in the streaming pass ([ADR 0008](docs/adr/0008-table-structure.md)) |
 | `src/document/names.rs` | interned element and attribute names, and the rules both readings of a paragraph share: what hides text, how a field character moves between code and result |
-| `src/document/address.rs` | the address grammar `p1`, `t1.r2.c3`, `sdt1.p2` |
-| `src/document/blocks.rs` | the lazy outline, what an address points at, the container an edit changes, block text, search |
+| `src/document/address.rs` | the address grammar `p1`, `t1.r2`, `t1.r2.c3`, `sdt1.p2` |
+| `src/document/blocks.rs` | the lazy outline with rows before their cells, what an address points at, the container an edit changes, the refusal of rows and cells as whole blocks, block text, search |
 | `src/document/search.rs` | how a fragment is matched, the same for `find`, `replace_text` and `format_text`: the only occurrence in a block, overlapping occurrences, a carriage return as a line feed |
 | `src/document/batch.rs`, `batch/anchor.rs` | revisions and atomic batches of edits; a block of the base revision found again after a deletion or an insertion |
 | `src/document/styles.rs` | which styles hide text, read from `styles.xml`, and the rule for a run that both readers share |
@@ -55,8 +56,8 @@ Load the skill before the matching action:
 | `src/document/builtin_styles.rs` | the catalogue of Word's built-in paragraph styles: names, usual ids and docxee's own definitions, for setting a style and for writing new documents |
 | `src/markdown.rs`, `src/markdown/` | new documents from Markdown, behind the `markdown` feature: `Document::from_markdown` and the length limit; the writer that streams parser events into the main part (`writer.rs`), runs and their look (`run.rs`), tables row by row (`table.rs`), and the parts around the main part (`package.rs`) ([ADR 0005](docs/adr/0005-markdown-written-as-it-is-parsed.md)) |
 | `src/error.rs`, `src/limits.rs` | public error types with their codes, and limits |
-| `tests/editing/` | round trips, replacement, formatting (`format.rs`), paragraph styles (`styles.rs`), block structure, hidden text, content between a fragment's ends (`inline.rs`), pictures (`pictures.rs`, and what a picture edit must leave alone in `picture_edges.rs`), deleted blocks (`delete.rs`), new documents from Markdown (`markdown.rs`), inserted blocks (`insert.rs`); `compare.rs` compares packages part by part |
-| `tests/hostile/` | under an allocation cap: ZIP bombs, deep nesting, DTDs, a large document and a large deleted block (`main.rs`), archives (`container.rs`), markup (`markup.rs`) and relationships (`relationships.rs`) that two readers could read differently, pictures that declare vast sizes or hide in large blocks (`pictures.rs`), and Markdown that would outgrow its text, written or inserted (`markdown.rs`) |
+| `tests/editing/` | round trips, replacement, formatting (`format.rs`), paragraph styles (`styles.rs`), block structure, hidden text, content between a fragment's ends (`inline.rs`), pictures (`pictures.rs`, and what a picture edit must leave alone in `picture_edges.rs`), deleted blocks (`delete.rs`), new documents from Markdown (`markdown.rs`), inserted blocks (`insert.rs`), rows and the grid of cells (`tables.rs`); `compare.rs` compares packages part by part |
+| `tests/hostile/` | under an allocation cap: ZIP bombs, deep nesting, DTDs, a large document, a large deleted block and a long vertical merge (`main.rs`), archives (`container.rs`), markup (`markup.rs`) and relationships (`relationships.rs`) that two readers could read differently, pictures that declare vast sizes or hide in large blocks (`pictures.rs`), and Markdown that would outgrow its text, written or inserted (`markdown.rs`) |
 | `examples/measure.rs` | time and heap of each operation, and of writing and inserting Markdown with the feature on ([docs/performance.md](docs/performance.md)) |
 | `tests/fixtures/` | fixtures and how they were made ([README](tests/fixtures/README.md)); they ship in the package with the tests and examples |
 | `CHANGELOG.md` | what each release changes for users |
@@ -174,6 +175,16 @@ Load the skill before the matching action:
     found again by their identity, not their shared offset
     ([ADR 0007](docs/adr/0007-blocks-inserted-from-markdown.md)).
     `tests/editing/insert.rs` holds the cases.
+17. **A cell's address counts `w:tc` elements, and its place in the grid is told beside
+    it.** `c` never counts grid columns, so every `w:tc` has one address found from the
+    markup alone. `Block::grid` gives the grid column, the spans and whether the cell
+    continues the one above, read in the streaming pass from the first `w:trPr` and
+    `w:tcPr` by namespace, one step per cell: a continuation joins the cell starting at
+    its grid column in the row above, as Word joins it. A row is a block of the outline
+    that holds no blocks of its own: edits of text and paragraphs take its cells'
+    paragraphs, and edits of whole blocks refuse it (`row_block`)
+    ([ADR 0008](docs/adr/0008-table-structure.md)). `tests/editing/tables.rs` and the long
+    vertical merge in `tests/hostile/main.rs` hold the cases.
 
 ## Rules for changes
 

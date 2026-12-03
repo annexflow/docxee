@@ -52,7 +52,7 @@ that a parser reads the same value back), and attribute quoting is unified.
 
 It is also small and fast: opening indexes the main part in one pass straight from the
 decompressor and keeps only the index and the archive, so a document of 50,000 paragraphs,
-a main part of 39 MiB, opens in about 100 ms with a 14.7 MiB peak and holds 11.6 MiB
+a main part of 39 MiB, opens in about 100 ms with a 14.3 MiB peak and holds 11.1 MiB
 besides its archive. See [docs/performance.md](docs/performance.md).
 
 ## What it does
@@ -68,10 +68,16 @@ besides its archive. See [docs/performance.md](docs/performance.md).
   target that names no part, a declared encoding other than UTF-8, text outside the root
   element. A relationship type that only ends like a known one is ignored, as Word
   ignores it.
-- **Address blocks.** `p3` is the third paragraph of the body, `t1.r2.c3` the third cell of
-  the second row of the first table, `t1.r2.c3.p1` the first paragraph in that cell,
-  `sdt1` the first block-level content control. Kinds are counted separately. Addresses
-  hold within one version of the document.
+- **Address blocks.** `p3` is the third paragraph of the body, `t1.r2` the second row of
+  the first table, `t1.r2.c3` the third cell of that row, `t1.r2.c3.p1` the first
+  paragraph in that cell, `sdt1` the first block-level content control. Kinds are counted
+  separately, and a cell's `c` counts the cells of its row as the markup has them.
+  Addresses hold within one version of the document.
+- **Read the grid of a table.** The outline lists each row before its cells, with the text
+  of its cells. `Block::grid` tells where a cell sits: its grid column after
+  `w:gridBefore` and the spans before it, how many columns (`w:gridSpan`) and rows
+  (`w:vMerge`) it spans, and whether it continues the cell above, which Word does not
+  show as a cell of its own. See [ADR 0008](docs/adr/0008-table-structure.md).
 - **Read text.** One line per paragraph, `w:tab` as a tab, `w:br` and `w:cr` as a line
   feed, `w:noBreakHyphen` as a non-breaking hyphen (U+2011), only the text of `w:t`
   elements: no field codes (Word shows a field's result), no tracked deletions, no text
@@ -177,7 +183,8 @@ besides its archive. See [docs/performance.md](docs/performance.md).
 Every kind of edit goes through one editing core
 ([ADR 0004](docs/adr/0004-one-editing-core.md)). Next, in order:
 
-1. Tables: rows, cells, their text and simple properties.
+1. Tables: rows, cells, their text and simple properties. Rows have addresses and cells
+   their place in the grid; inserting and deleting rows and editing cells come next.
 2. Tracked changes: edits recorded as `w:ins` and `w:del`, accepting and rejecting them.
 3. Streaming text extraction for indexing, moved in from the first consumer's codebase.
 
