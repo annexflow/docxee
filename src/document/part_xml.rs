@@ -227,6 +227,7 @@ impl PartXml {
 
     /// `bytes`, the part this was read from, with `markup` added after the last child of
     /// the root.
+    #[cfg(test)]
     pub(super) fn appended(&self, bytes: &[u8], markup: &str) -> Vec<u8> {
         match self.end {
             End::Tag(at) => [&bytes[..at], markup.as_bytes(), &bytes[at..]].concat(),

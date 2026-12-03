@@ -9,7 +9,8 @@ use super::Document;
 use super::address::Address;
 use super::delete::Deleted;
 use super::paragraph::{ParagraphText, ParagraphTree, Visibility};
-use super::relationships::Cached;
+use super::picture::PictureIds;
+use super::{content_types, relationships};
 use crate::EditError;
 
 impl Document {
@@ -115,8 +116,8 @@ impl Document {
                 }
                 Overwritten::Part { name, held } => {
                     match held {
-                        Some(held) => self.parts.insert(name, held),
-                        None => self.parts.remove(&name),
+                        Some(held) => self.hold(name, held),
+                        None => self.unhold(&name),
                     };
                 }
                 Overwritten::Block(deleted) => self.restore(deleted),
@@ -169,7 +170,11 @@ impl Document {
 pub(super) struct Journal {
     overwritten: Vec<Overwritten>,
     /// The relationships part the batch adds to, read once: see `relationships.rs`.
-    pub(super) relationships: Option<Cached>,
+    pub(super) relationships: Option<relationships::Cached>,
+    /// The content types part the batch adds to, read once: see `content_types.rs`.
+    pub(super) content_types: Option<content_types::Cached>,
+    /// What the batch keeps to name new pictures: see `picture/ids.rs`.
+    pub(super) pictures: Option<PictureIds>,
 }
 
 impl Journal {
@@ -189,6 +194,16 @@ impl Journal {
     #[cfg_attr(not(feature = "markdown"), expect(dead_code))]
     pub(super) fn iter(&self) -> impl Iterator<Item = &Overwritten> {
         self.overwritten.iter()
+    }
+
+    /// What edits overwrote after the first `start`, in the order they ran.
+    pub(super) fn since(&self, start: usize) -> &[Overwritten] {
+        &self.overwritten[start..]
+    }
+
+    /// How many records the journal holds.
+    pub(super) fn len(&self) -> usize {
+        self.overwritten.len()
     }
 }
 

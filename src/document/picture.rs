@@ -6,24 +6,23 @@
 //! changed by splicing one element in or one value over, never reserialized.
 
 mod drawing;
+mod ids;
 mod locate;
 mod replace;
 
-use std::collections::HashSet;
-use std::io::{BufRead, BufReader};
-
 use quick_xml::XmlVersion;
-use quick_xml::events::{BytesStart, Event};
+use quick_xml::events::BytesStart;
+
+pub(super) use self::ids::PictureIds;
 
 use self::drawing::Drawing;
 use super::address::Address;
-use super::content_types::{self, ContentTypes};
 use super::edit::Journal;
-use super::image_size::{Format, Header};
-use super::relationships::{self, IMAGE, Relationships};
-use super::{Document, resolve_target, search};
-use crate::xml::{ScanError, Scanned, Scanner, Space, skip_byte_order_mark};
-use crate::{EditError, Limits};
+use super::image_size::Header;
+use super::relationships::{self, IMAGE};
+use super::{Document, search};
+use crate::EditError;
+use crate::xml::Space;
 
 /// A picture to insert with [`Document::insert_picture`]: the bytes of a PNG, JPEG or GIF
 /// file, the text that describes it to a reader who cannot see it, and the width to show
@@ -134,10 +133,6 @@ impl Vocabulary {
     }
 }
 
-/// Last segments of the relationship types of the parts besides the main part whose
-/// drawings share its drawing ids.
-const STORIES: [&str; 5] = ["header", "footer", "footnotes", "endnotes", "comments"];
-
 /// The id of a drawing element that must be unique in the document: `docPr` or `cNvPr` in
 /// any namespace, which takes in `wp:docPr`, `pic:cNvPr` and their kin in shapes. `None`
 /// for any other element, or an id that is not a number; one too large for `u64` reads
@@ -224,21 +219,21 @@ impl Document {
         check_characters(&after, false)?;
         let (id, range) = self.locate(address, &after)?;
 
-        let (relationships_name, directory) = relationships::part_of(&self.main);
-        let relationships = self.batch_relationships(&relationships_name, journal)?;
-        let types = self.content_types()?;
-        let (media, target) = self.media_name(&directory, header.format, relationships, &types);
-        let relationship = self.new_relationship_id(relationships)?;
+        let (relationships_name, _) = relationships::part_of(&self.main);
+        let creates_relationships = !self
+            .batch_relationships(&relationships_name, journal)?
+            .exists();
+        let (media, target) = self.media_name(header.format, journal)?;
+        let relationship = self.new_relationship_id(journal)?;
         let vocabulary = Vocabulary::of(self.index.word);
         let drawing = Drawing {
             vocabulary,
-            id: self.next_drawing_id(relationships, &directory)?,
+            id: self.next_drawing_id(journal)?,
             name: target.rsplit('/').next().unwrap_or(&target),
             description: &picture.description,
             relationship: &relationship,
             extent,
         };
-        let creates_relationships = !relationships.exists();
         self.edit_paragraph(address, id, journal, |tree, text, visibility| {
             if let Some(boundary) = tree.hidden_between(text, range.clone(), visibility) {
                 return Err(EditError::CutsBoundary {
@@ -267,156 +262,7 @@ impl Document {
         if creates_relationships {
             typed.push((relationships_name.as_str(), relationships::CONTENT_TYPE));
         }
-        if let Some(bytes) = types.ensured(&typed) {
-            self.set_part(content_types::PART, bytes, journal)?;
-        }
-        Ok(())
-    }
-
-    /// A name for a new media part in `format` beside the main part, and the target that
-    /// names it from the main part: `media/image<N>.<extension>` with the smallest `N`
-    /// that no part, `Override` or relationship of the main part uses with any extension,
-    /// compared ignoring ASCII case.
-    fn media_name(
-        &self,
-        directory: &str,
-        format: Format,
-        relationships: &Relationships,
-        types: &ContentTypes,
-    ) -> (String, String) {
-        let prefix = format!("{directory}media/image").to_ascii_lowercase();
-        let mut used = HashSet::new();
-        let mut note = |name: &str| {
-            let name = name.to_ascii_lowercase();
-            if let Some((number, _)) = name
-                .strip_prefix(&prefix)
-                .and_then(|rest| rest.split_once('.'))
-            {
-                used.insert(number.to_owned());
-            }
-        };
-        for name in self.part_names_now() {
-            note(name);
-        }
-        for name in types.overridden() {
-            note(&name);
-        }
-        for relationship in relationships.iter().filter(|candidate| !candidate.external) {
-            if let Some(name) = resolve_target(directory, &relationship.target) {
-                note(&name);
-            }
-        }
-        let number = (1u64..)
-            .find(|number| !used.contains(&number.to_string()))
-            .expect("a package has fewer parts than there are numbers");
-        let target = format!("media/image{number}.{}", format.extension());
-        (format!("{directory}{target}"), target)
-    }
-
-    /// An id for a new drawing: one more than the largest drawing id of the main part as
-    /// edits left it and of the headers, footers, notes and comments that `relationships`,
-    /// the main part's, names.
-    fn next_drawing_id(
-        &self,
-        relationships: &Relationships,
-        directory: &str,
-    ) -> Result<u64, EditError> {
-        let mut largest = self.index.drawing_ids;
-        for xml in self.edits.values() {
-            largest = largest.max(fragment_drawing_ids(xml));
-        }
-        let mut seen = HashSet::new();
-        for relationship in relationships.iter() {
-            let is_story = [
-                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/",
-                "http://purl.oclc.org/ooxml/officeDocument/relationships/",
-            ]
-            .iter()
-            .filter_map(|base| relationship.kind.strip_prefix(base))
-            .any(|kind| STORIES.contains(&kind));
-            if !is_story || relationship.external {
-                continue;
-            }
-            let Some(name) = resolve_target(directory, &relationship.target) else {
-                continue;
-            };
-            if name.eq_ignore_ascii_case(&self.main)
-                || !self.has_part(&name)
-                || !seen.insert(name.to_ascii_lowercase())
-            {
-                continue;
-            }
-            largest = largest.max(self.part_drawing_ids(&name)?);
-        }
-        // Drawing ids are `xsd:unsignedInt`, but a new one stays a signed 32-bit number,
-        // in case a reader takes them as signed.
-        if largest >= i32::MAX as u64 {
-            return Err(EditError::UnusablePart {
-                name: self.main.clone(),
-                message: format!("its drawing ids reach {largest}, leaving none for a new one"),
-            });
-        }
-        Ok(largest + 1)
-    }
-
-    /// The largest drawing id of a part other than the main part, streamed out of the
-    /// package unless an edit holds its bytes.
-    fn part_drawing_ids(&self, name: &str) -> Result<u64, EditError> {
-        let refused = |message: String| EditError::UnusablePart {
-            name: name.to_owned(),
-            message,
-        };
-        let scanned = match self.package.canonical_name(name) {
-            Some(canonical) if !self.parts.contains_key(canonical) => self
-                .package
-                .stream_part(canonical, |input| {
-                    Ok(largest_drawing_id(BufReader::new(input), &self.limits))
-                })
-                .map_err(|error| refused(format!("it does not decompress: {error}")))?,
-            _ => largest_drawing_id(&*self.part(name)?, &self.limits),
-        };
-        scanned.map_err(refused)
-    }
-}
-
-/// The largest drawing id in a part read from `input`, zero when it has none, refusing
-/// the part as the scanner does.
-fn largest_drawing_id(mut input: impl BufRead, limits: &Limits) -> Result<u64, String> {
-    let message = |error: ScanError| match error {
-        ScanError::Xml(error) => error.to_string(),
-        ScanError::Io(error) => error.to_string(),
-    };
-    skip_byte_order_mark(&mut input).map_err(message)?;
-    let mut scanner = Scanner::new(input, limits);
-    let mut largest = 0;
-    loop {
-        let Scanned { event, .. } = scanner.next().map_err(message)?;
-        match event {
-            Event::Start(ref element) | Event::Empty(ref element) => {
-                if let Some(id) = drawing_id(element) {
-                    largest = largest.max(id);
-                }
-            }
-            Event::Eof => return Ok(largest),
-            _ => {}
-        }
-    }
-}
-
-/// The largest drawing id in the XML of an edited paragraph, which the crate wrote.
-fn fragment_drawing_ids(xml: &str) -> u64 {
-    let mut reader = quick_xml::Reader::from_str(xml);
-    let mut largest = 0;
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(element) | Event::Empty(element)) => {
-                if let Some(id) = drawing_id(&element) {
-                    largest = largest.max(id);
-                }
-            }
-            Ok(Event::Eof) | Err(_) => return largest,
-            Ok(_) => {}
-        }
+        self.ensure_content_types(&typed, journal)
     }
 }
 
@@ -435,6 +281,8 @@ fn check_characters(text: &str, attribute: bool) -> Result<(), EditError> {
 
 #[cfg(test)]
 mod tests {
+    use quick_xml::events::Event;
+
     use super::*;
 
     fn id_of(xml: &str) -> Option<u64> {
