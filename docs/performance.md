@@ -8,8 +8,8 @@ what keeps it that way.
 - **The archive.** `Document` keeps the bytes it was opened from, because saving copies
   untouched entries straight out of them. Handing over a `Vec<u8>` avoids a copy.
 - **The index.** One streaming pass over the main part records the block structure, the
-  byte range and namespace scope of every block, and the text of every paragraph. The
-  text is most of the index.
+  byte range and namespace scope of every block and table row, where each cell sits in
+  its table's grid, and the text of every paragraph. The text is most of the index.
 - **Nothing else.** The main part is never in memory whole: the index pass reads it
   through a 64 KiB buffer straight from the decompressor. An edit streams out the one
   paragraph it changes and parses it as a tree; saving streams the main part again,
@@ -32,15 +32,15 @@ allocated. The 16 MiB archive itself is allocated before opening and counts in n
 | Paragraphs | Main part | Open | Held after open | `blocks()` | `replace_text` | `delete_block` | `save` |
 |---:|---:|---|---:|---|---|---|---|
 | 1,000 | 0.8 MiB | 2 ms, peak 0.4 MiB | 0.2 MiB | 0.1 ms | 0.1 ms | 0.1 ms | 3 ms, peak 17.5 MiB |
-| 10,000 | 7.8 MiB | 20 ms, peak 3.2 MiB | 2.4 MiB | 0.5 ms | 0.4 ms | 0.5 ms | 12 ms, peak 17.8 MiB |
-| 50,000 | 39.2 MiB | 104 ms, peak 14.7 MiB | 11.6 MiB | 3 ms | 1.6 ms | 2.3 ms | 55 ms, peak 18.8 MiB |
+| 10,000 | 7.8 MiB | 20 ms, peak 3.1 MiB | 2.3 MiB | 0.7 ms | 0.4 ms | 0.5 ms | 12 ms, peak 17.8 MiB |
+| 50,000 | 39.2 MiB | 104 ms, peak 14.3 MiB | 11.1 MiB | 3.5 ms | 1.6 ms | 2.3 ms | 55 ms, peak 18.8 MiB |
 
-The `blocks()` column is the whole outline with every block's text length; the
-`delete_block` column deletes the table in the middle of the document, which reads the
-main part up to the table's end and checks the table's own bytes, with a peak of 0.1 MiB
-at every size. Reading from an
-open document costs little: on the 50,000-paragraph document one page of 50 blocks from
-the middle takes 1 ms and every occurrence of a phrase 8 ms.
+The `blocks()` column is the whole outline, rows included, with every block's text
+length; the `delete_block` column deletes the table in the middle of the document, which
+reads the main part up to the table's end and checks the table's own bytes, with a peak
+of 0.1 MiB at every size. Reading from an open document costs little: on the
+50,000-paragraph document one page of 50 blocks from the middle takes 1 ms and every
+occurrence of a phrase 8 ms.
 
 Hidden-text detection reads the properties of every run and paragraph while indexing, and
 resolves the namespace of the attributes it reads. Measured back to back against the
@@ -70,7 +70,8 @@ runs on different days differ by a few per cent:
 | Index, after decompressing the part whole | 134 ms | 55 MiB | 13 MiB |
 | Index, streamed from the decompressor | 90 ms | 15.6 MiB | 13 MiB |
 | The same, with hidden text, field codes and their checks | 102 ms | 16.6 MiB | 13.5 MiB |
-| The same, with tables and content controls boxed in the outline (current) | 104 ms | 14.7 MiB | 11.6 MiB |
+| The same, with tables and content controls boxed in the outline | 104 ms | 14.7 MiB | 11.6 MiB |
+| The same, with rows and the grid of cells, rows and cells shrunk to fit (current) | 104 ms | 14.3 MiB | 11.1 MiB |
 
 A tree takes about fifteen times the XML it holds, and its arena doubles as it grows.
 
@@ -119,8 +120,10 @@ archive. Why the blocks are kept this way is in
   delete a paragraph of fifty thousand bookmarks under half the size of the main part;
   keeping the ids the check meets would abort it.
 - The same suite opens ZIP bombs, lying headers and deeply nested parts under a fixed cap,
-  a chain of 20,000 styles within its deadline, and 100,000 table rows that each declare a
-  namespace within its memory cap. It refuses an element with a million attributes within
+  a chain of 20,000 styles within its deadline, 100,000 table rows that each declare a
+  namespace within its memory cap, and a cell merged down 100,000 rows within the
+  deadline (a version that walked up from each continuation to the top of its merge took
+  37 s there). It refuses an element with a million attributes within
   the cap, and opens 40,000 paragraphs under 50,000 namespace declarations within the
   deadline (looking prefixes up by searching took a minute there).
 - The index stores the complex fields open where each paragraph starts as a tree, at most

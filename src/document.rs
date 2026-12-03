@@ -9,6 +9,7 @@ mod content_types;
 mod delete;
 mod edit;
 mod format;
+mod grid;
 mod image_size;
 mod index;
 #[cfg(feature = "markdown")]
@@ -45,6 +46,7 @@ pub use self::batch::{Edit, Revision};
 pub use self::blocks::{Block, BlockKind, Blocks, Match, Matches};
 pub use self::builtin_styles::ParagraphStyle;
 pub use self::format::Format;
+pub use self::grid::GridPlace;
 #[cfg(feature = "markdown")]
 pub use self::insert::Position;
 pub use self::picture::Picture;

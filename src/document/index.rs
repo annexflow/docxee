@@ -11,6 +11,7 @@ use std::ops::Range;
 
 use quick_xml::events::{BytesStart, Event};
 
+use super::grid::{GridPlace, GridReader, Property};
 use super::names::{self, FieldState, FieldStates, OpenFields};
 use super::picture::drawing_id;
 use super::styles::{Hiding, RunFormat};
@@ -121,9 +122,24 @@ pub(super) struct ContentControl {
     pub(super) content: Container,
 }
 
+/// A table row (`w:tr`) and its cells. A row that an edit inserted, in an inserted table,
+/// has an empty range at the offset where the table is written.
 #[derive(Default)]
 pub(super) struct Row {
-    pub(super) cells: Vec<Container>,
+    /// Byte range of the `w:tr` element in the original main part.
+    pub(super) range: Range<usize>,
+    /// Index into [`Index::scopes`]: the scope the element sits in.
+    pub(super) scope: usize,
+    /// Whether a row-level content control or custom XML element holds the row, which an
+    /// edit of the row alone would cut.
+    pub(super) wrapped: bool,
+    pub(super) cells: Vec<CellNode>,
+}
+
+/// A table cell (`w:tc`): its blocks, and where it sits in the table's grid.
+pub(super) struct CellNode {
+    pub(super) content: Container,
+    pub(super) grid: GridPlace,
 }
 
 pub(super) struct Paragraph {
@@ -271,6 +287,11 @@ enum Context {
     /// `w:tblPr` of a table: its `w:tblStyle` names the table style.
     TableProperties,
     Row,
+    /// `w:trPr` of a row, before its cells: its `w:gridBefore` places the first cell.
+    RowProperties,
+    /// `w:tcPr` of a cell, before its blocks: its `w:gridSpan` and `w:vMerge` place the
+    /// cell.
+    CellProperties,
     /// A content control; its `w:sdtContent` holds what the given context holds.
     ContentControl(Holds),
     Other,
@@ -322,7 +343,12 @@ enum Name {
     TblPr,
     TblStyle,
     Tr,
+    TrPr,
     Tc,
+    TcPr,
+    GridBefore,
+    GridSpan,
+    VMerge,
     Sdt,
     SdtContent,
     CustomXml,
@@ -339,7 +365,12 @@ impl Name {
             "tblPr" => Self::TblPr,
             "tblStyle" => Self::TblStyle,
             "tr" => Self::Tr,
+            "trPr" => Self::TrPr,
             "tc" => Self::Tc,
+            "tcPr" => Self::TcPr,
+            "gridBefore" => Self::GridBefore,
+            "gridSpan" => Self::GridSpan,
+            "vMerge" => Self::VMerge,
             "sdt" => Self::Sdt,
             "sdtContent" => Self::SdtContent,
             "customXml" => Self::CustomXml,
@@ -358,6 +389,8 @@ struct Opened {
     declared: Option<Vec<Binding>>,
     /// `w:val` of a `w:tblStyle`.
     value: Option<String>,
+    /// What a property that places cells on the grid says.
+    property: Option<Property>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -400,8 +433,8 @@ struct Builder<'h, R> {
     text: String,
     /// Open elements inside the paragraph being read, reused between paragraphs.
     roles: Vec<Role>,
-    /// What the style of each open table sets, innermost last.
-    tables: Vec<Option<bool>>,
+    /// The tables being read, innermost last.
+    tables: Vec<OpenTable>,
     hiding: &'h Hiding,
     /// The largest drawing id seen so far.
     drawing_ids: u64,
@@ -431,6 +464,17 @@ impl<R: BufRead> Builder<'_, R> {
                                 })
                                 .flatten()
                                 .map(|value| value.into_owned()),
+                            property: matches!(
+                                name,
+                                Name::GridBefore | Name::GridSpan | Name::VMerge
+                            )
+                            .then(|| {
+                                Property::read(
+                                    element.local_name().as_ref(),
+                                    scanned.namespaces.attribute(element, scanned.space, "val"),
+                                )
+                            })
+                            .flatten(),
                         }
                     }
                     Event::End(_) => {
@@ -500,10 +544,11 @@ impl<R: BufRead> Builder<'_, R> {
             );
             return Ok(());
         };
-        let (parent_context, parent_scope) = (parent.context, parent.scope);
+        let (parent_context, parent_scope, parent_completes) =
+            (parent.context, parent.scope, parent.completes);
         let word = self.word == Some(opened.space);
         if parent_context == Context::Container && word && opened.name == Name::P {
-            let table = self.tables.last().copied().flatten();
+            let table = self.tables.last().and_then(|table| table.hiding);
             let fields = self.fields.store();
             let (text, hidden) = if opened.empty {
                 (Box::default(), false)
@@ -528,12 +573,35 @@ impl<R: BufRead> Builder<'_, R> {
             && opened.name == Name::TblStyle
             && let Some(table) = self.tables.last_mut()
         {
-            *table = self.hiding.table_style(opened.value.as_deref());
+            table.hiding = self.hiding.table_style(opened.value.as_deref());
         }
-        let (context, completes) = if word {
-            classify(parent_context, opened.name, self.body.is_some())
-        } else {
+        if word
+            && let Some(property) = opened.property
+            && matches!(
+                (parent_context, property),
+                (Context::RowProperties, Property::GridBefore(_))
+                    | (
+                        Context::CellProperties,
+                        Property::GridSpan(_) | Property::VerticalMerge(_)
+                    )
+            )
+        {
+            self.grid().set(property);
+        }
+        let (context, completes) = if !word {
             (Context::Other, Completes::Nothing)
+        } else if opened.name == Name::TrPr
+            && parent_completes == Completes::Row
+            && self.grid().reads_row_properties()
+        {
+            (Context::RowProperties, Completes::Nothing)
+        } else if opened.name == Name::TcPr && parent_completes == Completes::Cell && {
+            let empty = self.container().blocks.is_empty();
+            self.grid().reads_cell_properties(empty)
+        } {
+            (Context::CellProperties, Completes::Nothing)
+        } else {
+            classify(parent_context, opened.name, self.body.is_some())
         };
         let scope = if context == Context::Other {
             parent_scope
@@ -554,14 +622,24 @@ impl<R: BufRead> Builder<'_, R> {
     ) {
         match completes {
             Completes::Nothing => {}
-            Completes::Body | Completes::Cell | Completes::ContentControl => {
+            Completes::Body | Completes::ContentControl => {
                 self.partials.push(Partial::Container(Container::default()));
             }
             Completes::Table => {
                 self.partials.push(Partial::Table(Table::default()));
-                self.tables.push(self.hiding.table_style(None));
+                self.tables.push(OpenTable {
+                    hiding: self.hiding.table_style(None),
+                    grid: GridReader::default(),
+                });
             }
-            Completes::Row => self.partials.push(Partial::Row(Row::default())),
+            Completes::Row => {
+                self.partials.push(Partial::Row(Row::default()));
+                self.grid().start_row();
+            }
+            Completes::Cell => {
+                self.partials.push(Partial::Container(Container::default()));
+                self.grid().start_cell();
+            }
         }
         self.frames.push(Frame {
             context,
@@ -589,24 +667,47 @@ impl<R: BufRead> Builder<'_, R> {
                 }
             }
             Completes::Table => {
-                let hiding = self.tables.pop().flatten();
+                let hiding = self.tables.pop().and_then(|table| table.hiding);
                 if let Some(Partial::Table(mut table)) = self.partials.pop() {
                     table.range = range;
                     table.scope = scope;
                     table.hiding = hiding;
+                    // The index lives as long as the document: rows, cells and their
+                    // blocks keep no room to grow.
+                    table.rows.shrink_to_fit();
                     self.container()
                         .blocks
                         .push(BlockNode::Table(Box::new(table)));
                 }
             }
             Completes::Row => {
-                if let Some(Partial::Row(row)) = self.partials.pop() {
+                if let Some(Partial::Row(mut row)) = self.partials.pop() {
+                    row.range = range;
+                    row.scope = scope;
+                    row.cells.shrink_to_fit();
+                    // Between a row and its table lies a content control or custom XML.
+                    row.wrapped = self
+                        .frames
+                        .last()
+                        .is_some_and(|parent| parent.completes != Completes::Table);
                     self.table().rows.push(row);
                 }
+                self.grid().end_row();
             }
             Completes::Cell => {
-                if let Some(Partial::Container(cell)) = self.partials.pop() {
-                    self.row().cells.push(cell);
+                if let Some(Partial::Container(mut content)) = self.partials.pop() {
+                    content.blocks.shrink_to_fit();
+                    let (grid, top) = self.grid().end_cell();
+                    if let Some((row, cell)) = top
+                        && let Some(top) = self
+                            .table_of_row()
+                            .rows
+                            .get_mut(row)
+                            .and_then(|row| row.cells.get_mut(cell))
+                    {
+                        top.grid.extend_down();
+                    }
+                    self.row().cells.push(CellNode { content, grid });
                 }
             }
             Completes::ContentControl => {
@@ -645,6 +746,23 @@ impl<R: BufRead> Builder<'_, R> {
             Some(Partial::Row(row)) => row,
             _ => unreachable!("a cell context has a row innermost"),
         }
+    }
+
+    /// The table of the innermost row, once a cell of the row has ended.
+    fn table_of_row(&mut self) -> &mut Table {
+        match self.partials.iter_mut().rev().nth(1) {
+            Some(Partial::Table(table)) => table,
+            _ => unreachable!("a row context has a table under its row"),
+        }
+    }
+
+    /// The grid of the innermost table.
+    fn grid(&mut self) -> &mut GridReader {
+        &mut self
+            .tables
+            .last_mut()
+            .expect("rows, cells and their properties lie in a table")
+            .grid
     }
 
     /// The scope inside an element: the parent scope, or a new one when the element
@@ -753,6 +871,13 @@ impl<R: BufRead> Builder<'_, R> {
             }
         }
     }
+}
+
+/// A table being read: what its style sets about hiding text, which its paragraphs take,
+/// and its grid.
+struct OpenTable {
+    hiding: Option<bool>,
+    grid: GridReader,
 }
 
 /// State of the paragraph being read.
@@ -974,6 +1099,45 @@ mod tests {
             tree.to_xml().expect("writes"),
             "<w:p><w:r><w:t>x</w:t></w:r></w:p>"
         );
+    }
+
+    /// Edits of rows cut and copy a row by the bytes of its `w:tr` element, written in the
+    /// scope it sits in, and must not cut a content control or custom XML around it.
+    #[test]
+    fn rows_record_their_element_scope_and_wrapper() {
+        let xml = concat!(
+            "\u{feff}<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">",
+            "<w:body><w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr>",
+            "<w:sdt><w:sdtContent xmlns:x=\"urn:x\"><w:tr x:a=\"1\"><w:tc><w:p/></w:tc></w:tr></w:sdtContent></w:sdt>",
+            "<w:customXml w:element=\"row\"><w:tr/></w:customXml></w:tbl><w:p/></w:body></w:document>"
+        );
+        let index = Index::build(xml.as_bytes(), &Limits::default(), &Hiding::default())
+            .ok()
+            .expect("indexes");
+        let Some(BlockNode::Table(table)) = index.body.blocks.first() else {
+            panic!("the body starts with a table");
+        };
+        let rows: Vec<(&str, bool)> = table
+            .rows
+            .iter()
+            .map(|row| (&xml[row.range.clone()], row.wrapped))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("<w:tr><w:tc><w:p/></w:tc></w:tr>", false),
+                ("<w:tr x:a=\"1\"><w:tc><w:p/></w:tc></w:tr>", true),
+                ("<w:tr/>", true),
+            ]
+        );
+        let binds_x = |row: usize| {
+            index
+                .bindings(table.rows[row].scope)
+                .iter()
+                .any(|(prefix, uri)| prefix == "x" && uri == "urn:x")
+        };
+        assert!(!binds_x(0));
+        assert!(binds_x(1));
     }
 
     #[test]

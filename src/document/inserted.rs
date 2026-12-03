@@ -34,8 +34,7 @@ impl Document {
             BlockNode::Table(table) => {
                 let inserted = table.inserted.as_ref().ok_or_else(|| missing("table"))?;
                 let mut pieces = inserted.pieces.iter();
-                let cells = table.rows.iter().flat_map(|row| &row.cells);
-                for cell in cells {
+                for cell in table.cells() {
                     let piece = pieces.next().ok_or_else(|| missing("cell"))?;
                     out.write_all(piece.as_bytes())?;
                     for block in &cell.blocks {
@@ -61,9 +60,7 @@ impl Document {
                     .map(|piece| piece.len())
                     .sum();
                 let cells: usize = table
-                    .rows
-                    .iter()
-                    .flat_map(|row| &row.cells)
+                    .cells()
                     .flat_map(|cell| &cell.blocks)
                     .map(|block| self.inserted_length(block))
                     .sum();
@@ -78,7 +75,7 @@ impl Document {
     pub(super) fn inserted_within(&self, block: &BlockNode) -> usize {
         let containers: Box<dyn Iterator<Item = &Container>> = match block {
             BlockNode::Paragraph(_) => return 0,
-            BlockNode::Table(table) => Box::new(table.rows.iter().flat_map(|row| &row.cells)),
+            BlockNode::Table(table) => Box::new(table.cells()),
             BlockNode::ContentControl(control) => Box::new(std::iter::once(&control.content)),
         };
         containers
@@ -133,9 +130,7 @@ fn run_at<'a>(
         BlockNode::Paragraph(_) => &[],
         BlockNode::ContentControl(control) => run_at(&control.content, paragraphs, offset),
         BlockNode::Table(table) => table
-            .rows
-            .iter()
-            .flat_map(|row| &row.cells)
+            .cells()
             .find(|cell| holds(cell, paragraphs, offset))
             .map_or(&[], |cell| run_at(cell, paragraphs, offset)),
     }

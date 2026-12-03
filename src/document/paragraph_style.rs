@@ -7,11 +7,11 @@ use std::io::{BufRead, BufReader};
 use quick_xml::events::Event;
 use xot::Node;
 
-use super::address::{Address, Step};
+use super::Document;
+use super::address::Address;
 use super::builtin_styles::ParagraphStyle;
 use super::edit::Journal;
 use super::paragraph::ParagraphTree;
-use super::{BlockKind, Document};
 use crate::xml::{ScanError, Scanned, Scanner, Space, skip_byte_order_mark};
 use crate::{EditError, Limits};
 
@@ -35,13 +35,13 @@ impl Document {
     ///
     /// Each paragraph's `w:pStyle` names the style: an existing one changes in place, and
     /// otherwise one is written as the first of the paragraph's properties. The text stays
-    /// as it is. A content control or a cell sets every paragraph it holds, and one that
-    /// holds none changes nothing, though it is refused as one that holds some would be.
-    /// Setting the style a paragraph has is an edit like any other.
+    /// as it is. A content control, a row or a cell sets every paragraph it holds, and one
+    /// that holds none changes nothing, though it is refused as one that holds some would
+    /// be. Setting the style a paragraph has is an edit like any other.
     ///
     /// The edit is refused, and the document left unchanged, when there is no block at
     /// `address`, when the block is or holds a table ([`EditError::TableBlock`]: a table's
-    /// paragraphs are styled through its cells), when the document has no styles part
+    /// paragraphs are styled through its rows or cells), when the document has no styles part
     /// ([`EditError::NoStylesPart`]), when the styles part names no single paragraph style
     /// of that name ([`EditError::StyleConflict`]), and when the style would hide text or
     /// show text the paragraph's present style hides ([`EditError::ChangesHiddenText`]).
@@ -105,20 +105,6 @@ impl Document {
             })?;
         }
         Ok(())
-    }
-
-    /// Whether the block at `address` is a table or holds one.
-    fn holds_table(&self, address: &Address) -> bool {
-        match address.steps().last() {
-            Some(Step::Table(_)) => true,
-            Some(Step::Paragraph(_)) | None => false,
-            Some(Step::ContentControl(_) | Step::Cell { .. }) => self
-                .blocks()
-                .skip_while(|block| block.address() != address)
-                .skip(1)
-                .take_while(|block| block.address().steps().starts_with(address.steps()))
-                .any(|block| block.kind() == BlockKind::Table),
-        }
     }
 
     /// The id of the style to set: that of the document's paragraph style of the built-in

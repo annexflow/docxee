@@ -7,11 +7,11 @@ use crate::document::blocks::Counts;
 use crate::document::index::{BlockNode, Container, Paragraph};
 
 /// A block of the base revision by what deleting and inserting other blocks leaves as it
-/// is, and the cell an address names inside it, if it is a table.
+/// is, and the row or cell an address names inside it, if it is a table.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Anchor {
     key: Key,
-    cell: Option<Step>,
+    inside: Option<Step>,
 }
 
 /// What names a block while its address changes.
@@ -78,8 +78,8 @@ impl Document {
     /// The anchor of the block at `address`, or `None` when there is no such block.
     pub(super) fn anchor(&self, address: &Address) -> Option<Anchor> {
         let steps = address.steps();
-        let (cell, blocks) = match steps.split_last()? {
-            (&cell @ Step::Cell { .. }, blocks) => (Some(cell), blocks),
+        let (inside, blocks) = match steps.split_last()? {
+            (&inside @ (Step::Row(_) | Step::Cell { .. }), blocks) => (Some(inside), blocks),
             _ => (None, steps),
         };
         let (&step, parent) = blocks.split_last()?;
@@ -87,7 +87,7 @@ impl Document {
         let block = &container.blocks[container.position(step)?];
         Some(Anchor {
             key: Key::of(block, &self.index.paragraphs),
-            cell,
+            inside,
         })
     }
 
@@ -103,7 +103,7 @@ impl Document {
         ) {
             return None;
         }
-        steps.extend(anchor.cell);
+        steps.extend(anchor.inside);
         Some(Address::from_steps(steps))
     }
 }
@@ -160,7 +160,7 @@ fn locate_within(
                     row: row + 1,
                     column: column + 1,
                 });
-                let found = locate(cell, paragraphs, key, steps);
+                let found = locate(&cell.content, paragraphs, key, steps);
                 if !found {
                     steps.pop();
                 }

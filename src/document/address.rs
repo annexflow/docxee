@@ -1,21 +1,22 @@
 use std::fmt;
 use std::str::FromStr;
 
-/// The address of a block in one version of a document, such as `p3`, `t1.r2.c3` or
-/// `sdt1.p2`.
+/// The address of a block in one version of a document, such as `p3`, `t1.r2`, `t1.r2.c3`
+/// or `sdt1.p2`.
 ///
 /// An address is a path of steps separated by dots:
 ///
 /// - `p<n>`, `t<n>`, `sdt<n>` — the n-th paragraph, table or block-level content control
 ///   of the enclosing container. Each kind is counted separately, from 1, so `p2` is the
 ///   second paragraph however many tables precede it.
-/// - `r<i>.c<j>` after a table — the j-th cell of the i-th row. Cells are counted as
-///   `w:tc` elements, not as grid columns, so a merged cell counts once.
+/// - `r<i>` after a table — its i-th row, and `r<i>.c<j>` the j-th cell of that row. Cells
+///   are counted as `w:tc` elements, not as grid columns, so a merged cell counts once;
+///   [`Block::grid`](crate::Block::grid) tells where a cell sits in the grid.
 ///
 /// The body, a table cell and the content of a content control are containers: their
-/// blocks are addressed relative to them, as in `t1.r2.c3.p1` or `sdt1.t1.r1.c1`. A custom
-/// XML wrapper (`w:customXml`) and content controls around rows or cells are transparent
-/// and take no step of their own.
+/// blocks are addressed relative to them, as in `t1.r2.c3.p1` or `sdt1.t1.r1.c1`. A row is
+/// not: its blocks are those of its cells. A custom XML wrapper (`w:customXml`) and
+/// content controls around rows or cells are transparent and take no step of their own.
 ///
 /// Addresses hold within one version of a document: an edit that adds or removes blocks
 /// renumbers the blocks after it. In a batch, every address names a block of the revision
@@ -25,6 +26,7 @@ use std::str::FromStr;
 /// let address: docxee::Address = "t1.r2.c3.p1".parse()?;
 /// assert_eq!(address.to_string(), "t1.r2.c3.p1");
 /// assert!("t1.p1".parse::<docxee::Address>().is_err());
+/// assert!("t1.r2.p1".parse::<docxee::Address>().is_err());
 /// # Ok::<(), docxee::ParseAddressError>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -37,7 +39,12 @@ pub(crate) enum Step {
     Paragraph(usize),
     Table(usize),
     ContentControl(usize),
-    Cell { row: usize, column: usize },
+    /// A row of a table; nothing follows it.
+    Row(usize),
+    Cell {
+        row: usize,
+        column: usize,
+    },
 }
 
 impl Address {
@@ -80,6 +87,7 @@ impl fmt::Display for Address {
                 Step::Paragraph(n) => write!(f, "p{n}")?,
                 Step::Table(n) => write!(f, "t{n}")?,
                 Step::ContentControl(n) => write!(f, "sdt{n}")?,
+                Step::Row(n) => write!(f, "r{n}")?,
                 Step::Cell { row, column } => write!(f, "r{row}.c{column}")?,
             }
         }
@@ -96,28 +104,36 @@ impl FromStr for Address {
             reason,
         };
         let mut steps = Vec::new();
-        let mut tokens = input.split('.');
+        let mut tokens = input.split('.').peekable();
         while let Some(token) = tokens.next() {
             let previous = steps.last().copied();
-            if matches!(previous, Some(Step::Paragraph(_))) {
-                return Err(error("a paragraph contains no blocks"));
+            match previous {
+                Some(Step::Paragraph(_)) => return Err(error("a paragraph contains no blocks")),
+                Some(Step::Row(_)) => {
+                    return Err(error(
+                        "a row contains no blocks; its cells do, as in r1.c1.p1",
+                    ));
+                }
+                _ => {}
             }
             let step = if let Some(row) = token.strip_prefix('r') {
                 if !matches!(previous, Some(Step::Table(_))) {
                     return Err(error("a row must follow a table"));
                 }
-                let column = tokens
-                    .next()
-                    .and_then(|token| token.strip_prefix('c'))
-                    .ok_or_else(|| error("a row must be followed by a cell, as in r1.c1"))?;
-                Step::Cell {
-                    row: number(row).ok_or_else(|| error("a row number is a positive integer"))?,
-                    column: number(column)
-                        .ok_or_else(|| error("a cell number is a positive integer"))?,
+                let row = number(row).ok_or_else(|| error("a row number is a positive integer"))?;
+                match tokens.next_if(|token| token.starts_with('c')) {
+                    Some(column) => Step::Cell {
+                        row,
+                        column: number(&column[1..])
+                            .ok_or_else(|| error("a cell number is a positive integer"))?,
+                    },
+                    None => Step::Row(row),
                 }
             } else {
                 if matches!(previous, Some(Step::Table(_))) {
-                    return Err(error("a table must be followed by a row and a cell"));
+                    return Err(error(
+                        "a table must be followed by a row, as in r1, or a cell, as in r1.c1",
+                    ));
                 }
                 let (kind, digits): (fn(usize) -> Step, _) =
                     if let Some(digits) = token.strip_prefix("sdt") {
@@ -127,7 +143,7 @@ impl FromStr for Address {
                     } else if let Some(digits) = token.strip_prefix('t') {
                         (Step::Table, digits)
                     } else {
-                        return Err(error("each step is p<n>, t<n>, sdt<n> or r<i>.c<j>"));
+                        return Err(error("each step is p<n>, t<n>, sdt<n>, r<i> or r<i>.c<j>"));
                     };
                 kind(number(digits).ok_or_else(|| error("a block number is a positive integer"))?)
             };
@@ -177,8 +193,10 @@ mod tests {
             "p1",
             "t12",
             "sdt3",
+            "t1.r2",
             "t1.r2.c3",
             "t1.r2.c3.p1",
+            "t1.r2.c3.t1.r4",
             "sdt1.t2.r1.c1.sdt1.p4",
         ] {
             let address: Address = text.parse().expect(text);
@@ -189,10 +207,18 @@ mod tests {
     #[test]
     fn malformed_addresses_are_refused() {
         for text in [
-            "", "p", "p0", "p01", "p-1", "p+1", "x1", "p1.p2", "r1.c1", "t1.p1", "t1.r1",
-            "t1.r1.p1", "t1.r0.c1", "p1.", ".p1", "P1",
+            "", "p", "p0", "p01", "p-1", "p+1", "x1", "p1.p2", "r1.c1", "r1", "t1.p1", "t1.r0",
+            "t1.r1.p1", "t1.r1.r1", "t1.r1.c", "t1.r1.c0", "t1.r0.c1", "t1.r1.", "p1.", ".p1",
+            "P1",
         ] {
             assert!(text.parse::<Address>().is_err(), "{text:?} parsed");
         }
+    }
+
+    /// A row is the last step of an address: the reason says where its blocks are.
+    #[test]
+    fn a_row_is_not_a_container() {
+        let error = "t1.r2.p1".parse::<Address>().expect_err("refused");
+        assert!(error.to_string().contains("its cells do"), "{error}");
     }
 }

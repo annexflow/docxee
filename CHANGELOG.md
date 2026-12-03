@@ -52,5 +52,12 @@ The first release, 0.1.0.
   codes `empty_markdown`, `markdown_insert_too_large`,
   `markdown_insert_tables_too_sparse`, `inside_boundary`, `changes_hidden_text` and
   `cell_block`. Every address of a batch still names a block of its base revision.
+- Rows of tables have addresses such as `t1.r2` and are listed in the outline as
+  `BlockKind::Row`, before their cells, with the text of their cells. Edits of text and
+  paragraphs take a row's paragraphs as they take a cell's; `delete_block` and
+  `insert_markdown` refuse a row with the code `row_block`.
+- `Block::grid` gives a cell's place in its table's grid as a `GridPlace`: its grid
+  column, how many columns and rows it spans, and whether it continues a vertical merge
+  from the cell above.
 - Every error a call returns has a stable `code()` and a message that is complete on its
   own.

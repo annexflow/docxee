@@ -360,3 +360,48 @@ fn namespace_declarations_on_many_rows_are_shared_not_copied() {
     let document = open_bounded(&bytes).expect("opens");
     assert_eq!(document.text(), "last");
 }
+
+/// A cell that continues a vertical merge adds one row to the cell at the top of it, found
+/// from the row above, never by walking up the merge: a hundred thousand rows merged down
+/// one column open within the deadline and the memory cap, where walking up took the square
+/// of the rows.
+#[test]
+fn a_long_vertical_merge_is_counted_in_linear_time() {
+    let _alone = alone();
+    let rows = 100_000;
+    let mut xml = String::from(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl>"#,
+    );
+    xml.push_str(r#"<w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p/></w:tc></w:tr>"#);
+    for _ in 1..rows {
+        xml.push_str(r#"<w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc></w:tr>"#);
+    }
+    xml.push_str("</w:tbl><w:p/></w:body></w:document>");
+    let bytes = zip(&docx_parts(Entry::deflated(
+        "word/document.xml",
+        xml.as_bytes(),
+    )));
+    drop(xml);
+
+    let document = open_bounded(&bytes).expect("opens");
+    let cells: Vec<(String, usize, bool)> = document
+        .blocks()
+        .filter_map(|block| {
+            let place = block.grid()?;
+            Some((
+                block.address().to_string(),
+                place.row_span(),
+                place.continues_above(),
+            ))
+        })
+        .take(3)
+        .collect();
+    assert_eq!(
+        cells,
+        [
+            ("t1.r1.c1".to_owned(), rows, false),
+            ("t1.r2.c1".to_owned(), 0, true),
+            ("t1.r3.c1".to_owned(), 0, true),
+        ]
+    );
+}

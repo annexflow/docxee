@@ -22,12 +22,15 @@ fn outline_numbers_each_kind_separately_and_puts_containers_before_their_blocks(
         ("p8", BlockKind::Paragraph),
         ("p9", BlockKind::Paragraph),
         ("t1", BlockKind::Table),
+        // Each row comes right before its cells.
+        ("t1.r1", BlockKind::Row),
         ("t1.r1.c1", BlockKind::Cell),
         ("t1.r1.c1.p1", BlockKind::Paragraph),
         ("t1.r1.c2", BlockKind::Cell),
         ("t1.r1.c2.p1", BlockKind::Paragraph),
         ("t1.r1.c3", BlockKind::Cell),
         ("t1.r1.c3.p1", BlockKind::Paragraph),
+        ("t1.r2", BlockKind::Row),
         ("t1.r2.c1", BlockKind::Cell),
         ("t1.r2.c1.p1", BlockKind::Paragraph),
         ("t1.r2.c2", BlockKind::Cell),
@@ -35,14 +38,17 @@ fn outline_numbers_each_kind_separately_and_puts_containers_before_their_blocks(
         ("t1.r2.c3", BlockKind::Cell),
         ("t1.r2.c3.p1", BlockKind::Paragraph),
         // A merged cell counts once: the row has two cells.
+        ("t1.r3", BlockKind::Row),
         ("t1.r3.c1", BlockKind::Cell),
         ("t1.r3.c1.p1", BlockKind::Paragraph),
         ("t1.r3.c2", BlockKind::Cell),
         ("t1.r3.c2.p1", BlockKind::Paragraph),
         // The fourth row sits in a row-level content control, which takes no step.
+        ("t1.r4", BlockKind::Row),
         ("t1.r4.c1", BlockKind::Cell),
         ("t1.r4.c1.p1", BlockKind::Paragraph),
         ("t1.r4.c1.t1", BlockKind::Table),
+        ("t1.r4.c1.t1.r1", BlockKind::Row),
         ("t1.r4.c1.t1.r1.c1", BlockKind::Cell),
         ("t1.r4.c1.t1.r1.c1.p1", BlockKind::Paragraph),
         ("t1.r4.c1.p2", BlockKind::Paragraph),
@@ -155,8 +161,8 @@ fn a_page_of_the_outline_starts_where_it_is_asked_to() {
         page,
         [
             ("t1".to_owned(), table.to_owned()),
+            ("t1.r1".to_owned(), "Item\nQty\nPrice".to_owned()),
             ("t1.r1.c1".to_owned(), "Item".to_owned()),
-            ("t1.r1.c1.p1".to_owned(), "Item".to_owned()),
         ]
     );
 }

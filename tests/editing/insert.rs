@@ -276,7 +276,7 @@ fn edits_reach_inserted_blocks() {
         .expect("inserts into an inserted cell");
     let texts: Vec<String> = document
         .blocks()
-        .take(14)
+        .take(16)
         .map(|block| block.text().into())
         .collect();
     assert_eq!(
@@ -289,10 +289,12 @@ fn edits_reach_inserted_blocks() {
             "Second.",
             "Before the table.",
             "Item\nQty\nCard\n10\n11",
+            "Item\nQty",
             "Item",
             "Item",
             "Qty",
             "Qty",
+            "Card\n10\n11",
             "Card",
             "Card",
             "10\n11",
@@ -537,14 +539,16 @@ fn a_refused_batch_takes_inserted_blocks_out() {
     assert!(main(&document.save().expect("saves")).contains(r#"r:id="rId5""#));
 }
 
-/// A refused insertion leaves the document as it was: a cell or a missing block, a text
-/// that writes no block.
+/// A refused insertion leaves the document as it was: a row, a cell or a missing block, a
+/// text that writes no block.
 #[test]
 fn refused_insertions_leave_the_document_unchanged() {
     let original = fixture::word_like();
     let mut document = Document::open(original.as_slice()).expect("opens");
     for (address, markdown, code) in [
+        ("t1.r1", "Text", "row_block"),
         ("t1.r1.c1", "Text", "cell_block"),
+        ("t1.r9", "Text", "no_such_block"),
         ("t1", "", "empty_markdown"),
         ("p2", " \n\n\t\n", "empty_markdown"),
         ("p99", "Text", "no_such_block"),
