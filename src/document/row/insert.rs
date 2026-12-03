@@ -11,6 +11,7 @@ use super::scope::{Pins, Place, Refused, Scope};
 use super::template::{self, Asked, Template};
 use crate::document::Document;
 use crate::document::address::{Address, Step};
+use crate::document::block_style::{StyleIds, too_many_ids};
 use crate::document::edit::{self, Journal, Overwritten};
 use crate::document::index::{
     BlockNode, CellNode, Container, Index, IndexError, InsertedRow, Paragraph, Row, RowKey,
@@ -46,8 +47,11 @@ impl Document {
             position,
             Fresh::of(self, journal),
         )?;
-        let written = self.new_row(address, &table, template, &place)?;
+        let mut written = self.new_row(address, &table, template, &place)?;
         let main_size = self.main_size + written.length as u64;
+        // The styles the new paragraphs name join the document's list of them.
+        let positions =
+            (self.index.styles.adopt(&written.styles)).ok_or_else(|| too_many_ids(&self.main))?;
 
         let record = RowInsertion {
             table: table.clone(),
@@ -60,6 +64,11 @@ impl Document {
             tops: place.tops,
         };
         let first_id = self.index.paragraphs.len();
+        for (id, (paragraph, &source)) in
+            (first_id..).zip(written.paragraphs.iter_mut().zip(&written.sources))
+        {
+            paragraph.style = self.index.styles.compact(id, positions[source]);
+        }
         grow(&mut self.index.paragraphs, written.paragraphs.len());
         self.index.paragraphs.extend(written.paragraphs);
         self.edits.extend((first_id..).zip(written.xml));
@@ -384,7 +393,7 @@ impl Document {
             place,
             declared,
         } = back;
-        let fragment = Index::build_within(
+        let mut fragment = Index::build_within(
             wrapped.as_bytes(),
             &self.limits,
             &self.hiding,
@@ -415,6 +424,8 @@ impl Document {
         let mut written = Written {
             row: Row::default(),
             paragraphs: Vec::with_capacity(row.cells.len()),
+            sources: Vec::with_capacity(row.cells.len()),
+            styles: StyleIds::default(),
             xml: Vec::with_capacity(row.cells.len()),
             declared,
             length: 0,
@@ -449,7 +460,9 @@ impl Document {
                 hidden: false,
                 table: hiding,
                 fields: 0,
+                style: 0,
             });
+            written.sources.push(fragment.style_position(*id));
             cells.push(CellNode {
                 content: Container {
                     blocks: vec![BlockNode::Paragraph(first_id + cells.len())],
@@ -478,6 +491,7 @@ impl Document {
             })),
             cells,
         };
+        written.styles = std::mem::take(&mut fragment.styles);
         Ok(written)
     }
 
@@ -540,6 +554,11 @@ struct Written {
     /// Its paragraphs, which join the index's, and their XML.
     paragraphs: Vec<Paragraph>,
     xml: Vec<String>,
+    /// The style ids its paragraphs name, as its reading back numbers them, and the
+    /// position there of each paragraph's, which become the document's when it is
+    /// inserted.
+    styles: StyleIds,
+    sources: Vec<usize>,
     /// The declarations of its `w:tr`, which its cells' paragraphs are inside.
     declared: Vec<(Box<str>, Box<str>)>,
     /// Bytes of the row as saving writes it.
@@ -613,6 +632,9 @@ fn index_error(error: IndexError) -> String {
         IndexError::Xml(error) => error.to_string(),
         IndexError::Io(error) => error.to_string(),
         IndexError::NotWordDocument => "it is not in a document's body".to_owned(),
+        IndexError::TooManyStyleIds { .. } => {
+            "it names more distinct style ids than docxee numbers".to_owned()
+        }
     }
 }
 

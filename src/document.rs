@@ -3,6 +3,7 @@
 
 mod address;
 mod batch;
+mod block_style;
 mod blocks;
 mod builtin_styles;
 mod content_types;
@@ -37,6 +38,7 @@ use std::sync::OnceLock;
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
 
+use self::block_style::StyleNames;
 use self::edit::ReadAhead;
 use self::index::{Index, IndexError};
 use self::parts::Held;
@@ -48,6 +50,7 @@ use crate::{Limits, OpenError, Package, SaveError, XmlError};
 
 pub use self::address::{Address, ParseAddressError};
 pub use self::batch::{Edit, Revision};
+pub use self::block_style::BlockStyle;
 pub use self::blocks::{Block, BlockKind, Blocks, Match, Matches};
 pub use self::builtin_styles::ParagraphStyle;
 pub use self::extract::{Extracted, extract_text, extract_text_to_string};
@@ -110,6 +113,9 @@ pub struct Document {
     revision: u64,
     /// Which styles hide text.
     hiding: Hiding,
+    /// The names of the paragraph styles that paragraphs name and of the default one, for
+    /// the outline.
+    style_names: StyleNames,
     /// Name of the styles part the main part's relationships name, as the archive spells
     /// it.
     styles: Option<String>,
@@ -153,8 +159,14 @@ impl Document {
                 Ok(Index::build(input, limits, &hiding))
             })
             .map_err(|error| corrupt_part(&main, error))?
-            .map_err(|error| index_failure(&main, error))?;
+            .map_err(|error| index_failure(archive, &main, error))?;
         check_length(archive, &main, index.length)?;
+        let style_names = match &styles {
+            Some(name) => stream_styles(archive, name, |input| {
+                styles::read_names(input, limits, |id| index.styles.contains(id))
+            })?,
+            None => StyleNames::default(),
+        };
         Ok(Self {
             main_size: index.length,
             package,
@@ -169,6 +181,7 @@ impl Document {
             added_names: HashMap::new(),
             revision: 0,
             hiding,
+            style_names,
             styles,
             referenced_styles: OnceLock::new(),
             limits: *limits,
@@ -350,8 +363,10 @@ fn main_part_name(archive: Archive<'_>, limits: &Limits) -> Result<String, OpenE
         .ok_or(OpenError::MissingPart { name })
 }
 
-/// The refusal of a main part `main` whose index pass stopped with `error`.
-fn index_failure(main: &str, error: IndexError) -> OpenError {
+/// The refusal of main part `main` of `archive` whose index pass stopped with `error`.
+/// Paragraphs that name more distinct style ids than docxee numbers refuse it as too
+/// large, as a styles part naming too many is, with how far it was read as the limit.
+fn index_failure(archive: Archive<'_>, main: &str, error: IndexError) -> OpenError {
     match error {
         IndexError::Xml(error) => OpenError::Xml {
             name: main.to_owned(),
@@ -360,6 +375,11 @@ fn index_failure(main: &str, error: IndexError) -> OpenError {
         IndexError::Io(error) => corrupt_part(main, ArchiveError::io(error)),
         IndexError::NotWordDocument => OpenError::NotWordDocument {
             name: main.to_owned(),
+        },
+        IndexError::TooManyStyleIds { read } => OpenError::PartTooLarge {
+            name: main.to_owned(),
+            size: archive.declared_size(main).unwrap_or(read),
+            limit: read,
         },
     }
 }

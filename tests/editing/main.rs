@@ -3,6 +3,7 @@
 //! blocks, new documents from Markdown and what an edit leaves untouched.
 
 mod batch;
+mod block_styles;
 mod blocks;
 mod compare;
 mod delete;

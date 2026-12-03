@@ -1,10 +1,14 @@
 //! Which styles hide text: `w:vanish` in `styles.xml`, resolved through `w:basedOn`, and the
-//! rule both readers of a paragraph apply to a run.
+//! rule both readers of a paragraph apply to a run; and, for the outline, the names of the
+//! paragraph styles that paragraphs name.
 //!
 //! Only what changes an answer is kept. An id that names no style of its kind gets what the
 //! default style of that kind sets, so a style that comes to the same is not stored, and
-//! what the styles cost follows what they say about hiding, not how many there are.
+//! what the styles cost follows what they say about hiding, not how many there are. Names
+//! are read in a reading of their own, once the main part is indexed, for the ids its
+//! paragraphs name.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
 use std::io::BufRead;
@@ -12,6 +16,7 @@ use std::iter;
 
 use quick_xml::events::Event;
 
+use super::block_style::StyleNames;
 use crate::Limits;
 use crate::xml::{ScanError, Scanned, Scanner, skip_byte_order_mark};
 
@@ -68,13 +73,14 @@ impl Hiding {
         let mut paragraph = Graph::default();
         let mut character = Graph::default();
         let mut table = Graph::default();
-        let (document_default, length) =
-            scan(input, limits, u64::MAX, |style, end| match style.kind {
+        let (document_default, length) = scan(input, limits, u64::MAX, false, |style, end| {
+            match style.kind {
                 Some(Kind::Paragraph) => paragraph.add(style, end),
                 Some(Kind::Character) => character.add(style, end),
                 Some(Kind::Table) => table.add(style, end),
                 None => Ok(()),
-            })?;
+            }
+        })?;
         for graph in [&mut paragraph, &mut character, &mut table] {
             graph.resolve();
         }
@@ -188,7 +194,7 @@ impl SecondReading {
         input: impl BufRead,
         limits: &Limits,
     ) -> Result<Hiding, StylesError> {
-        scan(input, limits, self.until, |style, end| {
+        scan(input, limits, self.until, false, |style, end| {
             let (graph, answers) = match style.kind {
                 Some(Kind::Paragraph) => (&self.paragraph, &mut self.hiding.paragraph),
                 Some(Kind::Table) => (&self.table, &mut self.hiding.table),
@@ -209,6 +215,40 @@ impl SecondReading {
     }
 }
 
+/// Reads a styles part for the names of the paragraph styles whose ids `named` holds and of
+/// the default paragraph style, the first that `w:default` turns on. Of the styles that
+/// share an id, the last counts, as for what they hide; a style without a `w:name` has no
+/// name, and one with several, the first. No other style is kept.
+pub(super) fn read_names(
+    input: impl BufRead,
+    limits: &Limits,
+    named: impl Fn(&str) -> bool,
+) -> Result<StyleNames, StylesError> {
+    let mut styles: HashMap<Box<str>, Option<Box<str>>> = HashMap::new();
+    let mut default: Option<Option<Box<str>>> = None;
+    scan(input, limits, u64::MAX, true, |style, _| {
+        if style.kind != Some(Kind::Paragraph) {
+            return Ok(());
+        }
+        if style.default && default.is_none() {
+            default = Some(style.id().map(Box::from));
+        }
+        let Some(id) = style.id() else {
+            return Ok(());
+        };
+        let name = || style.name.get().map(Box::from);
+        let is_default = matches!(&default, Some(Some(default)) if **default == *id);
+        if let Some(kept) = styles.get_mut(id) {
+            *kept = name();
+        } else if is_default || named(id) {
+            styles.insert(id.into(), name());
+        }
+        Ok(())
+    })?;
+    styles.shrink_to_fit();
+    Ok(StyleNames::new(styles, default.flatten()))
+}
+
 /// Why a styles part was not read for what its styles hide.
 #[derive(Debug)]
 pub(super) enum StylesError {
@@ -227,13 +267,15 @@ impl From<ScanError> for StylesError {
 
 /// Reads a styles part and hands `each` every `w:style` child of the root once its element
 /// ends, in document order, with the number of bytes read up to that end, byte order mark
-/// included, and stops after the first style that ends at `until` or later. Returns what the
-/// document defaults set and the number of bytes read: the length of the part, unless the
-/// reading stopped at a style.
+/// included, and stops after the first style that ends at `until` or later. The style's
+/// first `w:name` is read only when `names` asks for it. Returns what the document defaults
+/// set and the number of bytes read: the length of the part, unless the reading stopped at
+/// a style.
 fn scan(
     mut input: impl BufRead,
     limits: &Limits,
     until: u64,
+    names: bool,
     mut each: impl FnMut(&StyleElement, u64) -> Result<(), StylesError>,
 ) -> Result<(Option<bool>, u64), StylesError> {
     let offset = skip_byte_order_mark(&mut input)?;
@@ -284,6 +326,8 @@ fn scan(
                 style.based_on.set(None);
                 style.vanish = None;
                 style.conditional_vanish = false;
+                style.name.set(None);
+                style.named = false;
                 if empty {
                     let end = offset + scanner.position();
                     each(&style, end)?;
@@ -294,6 +338,10 @@ fn scan(
             }
             ([Local::Styles, Local::Style], Local::BasedOn) => {
                 style.based_on.set(value("val").as_deref());
+            }
+            ([Local::Styles, Local::Style], Local::Name) if names && !style.named => {
+                style.name.set(value("val").as_deref());
+                style.named = true;
             }
             ([Local::Styles, Local::Style, Local::RPr], Local::Vanish) => {
                 style.vanish = Some(value("val").as_deref().is_none_or(on));
@@ -350,7 +398,7 @@ impl Answers {
 
     /// Records what style `id` sets; `None` when `id` is new and [`MOST_NAMES`] ids are held.
     fn insert(&mut self, id: &str, set: Option<bool>) -> Option<()> {
-        let number = self.ids.insert(id)? as usize;
+        let number = self.ids.insert(id, MOST_NAMES)? as usize;
         if number == self.sets.len() {
             self.sets.push(set);
         } else {
@@ -427,7 +475,7 @@ impl Graph {
 
     /// The number of `id`, interned if it is new; `None` when [`MOST_NAMES`] ids are held.
     fn intern(&mut self, id: &str) -> Option<u32> {
-        let number = self.names.insert(id)?;
+        let number = self.names.insert(id, MOST_NAMES)?;
         if number as usize == self.states.len() {
             self.states.push(State::Absent);
             self.bases.push(0);
@@ -533,9 +581,10 @@ const MOST_NAMES: usize = if cfg!(test) {
 /// Distinct strings in one buffer, numbered in the order they were first inserted. A string
 /// costs its bytes, eight bytes where it ends and a slot of four bytes in a table at most
 /// three quarters full, where a map of boxed strings adds an allocation for each string and
-/// a bucket of at least twenty-four bytes.
+/// a bucket of at least twenty-four bytes. [`StyleIds`](super::block_style::StyleIds) keeps
+/// the ids that paragraphs name in one of its own.
 #[derive(Default)]
-struct Names {
+pub(super) struct Names {
     /// The strings, one after another.
     text: String,
     /// Where each string ends in `text`.
@@ -560,19 +609,19 @@ impl Names {
         }
     }
 
-    fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.ends.len()
     }
 
     /// The strings in the order of their numbers.
-    fn iter(&self) -> impl Iterator<Item = &str> {
+    pub(super) fn iter(&self) -> impl Iterator<Item = &str> {
         iter::once(0)
             .chain(self.ends.iter().copied())
             .zip(&self.ends)
             .map(|(start, &end)| &self.text[start..end])
     }
 
-    fn name(&self, number: u32) -> &str {
+    pub(super) fn name(&self, number: u32) -> &str {
         let number = number as usize;
         let start = number
             .checked_sub(1)
@@ -581,16 +630,17 @@ impl Names {
     }
 
     /// The number of `name`, if it was inserted.
-    fn get(&self, name: &str) -> Option<u32> {
+    pub(super) fn get(&self, name: &str) -> Option<u32> {
         if self.slots.is_empty() {
             return None;
         }
         self.find(name, self.hash(name)).ok()
     }
 
-    /// The number of `name`, inserted if it is new; `None` when it is new and [`MOST_NAMES`]
-    /// strings are held. The name is hashed and probed for once, unless the table grows.
-    fn insert(&mut self, name: &str) -> Option<u32> {
+    /// The number of `name`, inserted if it is new; `None` when it is new and `most` strings,
+    /// or as many as a `u32` numbers, are held. The name is hashed and probed for once,
+    /// unless the table grows.
+    pub(super) fn insert(&mut self, name: &str, most: usize) -> Option<u32> {
         let hash = self.hash(name);
         let free = if self.slots.is_empty() {
             None
@@ -600,7 +650,7 @@ impl Names {
                 Err(free) => Some(free),
             }
         };
-        if self.len() >= MOST_NAMES {
+        if self.len() >= most {
             return None;
         }
         let taken = u32::try_from(self.len() + 1).ok()?;
@@ -631,7 +681,7 @@ impl Names {
         }
     }
 
-    fn shrink_to_fit(&mut self) {
+    pub(super) fn shrink_to_fit(&mut self) {
         self.text.shrink_to_fit();
         self.ends.shrink_to_fit();
     }
@@ -692,6 +742,10 @@ struct StyleElement {
     vanish: Option<bool>,
     /// A conditional part of a table style (`w:tblStylePr`) turns hiding on.
     conditional_vanish: bool,
+    /// The `w:val` of the first `w:name`, when the reading asks for names.
+    name: Value,
+    /// Whether a `w:name` was read.
+    named: bool,
 }
 
 impl StyleElement {
@@ -745,6 +799,7 @@ enum Local {
     Styles,
     Style,
     BasedOn,
+    Name,
     RPr,
     Vanish,
     DocDefaults,
@@ -759,6 +814,7 @@ impl Local {
             "styles" => Self::Styles,
             "style" => Self::Style,
             "basedOn" => Self::BasedOn,
+            "name" => Self::Name,
             "rPr" => Self::RPr,
             "vanish" => Self::Vanish,
             "docDefaults" => Self::DocDefaults,
@@ -792,6 +848,42 @@ mod tests {
         special: false,
         style: None,
     };
+
+    /// The reading of names keeps the paragraph styles whose ids it is asked for and the
+    /// default paragraph style, no others: of an id, the last style, of its names, the first,
+    /// and of the defaults, the first, with the last style of its id.
+    #[test]
+    fn names_are_read_for_the_ids_asked_for_and_the_default_alone() {
+        let xml = format!(
+            r#"<w:styles xmlns:w="{W}" xmlns:x="urn:x">{}</w:styles>"#,
+            concat!(
+                r#"<w:style w:styleId="A"><w:name w:val="first A"/></w:style>"#,
+                r#"<w:style w:type="character" w:styleId="C"><w:name w:val="character"/></w:style>"#,
+                r#"<w:style w:type="paragraph" w:default="1" w:styleId="N"><w:name w:val="Normal"/></w:style>"#,
+                r#"<w:style w:default="1" w:styleId="M"><w:name w:val="second default"/></w:style>"#,
+                r#"<w:style w:styleId="A"><x:name w:val="foreign"/><w:name w:val="last A"/><w:name w:val="alias"/></w:style>"#,
+                r#"<w:style w:styleId="B"><w:name/><w:name w:val="second name"/></w:style>"#,
+                r#"<w:style w:styleId="Other"><w:name w:val="other"/></w:style>"#,
+                r#"<w:style w:styleId="N"><w:name w:val="last N"/></w:style>"#,
+            )
+        );
+        let names = read_names(xml.as_bytes(), &Limits::default(), |id| {
+            ["A", "B", "C", "M"].contains(&id)
+        })
+        .expect("reads");
+        let applied = |id| {
+            names
+                .applied(id)
+                .map(|style| (style.id().to_owned(), style.name().map(str::to_owned)))
+        };
+        let named = |id: &str, name: Option<&str>| Some((id.to_owned(), name.map(str::to_owned)));
+        assert_eq!(applied(Some("A")), named("A", Some("last A")));
+        assert_eq!(applied(Some("B")), named("B", None));
+        assert_eq!(applied(Some("M")), named("M", Some("second default")));
+        for other in [Some("C"), Some("Other"), Some("Missing"), None] {
+            assert_eq!(applied(other), named("N", Some("last N")), "{other:?}");
+        }
+    }
 
     #[test]
     fn styles_inherit_vanish_through_based_on_and_cycles_end() {

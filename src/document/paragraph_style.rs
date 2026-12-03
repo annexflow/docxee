@@ -45,6 +45,9 @@ impl Document {
     /// ([`EditError::NoStylesPart`]), when the styles part names no single paragraph style
     /// of that name ([`EditError::StyleConflict`]), and when the style would hide text or
     /// show text the paragraph's present style hides ([`EditError::ChangesHiddenText`]).
+    /// A style whose id no paragraph names is refused once the paragraphs name as many
+    /// distinct ids as fit in 32 bits ([`EditError::UnusablePart`], of the main part), which
+    /// takes a main part of tens of gigabytes.
     ///
     /// It is also refused when a paragraph's properties are a tracked change of formatting
     /// (`w:pPrChange` in its `w:pPr`), as [`Boundary::TrackedChange`] with the code
@@ -132,7 +135,8 @@ impl Document {
     /// style that hides text is refused. A new definition takes an id that no style has
     /// or names, and that no part refers to, so no existing style or reference resolves
     /// differently, and it must hide what an unknown id hid while indexing: what the
-    /// default paragraph style hides.
+    /// default paragraph style hides. The outline learns the name of the style found or
+    /// added, which it may not have read on open (ADR 0014).
     pub(super) fn style_id(
         &mut self,
         address: &Address,
@@ -158,15 +162,16 @@ impl Document {
         let changes_hidden_text = || EditError::ChangesHiddenText {
             address: address.clone(),
         };
-        if let Some(id) = find(style.name())? {
+        if let Some((id, name)) = find(style.name())? {
             if self.hiding.paragraph_style(Some(id)) == Some(true) {
                 return Err(changes_hidden_text());
             }
+            self.style_names.learn(id, name);
             return Ok(Some(id.to_owned()));
         }
         let normal = match style {
             ParagraphStyle::Normal => None,
-            _ => find(ParagraphStyle::Normal.name())?,
+            _ => find(ParagraphStyle::Normal.name())?.map(|(id, _)| id),
         };
         let hides = normal.and_then(|normal| self.hiding.paragraph_style(Some(normal)));
         if hides == Some(true) || hides != self.hiding.paragraph_style(None) {
@@ -182,6 +187,7 @@ impl Document {
         let definition = style.definition(&id, normal.as_deref(), styles.space, !styles.binds_w);
         let bytes = styles.insert(bytes, &definition);
         self.set_part(&part, bytes, journal)?;
+        self.style_names.learn(&id, style.name());
         Ok(Some(id))
     }
 
@@ -500,15 +506,15 @@ impl StylesPart {
         })
     }
 
-    /// The id of the paragraph style named `name`, ignoring ASCII case; `None` when no
-    /// style carries the name.
+    /// The id of the paragraph style named `name`, ignoring ASCII case, with its name as
+    /// the part writes it; `None` when no style carries the name.
     ///
     /// The name must identify one style for every reader, or the reason it does not is
     /// returned: several styles carry it, ignoring spaces around it and aliases after a
     /// comma; the one that does is not a paragraph style, carries it only with spaces or
     /// aliases around it or beside a second name, or has no id or one another style
     /// shares.
-    fn find(&self, name: &str) -> Result<Option<&str>, String> {
+    fn find(&self, name: &str) -> Result<Option<(&str, &str)>, String> {
         let space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r');
         // Word 2003 wrote aliases into the name after a comma (`heading 1,H1`).
         let matches = |candidate: &str| {
@@ -553,7 +559,7 @@ impl StylesPart {
         if sharing > 1 {
             return Err(format!("{sharing} styles share its id {id:?}"));
         }
-        Ok(Some(id))
+        Ok(Some((id, &style.names[0])))
     }
 
     /// `bytes`, the part this was read from, with `definition` as the root's last child.
@@ -575,13 +581,16 @@ impl StylesPart {
 mod tests {
     use super::*;
     use crate::document::builtin_styles;
-    use crate::document::styles::Hiding;
+    use crate::document::styles::{self, Hiding};
 
     const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
     /// A definition the catalogue writes is found again by its built-in name, under the
-    /// id it was given, and hides nothing: a misspelt name would make every later edit add
-    /// another copy, and a hiding definition would hide text the index shows.
+    /// id it was given and with that name as written, hides nothing, and is read back with
+    /// the name the outline learned when it was added: a misspelt name would make every
+    /// later edit add another copy, a hiding definition would hide text the index shows,
+    /// and another name would change what the outline reports once the document is saved
+    /// and opened again.
     #[test]
     fn every_definition_is_found_by_its_name_and_hides_nothing() {
         let all = builtin_styles::tests::all();
@@ -598,14 +607,21 @@ mod tests {
         xml.push_str("</w:styles>");
         let styles = StylesPart::read(xml.as_bytes(), &Limits::default()).expect("reads");
         let hiding = Hiding::read_bytes(xml.as_bytes(), &Limits::default()).expect("reads");
+        let names =
+            styles::read_names(xml.as_bytes(), &Limits::default(), |_| true).expect("reads");
         for (index, style) in all.iter().enumerate() {
             let id = format!("S{index}");
             assert_eq!(
                 styles.find(style.name()),
-                Ok(Some(id.as_str())),
+                Ok(Some((id.as_str(), style.name()))),
                 "{style:?}"
             );
             assert_eq!(hiding.paragraph_style(Some(&id)), None, "{style:?}");
+            let read = names.applied(Some(&id)).expect("a paragraph style");
+            assert_eq!(
+                (read.id(), read.name(), read.builtin()),
+                (id.as_str(), Some(style.name()), Some(*style)),
+            );
         }
     }
 

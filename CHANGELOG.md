@@ -36,6 +36,11 @@ The first release, 0.1.0.
   missing; refusals have the codes `no_styles_part`, `style_conflict`, `table_block`,
   `changes_hidden_text` and, for a paragraph whose properties are a tracked change
   (`w:pPrChange`), `cuts_tracked_change`.
+- `Block::style` gives a paragraph's style as a `BlockStyle`: its id, its name as the styles
+  part writes it, and the `ParagraphStyle` of that name when the catalogue has one, which
+  `set_paragraph_style` takes. A paragraph that names no style, or one the styles part
+  lacks, has the default paragraph style, as in Word. `ParagraphStyle::from_name` finds a
+  style of the catalogue by its name.
 - Packages that two readers could read differently are refused, and so are edits that
   would cut a structure, move content that is not text or change text outside the
   fragment.

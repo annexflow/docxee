@@ -57,6 +57,21 @@ pub enum ParagraphStyle {
     NoSpacing,
 }
 
+/// The styles of the catalogue but the headings, which [`ParagraphStyle::from_name`] looks
+/// through before [`HEADING_NAMES`].
+const NAMED: [ParagraphStyle; 10] = [
+    ParagraphStyle::Normal,
+    ParagraphStyle::Title,
+    ParagraphStyle::Subtitle,
+    ParagraphStyle::Quote,
+    ParagraphStyle::IntenseQuote,
+    ParagraphStyle::ListParagraph,
+    ParagraphStyle::ListBullet,
+    ParagraphStyle::ListNumber,
+    ParagraphStyle::Caption,
+    ParagraphStyle::NoSpacing,
+];
+
 /// Names of `heading 1` to `heading 9`.
 const HEADING_NAMES: [&str; 9] = [
     "heading 1",
@@ -94,6 +109,35 @@ impl ParagraphStyle {
     /// `heading 1` to `heading 9`, or `None` for a level outside 1 to 9.
     pub fn heading(level: u8) -> Option<Self> {
         (1..=9).contains(&level).then_some(Self::Heading { level })
+    }
+
+    /// The style whose built-in [name](ParagraphStyle::name) is `name`, ignoring ASCII
+    /// case, or `None` when no style of the catalogue has it. Spaces around the name and
+    /// aliases after a comma (`heading 1,H1`) are part of it, as they are when
+    /// [`Document::set_paragraph_style`](crate::Document::set_paragraph_style) looks for
+    /// the style, so such a name is none of these.
+    ///
+    /// A name read from a document, such as [`BlockStyle::name`](crate::BlockStyle::name),
+    /// or written by a language model, becomes the style to set:
+    ///
+    /// ```
+    /// use docxee::ParagraphStyle;
+    /// assert_eq!(ParagraphStyle::from_name("Heading 2"), ParagraphStyle::heading(2));
+    /// assert_eq!(ParagraphStyle::from_name("list paragraph"), Some(ParagraphStyle::ListParagraph));
+    /// assert_eq!(ParagraphStyle::from_name("Body Text"), None);
+    /// ```
+    pub fn from_name(name: &str) -> Option<Self> {
+        if let Some(style) = NAMED
+            .into_iter()
+            .find(|style| style.name().eq_ignore_ascii_case(name))
+        {
+            return Some(style);
+        }
+        let index = HEADING_NAMES
+            .iter()
+            .position(|heading| heading.eq_ignore_ascii_case(name))?;
+        let level = u8::try_from(index + 1).expect("there are nine heading levels");
+        Self::heading(level)
     }
 
     /// The style's built-in name, as Word writes it in `w:name`: `Normal`, `Title`,
@@ -304,20 +348,9 @@ pub(super) mod tests {
 
     /// Every style of the catalogue.
     pub(in crate::document) fn all() -> Vec<ParagraphStyle> {
-        let mut all = vec![
-            ParagraphStyle::Normal,
-            ParagraphStyle::Title,
-            ParagraphStyle::Subtitle,
-            ParagraphStyle::Quote,
-            ParagraphStyle::IntenseQuote,
-            ParagraphStyle::ListParagraph,
-            ParagraphStyle::ListBullet,
-            ParagraphStyle::ListNumber,
-            ParagraphStyle::Caption,
-            ParagraphStyle::NoSpacing,
-        ];
+        let mut all = NAMED.to_vec();
         all.extend((1..=9).filter_map(ParagraphStyle::heading));
-        // A new style stops this match compiling: add it to the list above, then here.
+        // A new style stops this match compiling: add it to `NAMED`, then here.
         for style in &all {
             match style {
                 ParagraphStyle::Normal
@@ -368,6 +401,34 @@ pub(super) mod tests {
         assert_eq!(ParagraphStyle::heading(0), None);
         assert_eq!(ParagraphStyle::heading(10), None);
         assert_eq!(ParagraphStyle::heading(255), None);
+    }
+
+    /// A style read from a document is set back by its name: a style missing from the
+    /// lookup could be read but not set, and a name matched loosely would name a style
+    /// that setting it does not find.
+    #[test]
+    fn every_style_is_found_by_its_name_in_any_case_and_nothing_else_is() {
+        for style in all() {
+            for name in [
+                style.name().to_owned(),
+                style.name().to_ascii_uppercase(),
+                style.name().to_ascii_lowercase(),
+            ] {
+                assert_eq!(ParagraphStyle::from_name(&name), Some(style), "{name}");
+            }
+        }
+        for name in [
+            "heading 1,H1",
+            " heading 1",
+            "heading1",
+            "heading 10",
+            "heading 0",
+            "Body Text",
+            "Überschrift 1",
+            "",
+        ] {
+            assert_eq!(ParagraphStyle::from_name(name), None, "{name:?}");
+        }
     }
 
     /// Word's navigation pane and tables of contents go by the outline level, which

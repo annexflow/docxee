@@ -11,6 +11,7 @@ use std::ops::Range;
 
 use quick_xml::events::{BytesStart, Event};
 
+use super::block_style::StyleIds;
 use super::fill::CellMarkup;
 use super::grid::{GridPlace, GridReader, Property};
 use super::names::{self, FieldState, FieldStates, OpenFields};
@@ -46,6 +47,8 @@ pub(super) struct Index {
     /// The state in [`Index::field_states`] of the complex fields open at the end of the
     /// part.
     pub(super) end_fields: u32,
+    /// The ids that the `w:pStyle` of paragraphs name, each once.
+    pub(super) styles: StyleIds,
 }
 
 /// The body, a table cell or the content of a block-level content control.
@@ -197,6 +200,9 @@ pub(super) struct Paragraph {
     /// The state in [`Index::field_states`] of the complex fields open where the
     /// paragraph starts. A field can begin in one paragraph and end in a later one.
     pub(super) fields: u32,
+    /// The position in [`Index::styles`] of the id its `w:pStyle` names, as
+    /// [`StyleIds::compact`] keeps it: in two bytes the paragraph had to spare.
+    pub(super) style: u16,
 }
 
 /// Namespace declarations of one element on the way to a paragraph, linked to the scope
@@ -291,6 +297,11 @@ pub(super) enum IndexError {
     Xml(XmlError),
     Io(io::Error),
     NotWordDocument,
+    /// The paragraphs name more distinct style ids than [`StyleIds`] numbers: the part was
+    /// read up to `read`, the end of the paragraph that names one too many.
+    TooManyStyleIds {
+        read: u64,
+    },
 }
 
 impl From<ScanError> for IndexError {
@@ -347,6 +358,7 @@ impl Index {
             tables: Vec::new(),
             hiding,
             drawing_ids: 0,
+            styles: StyleIds::default(),
         }
         .run()
     }
@@ -520,6 +532,8 @@ struct Builder<'h, R> {
     hiding: &'h Hiding,
     /// The largest drawing id seen so far.
     drawing_ids: u64,
+    /// The ids that the `w:pStyle` of paragraphs read so far name.
+    styles: StyleIds,
 }
 
 impl<R: BufRead> Builder<'_, R> {
@@ -598,8 +612,9 @@ impl<R: BufRead> Builder<'_, R> {
         let length = self.position() as u64;
         let word = self.word.and_then(Space::word_uri);
         let end_fields = self.fields.store();
-        // The vector doubled while growing; the index lives as long as the document.
+        // The vectors doubled while growing; the index lives as long as the document.
         self.paragraphs.shrink_to_fit();
+        self.styles.shrink_to_fit();
         match (self.body, word) {
             (Some(body), Some(word)) => Ok(Index {
                 body,
@@ -612,6 +627,7 @@ impl<R: BufRead> Builder<'_, R> {
                 length,
                 drawing_ids: self.drawing_ids,
                 relationship_ids: self.scanner.relationship_ids(),
+                styles: self.styles,
             }),
             _ => Err(IndexError::NotWordDocument),
         }
@@ -650,13 +666,14 @@ impl<R: BufRead> Builder<'_, R> {
         if parent_context == Context::Container && word && opened.name == Name::P {
             let table = self.tables.last().and_then(|table| table.hiding);
             let fields = self.fields.store();
-            let (text, hidden) = if opened.empty {
-                (Box::default(), false)
+            let (text, hidden, style) = if opened.empty {
+                (Box::default(), false, 0)
             } else {
                 self.paragraph_text(table)?
             };
             let end = self.position();
             let id = self.paragraphs.len();
+            let style = self.styles.compact(id, style);
             self.paragraphs.push(Paragraph {
                 range: start..end,
                 scope: parent_scope,
@@ -664,6 +681,7 @@ impl<R: BufRead> Builder<'_, R> {
                 hidden,
                 table,
                 fields,
+                style,
             });
             self.container().blocks.push(BlockNode::Paragraph(id));
             return Ok(());
@@ -905,10 +923,13 @@ impl<R: BufRead> Builder<'_, R> {
         id
     }
 
-    /// Reads a paragraph up to its end tag and returns its text, and whether it has hidden
-    /// text; see [`ParagraphReader::read`]. `table` is what the surrounding table's style
-    /// sets.
-    fn paragraph_text(&mut self, table: Option<bool>) -> Result<(Box<str>, bool), ScanError> {
+    /// Reads a paragraph up to its end tag and returns its text, whether it has hidden
+    /// text, see [`ParagraphReader::read`], and the position in [`Builder::styles`] of the
+    /// id its `w:pStyle` names. `table` is what the surrounding table's style sets.
+    fn paragraph_text(
+        &mut self,
+        table: Option<bool>,
+    ) -> Result<(Box<str>, bool, usize), IndexError> {
         let mut reader = ParagraphReader::new(
             self.word,
             self.hiding,
@@ -916,9 +937,14 @@ impl<R: BufRead> Builder<'_, R> {
             &mut self.roles,
             &mut self.fields,
             table,
-        );
+        )
+        .naming_styles(&mut self.styles);
         let hidden = reader.read(&mut self.scanner, &mut self.drawing_ids)?;
-        Ok((reader.text.as_str().into(), hidden))
+        let (text, style) = (reader.text.as_str().into(), reader.style);
+        let style = style.ok_or_else(|| IndexError::TooManyStyleIds {
+            read: self.position() as u64,
+        })?;
+        Ok((text, hidden, style))
     }
 }
 
@@ -950,6 +976,11 @@ pub(super) struct ParagraphReader<'a> {
     started: bool,
     /// Whether hidden text was left out.
     hidden: bool,
+    /// Where the id the paragraph's `w:pStyle` names is looked up, when it is.
+    styles: Option<&'a mut StyleIds>,
+    /// The position of that id in `styles`, 0 until one is seen; `None` when it is new and
+    /// `styles` numbers no more ids.
+    style: Option<usize>,
 }
 
 impl<'a> ParagraphReader<'a> {
@@ -977,6 +1008,17 @@ impl<'a> ParagraphReader<'a> {
             paragraph_style: None,
             started: false,
             hidden: false,
+            styles: None,
+            style: Some(0),
+        }
+    }
+
+    /// The same reader, which also looks the id the paragraph's `w:pStyle` names up in
+    /// `styles`, adding it when it is new.
+    fn naming_styles(self, styles: &'a mut StyleIds) -> Self {
+        Self {
+            styles: Some(styles),
+            ..self
         }
     }
 
@@ -1081,6 +1123,9 @@ impl<'a> ParagraphReader<'a> {
                 if word && local == "pStyle" && self.paragraph_style.is_none() {
                     let id = namespaces.attribute(element, space, "val");
                     self.paragraph_style = Some(self.hiding.paragraph_style(id.as_deref()));
+                    if let Some(styles) = self.styles.as_deref_mut() {
+                        self.style = styles.position(id.as_deref());
+                    }
                 }
                 return None;
             }
@@ -1189,7 +1234,8 @@ mod tests {
     }
 
     /// The edit path finds a fragment in the streamed text and edits the tree: both must
-    /// read every paragraph the same way.
+    /// read every paragraph the same way, its style included, which an edit reads again
+    /// from the tree.
     #[test]
     fn streamed_text_equals_tree_text_for_every_paragraph() {
         let hiding = styles();
@@ -1197,7 +1243,7 @@ mod tests {
             .ok()
             .expect("indexes");
         assert_eq!(index.paragraphs.len(), 27);
-        for paragraph in &index.paragraphs {
+        for (id, paragraph) in index.paragraphs.iter().enumerate() {
             let xml = &WORD_LIKE[paragraph.range.clone()];
             let tree = ParagraphTree::parse(xml, &index.bindings(paragraph.scope), index.word)
                 .expect("parses");
@@ -1208,6 +1254,76 @@ mod tests {
             });
             assert_eq!(read.text.as_str(), &*paragraph.text, "{xml}");
             assert_eq!(read.hidden, paragraph.hidden, "{xml}");
+            assert_eq!(tree.style_id(), index.style(id), "{xml}");
+        }
+        assert_eq!(
+            (0..index.paragraphs.len())
+                .filter_map(|id| index.style(id))
+                .collect::<Vec<_>>(),
+            ["Title", "HiddenPara"]
+        );
+    }
+
+    /// An edit reads a paragraph's style again from its tree, and the outline reports what
+    /// the index read: wherever the markup puts a `w:pStyle`, both must take the same one,
+    /// the first of a `w:pPr` that is the paragraph's first child, or an edit that changes
+    /// nothing else would change the style reported. That rule is docxee's and older than
+    /// the outline; Word may read further, past an element of an ignorable namespace before
+    /// the `w:pPr`.
+    #[test]
+    fn streamed_style_equals_tree_style_wherever_the_markup_puts_it() {
+        let cases = [
+            (r#"<w:pPr><w:pStyle w:val="A"/></w:pPr>"#, Some("A")),
+            (
+                r#"<w:pPr><w:jc w:val="left"/><w:pStyle w:val="A"/></w:pPr>"#,
+                Some("A"),
+            ),
+            (
+                r#"<w:pPr><w:pStyle w:val="A"/><w:pStyle w:val="B"/></w:pPr>"#,
+                Some("A"),
+            ),
+            (r#"<w:pPr><w:pStyle/><w:pStyle w:val="B"/></w:pPr>"#, None),
+            (r#"<w:pPr><w:pStyle w:val=""/></w:pPr>"#, Some("")),
+            (r#"<w:pPr><w:pStyle x:val="A"/></w:pPr>"#, None),
+            (r#"<w:pPr><x:pStyle w:val="A"/></w:pPr>"#, None),
+            (
+                r#"<w:pPr><w:rPr><w:pStyle w:val="A"/></w:rPr></w:pPr>"#,
+                None,
+            ),
+            (
+                r#"<w:r><w:t>a</w:t></w:r><w:pPr><w:pStyle w:val="A"/></w:pPr>"#,
+                None,
+            ),
+            (r#"<w:pPr/><w:pPr><w:pStyle w:val="A"/></w:pPr>"#, None),
+            (
+                r#"<w:pPr><w:pStyle w:val="A"/><w:pPrChange><w:pPr><w:pStyle w:val="Old"/></w:pPr></w:pPrChange></w:pPr>"#,
+                Some("A"),
+            ),
+            (
+                r#"<w:pPr><w:pPrChange><w:pPr><w:pStyle w:val="Old"/></w:pPr></w:pPrChange></w:pPr>"#,
+                None,
+            ),
+        ];
+        for (content, expected) in cases {
+            let xml = format!(
+                concat!(
+                    r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
+                    r#"xmlns:x="urn:x"><w:body><w:p>{}<w:r><w:t>b</w:t></w:r></w:p></w:body></w:document>"#
+                ),
+                content
+            );
+            let index = Index::build(xml.as_bytes(), &Limits::default(), &Hiding::default())
+                .ok()
+                .expect("indexes");
+            let paragraph = &index.paragraphs[0];
+            let tree = ParagraphTree::parse(
+                &xml[paragraph.range.clone()],
+                &index.bindings(paragraph.scope),
+                index.word,
+            )
+            .expect("parses");
+            assert_eq!(index.style(0), expected, "{content}");
+            assert_eq!(tree.style_id(), expected, "{content}");
         }
     }
 

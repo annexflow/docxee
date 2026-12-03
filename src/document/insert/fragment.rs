@@ -7,6 +7,7 @@ use super::Place;
 use crate::EditError;
 use crate::document::Document;
 use crate::document::address::Address;
+use crate::document::block_style::too_many_ids;
 use crate::document::builtin_styles::ParagraphStyle;
 use crate::document::edit::Journal;
 use crate::document::index::{
@@ -126,6 +127,7 @@ impl Document {
             first_id: self.index.paragraphs.len(),
             first_serial: self.serials,
             paragraphs: Vec::with_capacity(fragment.paragraphs.len()),
+            sources: Vec::with_capacity(fragment.paragraphs.len()),
             xml: Vec::with_capacity(fragment.paragraphs.len()),
             top: Vec::new(),
             serials: 0,
@@ -140,6 +142,7 @@ impl Document {
             .map_err(malformed)?;
         let Builder {
             mut paragraphs,
+            sources,
             xml: paragraph_xml,
             top,
             serials,
@@ -171,6 +174,13 @@ impl Document {
         self.check_size(&self.main, main_size, self.total_size(main_size, None))?;
 
         let first_id = self.index.paragraphs.len();
+        // The styles the blocks name join the document's list of them.
+        let positions =
+            (self.index.styles.adopt(&fragment.styles)).ok_or_else(|| too_many_ids(&self.main))?;
+        for (id, (paragraph, source)) in (first_id..).zip(paragraphs.iter_mut().zip(sources)) {
+            let position = positions[fragment.style_position(source)];
+            paragraph.style = self.index.styles.compact(id, position);
+        }
         self.index.paragraphs.append(&mut paragraphs);
         self.edits.extend((first_id..).zip(paragraph_xml));
         if !declared.is_empty() {
@@ -252,6 +262,8 @@ struct Builder<'a> {
     first_id: usize,
     first_serial: u64,
     paragraphs: Vec<Paragraph>,
+    /// The paragraph of the fragment each paragraph was read as.
+    sources: Vec<usize>,
     /// The XML of each paragraph.
     xml: Vec<String>,
     /// Positions in `paragraphs` of those written right in the place.
@@ -292,7 +304,10 @@ impl Builder<'_> {
                         paragraph.table
                     },
                     fields: 0,
+                    // Set once the blocks are taken, in the document's list of styles.
+                    style: 0,
                 });
+                self.sources.push(*id);
                 self.xml.push(xml);
                 Ok(BlockNode::Paragraph(
                     self.first_id + self.paragraphs.len() - 1,
@@ -397,5 +412,8 @@ fn index_error(error: IndexError) -> String {
         IndexError::Xml(error) => error.to_string(),
         IndexError::Io(error) => error.to_string(),
         IndexError::NotWordDocument => "they are not in a document's body".to_owned(),
+        IndexError::TooManyStyleIds { .. } => {
+            "they name more distinct style ids than docxee numbers".to_owned()
+        }
     }
 }
