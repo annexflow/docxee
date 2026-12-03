@@ -49,8 +49,9 @@ impl Document {
     ///
     /// The insertion is refused, and the document left as it was, when:
     ///
-    /// - there is no block at `address`, or it is a table cell
-    ///   ([`EditError::CellBlock`]): a block goes before or after a block of a cell;
+    /// - there is no block at `address`, or it is a table row or cell
+    ///   ([`EditError::RowBlock`], [`EditError::CellBlock`]): a block goes before or after
+    ///   a table, or a block of a cell;
     /// - the text is too long or its tables too sparse to parse within the document's
     ///   [`Limits`](crate::Limits) ([`EditError::MarkdownTooLarge`],
     ///   [`EditError::MarkdownTablesTooSparse`]), or writes no block
@@ -148,15 +149,8 @@ impl Document {
         let no_such_block = || EditError::NoSuchBlock {
             address: address.clone(),
         };
+        self.refuse_row_or_cell(address)?;
         let (parent, step) = address.split_last().ok_or_else(no_such_block)?;
-        if let Step::Cell { .. } = step {
-            return Err(match self.block_paragraphs(address) {
-                Some(_) => EditError::CellBlock {
-                    address: address.clone(),
-                },
-                None => no_such_block(),
-            });
-        }
         let paragraphs = &self.index.paragraphs;
         let container = self
             .index
@@ -218,7 +212,7 @@ impl Document {
                     };
                     hiding = table.hiding;
                     let row = table.rows.get(row.checked_sub(1)?)?;
-                    row.cells.get(column.checked_sub(1)?)?
+                    &row.cells.get(column.checked_sub(1)?)?.content
                 }
                 BlockNode::ContentControl(control) => &control.content,
                 BlockNode::Paragraph(_) => return None,

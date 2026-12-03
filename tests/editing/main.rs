@@ -1,4 +1,4 @@
-//! Reading and editing documents: block structure, text, replacement, formatting,
+//! Reading and editing documents: block structure, tables, text, replacement, formatting,
 //! paragraph styles, pictures, deleted blocks, new documents from Markdown and what an
 //! edit leaves untouched.
 
@@ -19,3 +19,4 @@ mod pictures;
 mod replace;
 mod roundtrip;
 mod styles;
+mod tables;

@@ -10,7 +10,7 @@ use crate::document::address::Address;
 use crate::document::builtin_styles::ParagraphStyle;
 use crate::document::edit::Journal;
 use crate::document::index::{
-    BlockNode, Container, Index, IndexError, InsertedTable, Paragraph, Row, Table,
+    BlockNode, CellNode, Container, Index, IndexError, InsertedTable, Paragraph, Row, Table,
 };
 use crate::document::paragraph::{ParagraphTree, Visibility};
 use crate::document::relationships;
@@ -298,20 +298,28 @@ impl Builder<'_> {
                 for row in &table.rows {
                     let mut cells = Vec::with_capacity(row.cells.len());
                     for cell in &row.cells {
-                        let (Some(first), Some(last)) = (cell.blocks.first(), cell.blocks.last())
-                        else {
+                        let blocks = &cell.content.blocks;
+                        let (Some(first), Some(last)) = (blocks.first(), blocks.last()) else {
                             return Err("a cell holds no block".to_owned());
                         };
                         pieces.push(self.wrapped[from..first.range(paragraphs).start].into());
                         from = last.range(paragraphs).end;
-                        let blocks = cell
-                            .blocks
+                        let blocks = blocks
                             .iter()
                             .map(|block| self.block(block, false))
                             .collect::<Result<_, _>>()?;
-                        cells.push(Container { blocks });
+                        cells.push(CellNode {
+                            content: Container { blocks },
+                            grid: cell.grid,
+                        });
                     }
-                    rows.push(Row { cells });
+                    // The rows sit in the table, inside the declarations it carries.
+                    rows.push(Row {
+                        range: at..at,
+                        scope: self.inner_scope,
+                        wrapped: row.wrapped,
+                        cells,
+                    });
                 }
                 pieces.push(self.wrapped[from..table.range.end].into());
                 if top {

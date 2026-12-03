@@ -7,8 +7,10 @@ use std::ops::Range;
 
 use super::Document;
 use super::address::{Address, Step};
-use super::index::{BlockNode, Container, Table};
+use super::grid::GridPlace;
+use super::index::{BlockNode, CellNode, Container, Row, Table};
 use super::search;
+use crate::EditError;
 
 /// A block of the document, borrowed from it: its address, kind and text.
 ///
@@ -45,11 +47,22 @@ impl<'a> Block<'a> {
         }
     }
 
-    /// Text of the block: one line per paragraph it contains, in document order.
+    /// Text of the block: one line per paragraph it contains, in document order. The
+    /// text of a row is the text of its cells, one after the other.
     pub fn text(&self) -> Cow<'a, str> {
         match self.target {
             Target::Paragraph(id) => Cow::Borrowed(&self.document.index.paragraphs[id].text),
             target => Cow::Owned(self.document.lines(&target.paragraphs())),
+        }
+    }
+
+    /// Where the block sits in its table's grid, if it is a table cell: the grid column it
+    /// starts at, the columns and rows it spans, and whether it continues the cell above
+    /// it, which Word does not show as a cell of its own. `None` for every other block.
+    pub fn grid(&self) -> Option<GridPlace> {
+        match self.target {
+            Target::Cell(cell) => Some(cell.grid),
+            _ => None,
         }
     }
 }
@@ -71,6 +84,9 @@ pub enum BlockKind {
     Paragraph,
     /// A table (`w:tbl`).
     Table,
+    /// A table row (`w:tr`). It is not a container: the blocks of its cells follow it in
+    /// the outline, addressed from their cells.
+    Row,
     /// A table cell (`w:tc`).
     Cell,
     /// A block-level content control (`w:sdt`).
@@ -106,7 +122,9 @@ impl<'a> Match<'a> {
 enum Target<'a> {
     Paragraph(usize),
     Table(&'a Table),
-    /// A cell or the content of a content control.
+    Row(&'a Row),
+    Cell(&'a CellNode),
+    /// The content of a content control.
     Container(&'a Container),
 }
 
@@ -117,16 +135,35 @@ impl Target<'_> {
         match self {
             Target::Paragraph(id) => paragraphs.push(id),
             Target::Table(table) => table_paragraphs(table, &mut paragraphs),
+            Target::Row(row) => {
+                for cell in &row.cells {
+                    container_paragraphs(&cell.content, &mut paragraphs);
+                }
+            }
+            Target::Cell(cell) => container_paragraphs(&cell.content, &mut paragraphs),
             Target::Container(container) => container_paragraphs(container, &mut paragraphs),
         }
         paragraphs
     }
+
+    /// Whether the block is a table or holds one.
+    fn holds_table(self) -> bool {
+        match self {
+            Target::Paragraph(_) => false,
+            Target::Table(_) => true,
+            Target::Row(row) => row.cells.iter().any(|cell| holds_table(&cell.content)),
+            Target::Cell(cell) => holds_table(&cell.content),
+            Target::Container(container) => holds_table(container),
+        }
+    }
 }
 
 impl Document {
-    /// Every addressable block in document order: each container comes before the blocks
-    /// inside it, so the text of a paragraph in a table also appears in the text of its
-    /// cell and of its table.
+    /// Every addressable block in document order: each table, row and container comes
+    /// before the blocks inside it, so the text of a paragraph in a table also appears in
+    /// the text of its cell, its row and its table. A table lists its rows, and each row is
+    /// followed by its cells: `t1`, `t1.r1`, `t1.r1.c1`, `t1.r1.c1.p1`, `t1.r1.c2`, and so
+    /// on.
     ///
     /// The iterator is lazy: `blocks().skip(n).take(m)` reads one page of a long document
     /// without assembling the text of the blocks it skips.
@@ -197,22 +234,58 @@ impl Document {
         self.resolve(address).map(Target::paragraphs)
     }
 
+    /// Whether the block at `address` is a table or holds one.
+    pub(super) fn holds_table(&self, address: &Address) -> bool {
+        self.resolve(address).is_some_and(Target::holds_table)
+    }
+
+    /// The refusal of an edit that takes or adds whole blocks next to the block at
+    /// `address`, when it names a row or a cell, which hold blocks but are not blocks of a
+    /// container: [`EditError::RowBlock`], [`EditError::CellBlock`], or
+    /// [`EditError::NoSuchBlock`] when there is no such row or cell.
+    pub(super) fn refuse_row_or_cell(&self, address: &Address) -> Result<(), EditError> {
+        let refusal = match address.steps().last() {
+            Some(Step::Row(_)) => EditError::RowBlock {
+                address: address.clone(),
+            },
+            Some(Step::Cell { .. }) => EditError::CellBlock {
+                address: address.clone(),
+            },
+            _ => return Ok(()),
+        };
+        Err(match self.resolve(address) {
+            Some(_) => refusal,
+            None => EditError::NoSuchBlock {
+                address: address.clone(),
+            },
+        })
+    }
+
     fn resolve(&self, address: &Address) -> Option<Target<'_>> {
         let mut current: Option<Target<'_>> = None;
         for step in address.steps() {
             current = Some(match *step {
+                Step::Row(row) => {
+                    let Some(Target::Table(table)) = current else {
+                        return None;
+                    };
+                    Target::Row(table.rows.get(row.checked_sub(1)?)?)
+                }
                 Step::Cell { row, column } => {
                     let Some(Target::Table(table)) = current else {
                         return None;
                     };
                     let row = table.rows.get(row.checked_sub(1)?)?;
-                    Target::Container(row.cells.get(column.checked_sub(1)?)?)
+                    Target::Cell(row.cells.get(column.checked_sub(1)?)?)
                 }
                 step => {
                     let container = match current {
                         None => &self.index.body,
                         Some(Target::Container(container)) => container,
-                        Some(Target::Paragraph(_) | Target::Table(_)) => return None,
+                        Some(Target::Cell(cell)) => &cell.content,
+                        Some(Target::Paragraph(_) | Target::Table(_) | Target::Row(_)) => {
+                            return None;
+                        }
                     };
                     let mut counts = Counts::default();
                     container
@@ -315,9 +388,23 @@ impl fmt::Debug for Blocks<'_> {
 
 #[derive(Clone)]
 struct Frame<'a> {
-    /// Address of the container or table being walked.
+    /// Address of the container or table being walked: for the cells of a row, the
+    /// address of its table.
     prefix: Address,
     items: Items<'a>,
+}
+
+impl<'a> Frame<'a> {
+    /// The frame that walks the blocks of the container at `address`.
+    fn container(address: &Address, container: &'a Container) -> Self {
+        Self {
+            prefix: address.clone(),
+            items: Items::Container {
+                blocks: container.blocks.iter(),
+                counts: Counts::default(),
+            },
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -326,11 +413,11 @@ enum Items<'a> {
         blocks: std::slice::Iter<'a, BlockNode>,
         counts: Counts,
     },
+    Rows(std::iter::Enumerate<std::slice::Iter<'a, Row>>),
     Cells {
-        table: &'a Table,
-        /// Position of the next cell, from zero.
+        /// The row's number, from 1.
         row: usize,
-        column: usize,
+        cells: std::iter::Enumerate<std::slice::Iter<'a, CellNode>>,
     },
 }
 
@@ -340,56 +427,58 @@ impl<'a> Iterator for Blocks<'a> {
     fn next(&mut self) -> Option<Block<'a>> {
         loop {
             let frame = self.stack.last_mut()?;
-            let (address, kind, target) = match &mut frame.items {
+            let (address, kind, target, inside) = match &mut frame.items {
                 Items::Container { blocks, counts } => {
                     let Some(block) = blocks.next() else {
                         self.stack.pop();
                         continue;
                     };
                     let address = frame.prefix.child(counts.step(block));
-                    let kind = match block {
-                        BlockNode::Paragraph(_) => BlockKind::Paragraph,
-                        BlockNode::Table(_) => BlockKind::Table,
-                        BlockNode::ContentControl(_) => BlockKind::ContentControl,
+                    let (kind, inside) = match block {
+                        BlockNode::Paragraph(_) => (BlockKind::Paragraph, None),
+                        BlockNode::Table(table) => (
+                            BlockKind::Table,
+                            Some(Frame {
+                                prefix: address.clone(),
+                                items: Items::Rows(table.rows.iter().enumerate()),
+                            }),
+                        ),
+                        BlockNode::ContentControl(control) => (
+                            BlockKind::ContentControl,
+                            Some(Frame::container(&address, &control.content)),
+                        ),
                     };
-                    (address, kind, target(block))
+                    (address, kind, target(block), inside)
                 }
-                Items::Cells { table, row, column } => {
-                    let Some(cells) = table.rows.get(*row).map(|row| &row.cells) else {
+                Items::Rows(rows) => {
+                    let Some((index, row)) = rows.next() else {
                         self.stack.pop();
                         continue;
                     };
-                    let Some(cell) = cells.get(*column) else {
-                        *row += 1;
-                        *column = 0;
+                    let inside = Frame {
+                        prefix: frame.prefix.clone(),
+                        items: Items::Cells {
+                            row: index + 1,
+                            cells: row.cells.iter().enumerate(),
+                        },
+                    };
+                    let address = frame.prefix.child(Step::Row(index + 1));
+                    (address, BlockKind::Row, Target::Row(row), Some(inside))
+                }
+                Items::Cells { row, cells } => {
+                    let Some((index, cell)) = cells.next() else {
+                        self.stack.pop();
                         continue;
                     };
                     let address = frame.prefix.child(Step::Cell {
-                        row: *row + 1,
-                        column: *column + 1,
+                        row: *row,
+                        column: index + 1,
                     });
-                    *column += 1;
-                    (address, BlockKind::Cell, Target::Container(cell))
+                    let inside = Frame::container(&address, &cell.content);
+                    (address, BlockKind::Cell, Target::Cell(cell), Some(inside))
                 }
             };
-            match target {
-                Target::Paragraph(_) => {}
-                Target::Table(table) => self.stack.push(Frame {
-                    prefix: address.clone(),
-                    items: Items::Cells {
-                        table,
-                        row: 0,
-                        column: 0,
-                    },
-                }),
-                Target::Container(container) => self.stack.push(Frame {
-                    prefix: address.clone(),
-                    items: Items::Container {
-                        blocks: container.blocks.iter(),
-                        counts: Counts::default(),
-                    },
-                }),
-            }
+            self.stack.extend(inside);
             return Some(Block {
                 document: self.document,
                 address,
@@ -450,7 +539,7 @@ impl Container {
                         return None;
                     };
                     let row = table.rows.get(row.checked_sub(1)?)?;
-                    row.cells.get(column.checked_sub(1)?)?
+                    &row.cells.get(column.checked_sub(1)?)?.content
                 }
                 BlockNode::Paragraph(_) => return None,
             };
@@ -472,12 +561,21 @@ impl Container {
                         return None;
                     };
                     let row = table.rows.get_mut(row.checked_sub(1)?)?;
-                    row.cells.get_mut(column.checked_sub(1)?)?
+                    &mut row.cells.get_mut(column.checked_sub(1)?)?.content
                 }
                 BlockNode::Paragraph(_) => return None,
             };
         }
         Some(container)
+    }
+}
+
+impl Table {
+    /// The blocks of the table's cells, cell by cell, row by row.
+    pub(super) fn cells(&self) -> impl Iterator<Item = &Container> {
+        self.rows
+            .iter()
+            .flat_map(|row| row.cells.iter().map(|cell| &cell.content))
     }
 }
 
@@ -502,9 +600,16 @@ fn container_paragraphs(container: &Container, paragraphs: &mut Vec<usize>) {
 }
 
 fn table_paragraphs(table: &Table, paragraphs: &mut Vec<usize>) {
-    for row in &table.rows {
-        for cell in &row.cells {
-            container_paragraphs(cell, paragraphs);
-        }
+    for cell in table.cells() {
+        container_paragraphs(cell, paragraphs);
     }
+}
+
+/// Whether the container holds a table, directly or in a content control.
+fn holds_table(container: &Container) -> bool {
+    container.blocks.iter().any(|block| match block {
+        BlockNode::Paragraph(_) => false,
+        BlockNode::Table(_) => true,
+        BlockNode::ContentControl(control) => holds_table(&control.content),
+    })
 }

@@ -26,7 +26,8 @@ impl Document {
     ///
     /// The deletion is refused, and the document left as it was, when:
     ///
-    /// - the address names a table cell ([`EditError::CellBlock`]);
+    /// - the address names a table row or cell ([`EditError::RowBlock`],
+    ///   [`EditError::CellBlock`]);
     /// - the block ends its container, and the container cannot do without it
     ///   ([`EditError::RequiredBlock`]): the body, a table cell or a content control would
     ///   be left empty, or the body or a cell would end with a table, where Word keeps a
@@ -58,15 +59,8 @@ impl Document {
         let no_such_block = || EditError::NoSuchBlock {
             address: address.clone(),
         };
+        self.refuse_row_or_cell(address)?;
         let (parent, step) = address.split_last().ok_or_else(no_such_block)?;
-        if let Step::Cell { .. } = step {
-            return Err(match self.block_paragraphs(address) {
-                Some(_) => EditError::CellBlock {
-                    address: address.clone(),
-                },
-                None => no_such_block(),
-            });
-        }
         let container = self
             .index
             .body

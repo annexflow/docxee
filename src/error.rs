@@ -390,12 +390,27 @@ pub enum EditError {
         /// Why its file cannot be replaced.
         message: String,
     },
-    /// The block to delete is a table cell. Rows and cells are not deleted one by one:
-    /// delete the table, or the blocks inside the cell.
-    #[error("block {address} is a table cell; delete its table or the blocks inside it")]
+    /// The edit takes or adds whole blocks, and the address names a table cell, which
+    /// holds blocks but is not one of a container's blocks: a cell is not deleted on its
+    /// own, and blocks are not inserted next to it. A block inside the cell can be
+    /// addressed instead.
+    #[error(
+        "block {address} is a table cell; a cell cannot be deleted or have blocks inserted next to it, but a block inside it can be addressed"
+    )]
     #[non_exhaustive]
     CellBlock {
         /// The cell that was addressed.
+        address: Address,
+    },
+    /// The edit takes or adds whole blocks, and the address names a table row: rows cannot
+    /// be deleted or have blocks inserted next to them yet. A block inside one of the row's
+    /// cells can be addressed instead.
+    #[error(
+        "block {address} is a table row; rows cannot be deleted or have blocks inserted next to them yet, but a block inside one of its cells can be addressed"
+    )]
+    #[non_exhaustive]
+    RowBlock {
+        /// The row that was addressed.
         address: Address,
     },
     /// The block ends its container, which cannot do without it: deleting it would leave
@@ -651,6 +666,7 @@ impl EditError {
             Self::NoSuchPicture { .. } => "no_such_picture",
             Self::UnreplaceablePicture { .. } => "unreplaceable_picture",
             Self::CellBlock { .. } => "cell_block",
+            Self::RowBlock { .. } => "row_block",
             Self::RequiredBlock { .. } => "required_block",
             Self::SectionBreak { .. } => "section_break",
             Self::EmptyMarkdown => "empty_markdown",
@@ -674,6 +690,7 @@ impl EditError {
             | Self::NoSuchPicture { address, .. }
             | Self::UnreplaceablePicture { address, .. }
             | Self::CellBlock { address }
+            | Self::RowBlock { address }
             | Self::RequiredBlock { address }
             | Self::SectionBreak { address } => Some(address),
             Self::EmptyFragment
@@ -706,6 +723,7 @@ impl EditError {
             | Self::NoSuchPicture { address, .. }
             | Self::UnreplaceablePicture { address, .. }
             | Self::CellBlock { address }
+            | Self::RowBlock { address }
             | Self::RequiredBlock { address }
             | Self::SectionBreak { address } => base.clone_into(address),
             Self::EmptyFragment
@@ -974,6 +992,7 @@ mod tests {
                 message: String::new(),
             },
             EditError::CellBlock { address: address() },
+            EditError::RowBlock { address: address() },
             EditError::RequiredBlock { address: address() },
             EditError::SectionBreak { address: address() },
             EditError::EmptyMarkdown,
@@ -1002,6 +1021,7 @@ mod tests {
                 | EditError::NoSuchPicture { .. }
                 | EditError::UnreplaceablePicture { .. }
                 | EditError::CellBlock { .. }
+                | EditError::RowBlock { .. }
                 | EditError::RequiredBlock { .. }
                 | EditError::SectionBreak { .. }
                 | EditError::EmptyMarkdown
@@ -1096,6 +1116,7 @@ mod tests {
                 "no_such_picture",
                 "unreplaceable_picture",
                 "cell_block",
+                "row_block",
                 "required_block",
                 "section_break",
                 "empty_markdown",
