@@ -13,7 +13,11 @@ what keeps it that way.
 - **Nothing else.** The main part is never in memory whole: the index pass reads it
   through a 64 KiB buffer straight from the decompressor. An edit streams out the one
   paragraph it changes and parses it as a tree; saving streams the main part again,
-  splices the edited paragraphs in and leaves the deleted blocks out.
+  splices the edited paragraphs in, leaves the deleted blocks out and writes the inserted
+  ones at their place.
+- **Inserted blocks.** Blocks inserted from Markdown have no bytes in the original part,
+  so the document keeps their paragraphs' XML until it is saved, as it keeps an edited
+  paragraph's, with an index entry for each.
 
 Peaks are transient: opening holds the index as it grows, saving holds the output archive.
 
@@ -89,6 +93,24 @@ and saving it before an edit copies the archive. Why the writer streams, and why
 is bounded before parsing, is in
 [ADR 0005](adr/0005-markdown-written-as-it-is-parsed.md).
 
+### Blocks inserted from Markdown
+
+Measured on 2026-12-03 on the same machine and with the same command: the same texts
+inserted after the first paragraph of a short document, and the document saved.
+
+| Text | Blocks written | `insert_markdown` | Held after | `save` |
+|---|---:|---|---:|---|
+| Prose, as above | 1.9 MiB | 11 ms, peak 8.1 MiB | 4.1 MiB | 2 ms |
+| `*a* ` over and over | 7.3 MiB | 40 ms, peak 39.9 MiB | 7.4 MiB | 2 ms |
+| `a` and a blank line over and over: 87,000 paragraphs | 4.6 MiB | 38 ms, peak 34.3 MiB | 25.3 MiB | 10 ms |
+
+An insertion costs about what writing a new document from the same text costs: the
+parser's first pass, the blocks as they are written, and the index's reading of them. What
+it holds afterwards is the blocks' XML and an index entry for each paragraph, about five
+times the XML for the smallest paragraphs, where a new document holds an index over its
+archive. Why the blocks are kept this way is in
+[ADR 0007](adr/0007-blocks-inserted-from-markdown.md).
+
 ## What keeps it this way
 
 - `tests/hostile` opens, edits and saves a 10,000-paragraph document under an allocation
@@ -105,7 +127,9 @@ is bounded before parsing, is in
   and tables the parser would pad past their text (sixty small tables of 240 KiB held
   2.1 GiB of its memory), stops the writer at the part limit, writes a table padded up to
   65,536 cells and 50,000 nested quotes, lists and emphasis under its memory cap, and
-  keeps the XML as shallow as a plain paragraph.
-- `cargo run --release --example measure` reproduces the tables above (the Markdown one
+  keeps the XML as shallow as a plain paragraph. It inserts the longest text the limit
+  allows, in 87,000 paragraphs, under a cap of 48 MiB, and applies a batch of five
+  thousand insertions after one paragraph within the deadline.
+- `cargo run --release --example measure` reproduces the tables above (the Markdown ones
   with `--features markdown`), and `cargo run --release --example measure -- file.docx`
   measures one real document.

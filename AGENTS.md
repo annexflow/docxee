@@ -32,9 +32,11 @@ Load the skill before the matching action:
 |---|---|
 | `src/package.rs`, `src/package/` | the ZIP container: limits on open, lazy reads, raw copy on save, a written part in its place and a new one after the last entry; `directory.rs` reads the declared entry count and counts the directory records from the bytes |
 | `src/xml.rs`, `src/xml/` | the streaming scanner (`scan.rs`: namespaces, depth, DTD, references) and the serializer (`serialize.rs`) |
-| `src/document.rs` | opening through the package relationships, saving by splicing edited paragraphs into the streamed main part, leaving deleted blocks out, and writing edited parts |
+| `src/document.rs` | opening through the package relationships, saving by splicing edited paragraphs into the streamed main part, leaving deleted blocks out, writing inserted blocks at their offsets, and writing edited parts |
 | `src/document/edit.rs` | the editing core: a paragraph edited through its tree with the checks every kind of edit shares, and the journal a batch undoes |
 | `src/document/delete.rs` | deleting a block whole: what keeps a block from going (a range it cuts, a comment, a move, a section break, the paragraph a container ends with), read from the block's streamed bytes, and the block put back on undo ([ADR 0006](docs/adr/0006-blocks-deleted-whole.md)) |
+| `src/document/insert.rs`, `insert/fragment.rs` | inserting blocks written from Markdown, behind the `markdown` feature: where they go and what keeps them out (`insert.rs`), and the blocks written in the document's styles, read back by the index and turned into inserted blocks (`fragment.rs`) ([ADR 0007](docs/adr/0007-blocks-inserted-from-markdown.md)) |
+| `src/document/inserted.rs` | inserted blocks in the outline: written at their offset when saving, and measured |
 | `src/document/parts.rs` | parts other than the main part, read and replaced, added or removed whole |
 | `src/document/part_xml.rs`, `relationships.rs`, `content_types.rs` | the relationships and content types parts, read for their children and changed by splicing one element in or one value over |
 | `src/document/picture.rs`, `src/document/picture/` | pictures: `Picture`, insertion after a fragment (`drawing.rs`: the run split and the drawing), finding a block's pictures as a reader sees them (`locate.rs`), replacing a picture's file (`replace.rs`); drawing ids and media names |
@@ -44,7 +46,7 @@ Load the skill before the matching action:
 | `src/document/address.rs` | the address grammar `p1`, `t1.r2.c3`, `sdt1.p2` |
 | `src/document/blocks.rs` | the lazy outline, what an address points at, the container an edit changes, block text, search |
 | `src/document/search.rs` | how a fragment is matched, the same for `find`, `replace_text` and `format_text`: the only occurrence in a block, overlapping occurrences, a carriage return as a line feed |
-| `src/document/batch.rs`, `batch/anchor.rs` | revisions and atomic batches of edits; a block of the base revision found again after a deletion |
+| `src/document/batch.rs`, `batch/anchor.rs` | revisions and atomic batches of edits; a block of the base revision found again after a deletion or an insertion |
 | `src/document/styles.rs` | which styles hide text, read from `styles.xml`, and the rule for a run that both readers share |
 | `src/document/paragraph.rs` | one paragraph as a tree: parse with inherited namespaces, text items, write back |
 | `src/document/replace.rs` | text replacement and its refusals: what may lie between a fragment's ends |
@@ -53,9 +55,9 @@ Load the skill before the matching action:
 | `src/document/builtin_styles.rs` | the catalogue of Word's built-in paragraph styles: names, usual ids and docxee's own definitions, for setting a style and for writing new documents |
 | `src/markdown.rs`, `src/markdown/` | new documents from Markdown, behind the `markdown` feature: `Document::from_markdown` and the length limit; the writer that streams parser events into the main part (`writer.rs`), runs and their look (`run.rs`), tables row by row (`table.rs`), and the parts around the main part (`package.rs`) ([ADR 0005](docs/adr/0005-markdown-written-as-it-is-parsed.md)) |
 | `src/error.rs`, `src/limits.rs` | public error types with their codes, and limits |
-| `tests/editing/` | round trips, replacement, formatting (`format.rs`), paragraph styles (`styles.rs`), block structure, hidden text, content between a fragment's ends (`inline.rs`), pictures (`pictures.rs`, and what a picture edit must leave alone in `picture_edges.rs`), deleted blocks (`delete.rs`), new documents from Markdown (`markdown.rs`); `compare.rs` compares packages part by part |
-| `tests/hostile/` | under an allocation cap: ZIP bombs, deep nesting, DTDs, a large document and a large deleted block (`main.rs`), archives (`container.rs`), markup (`markup.rs`) and relationships (`relationships.rs`) that two readers could read differently, pictures that declare vast sizes or hide in large blocks (`pictures.rs`), and Markdown that would outgrow its text (`markdown.rs`) |
-| `examples/measure.rs` | time and heap of each operation, and of writing from Markdown with the feature on ([docs/performance.md](docs/performance.md)) |
+| `tests/editing/` | round trips, replacement, formatting (`format.rs`), paragraph styles (`styles.rs`), block structure, hidden text, content between a fragment's ends (`inline.rs`), pictures (`pictures.rs`, and what a picture edit must leave alone in `picture_edges.rs`), deleted blocks (`delete.rs`), new documents from Markdown (`markdown.rs`), inserted blocks (`insert.rs`); `compare.rs` compares packages part by part |
+| `tests/hostile/` | under an allocation cap: ZIP bombs, deep nesting, DTDs, a large document and a large deleted block (`main.rs`), archives (`container.rs`), markup (`markup.rs`) and relationships (`relationships.rs`) that two readers could read differently, pictures that declare vast sizes or hide in large blocks (`pictures.rs`), and Markdown that would outgrow its text, written or inserted (`markdown.rs`) |
+| `examples/measure.rs` | time and heap of each operation, and of writing and inserting Markdown with the feature on ([docs/performance.md](docs/performance.md)) |
 | `tests/fixtures/` | fixtures and how they were made ([README](tests/fixtures/README.md)); they ship in the package with the tests and examples |
 | `CHANGELOG.md` | what each release changes for users |
 | `docs/adr/` | why a decision was taken and what was rejected |
@@ -89,7 +91,7 @@ Load the skill before the matching action:
 6. **A refused edit changes nothing, and a refused batch neither.** A paragraph edit goes
    through `Document::edit_paragraph`, which writes nothing until every check passed; the
    tree is discarded on refusal. A batch records what each edit overwrote or deleted,
-   paragraphs, parts and blocks alike, and undoes it, latest first, when a later edit is refused; a public edit
+   paragraphs, parts and blocks, deleted or inserted, alike, and undoes it, latest first, when a later edit is refused; a public edit
    method is a batch of one (`Document::run_alone`). The revision moves only when the
    whole edit or batch applied. What the core leaves to each kind of edit is listed in
    [ADR 0004](docs/adr/0004-one-editing-core.md).
@@ -162,6 +164,16 @@ Load the skill before the matching action:
     again by where its element starts in the original part
     ([ADR 0006](docs/adr/0006-blocks-deleted-whole.md)). `tests/editing/delete.rs` holds
     the cases.
+16. **An insertion adds its blocks at one place and changes no other byte.** The saved
+    main part is the original with the new blocks written where they stand; the blocks
+    are read back by the index's own pass before anything of them reaches the document,
+    and they declare the prefixes their place does not bind. A new table never touches a
+    table or ends the body or a cell, a place inside a complex field and text the styles
+    would hide are refused, and a link's relationship id is one no reference of the main
+    part names. In a batch, blocks inserted at one place keep the batch's order and are
+    found again by their identity, not their shared offset
+    ([ADR 0007](docs/adr/0007-blocks-inserted-from-markdown.md)).
+    `tests/editing/insert.rs` holds the cases.
 
 ## Rules for changes
 
