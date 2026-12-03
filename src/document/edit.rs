@@ -9,6 +9,7 @@ use super::Document;
 use super::address::Address;
 use super::delete::Deleted;
 use super::paragraph::{ParagraphText, ParagraphTree, Visibility};
+use super::relationships::Cached;
 use crate::EditError;
 
 impl Document {
@@ -162,8 +163,43 @@ impl Document {
     }
 }
 
-/// What successful edits overwrote, in the order they ran.
-pub(super) type Journal = Vec<Overwritten>;
+/// What successful edits of a batch overwrote, in the order they ran, and what the batch
+/// keeps read while it runs.
+#[derive(Default)]
+pub(super) struct Journal {
+    overwritten: Vec<Overwritten>,
+    /// The relationships part the batch adds to, read once: see `relationships.rs`.
+    pub(super) relationships: Option<Cached>,
+}
+
+impl Journal {
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(super) fn push(&mut self, overwritten: Overwritten) {
+        self.overwritten.push(overwritten);
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.overwritten.is_empty()
+    }
+
+    #[cfg_attr(not(feature = "markdown"), expect(dead_code))]
+    pub(super) fn iter(&self) -> impl Iterator<Item = &Overwritten> {
+        self.overwritten.iter()
+    }
+}
+
+impl IntoIterator for Journal {
+    type Item = Overwritten;
+    type IntoIter = std::vec::IntoIter<Overwritten>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.overwritten.into_iter()
+    }
+}
 
 /// What one edit overwrote.
 pub(super) enum Overwritten {

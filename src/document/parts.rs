@@ -116,6 +116,7 @@ impl Document {
             });
         }
         let previous = self.parts.insert(name.clone(), Some(bytes));
+        journal.forget(&name);
         journal.push(Overwritten::Part {
             name,
             held: previous,
@@ -182,6 +183,7 @@ impl Document {
             });
         }
         let previous = self.parts.insert(name.clone(), None);
+        journal.forget(&name);
         journal.push(Overwritten::Part {
             name,
             held: previous,
@@ -205,7 +207,7 @@ impl Document {
 
     /// The name a part is kept under: the archive's spelling, then an added part's, then
     /// the name as given, without a leading `/`.
-    fn kept_name<'a>(&'a self, name: &'a str) -> &'a str {
+    pub(super) fn kept_name<'a>(&'a self, name: &'a str) -> &'a str {
         let name = name.trim_start_matches('/');
         self.package.canonical_name(name).unwrap_or_else(|| {
             self.parts

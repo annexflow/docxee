@@ -539,6 +539,91 @@ fn a_refused_batch_takes_inserted_blocks_out() {
     assert!(main(&document.save().expect("saves")).contains(r#"r:id="rId5""#));
 }
 
+/// A batch writes the relationships part whole when it first adds links to it and splices
+/// later links in. Undoing a refused batch restores the part as the batch found it, though
+/// an earlier edit had already written it, and a batch that applies gives each link the
+/// next id, in its order.
+#[test]
+fn a_batch_adds_each_link_once_and_a_refused_one_takes_them_out() {
+    let original = fixture::word_like();
+    let mut document = Document::open(original.as_slice()).expect("opens");
+    document
+        .insert_markdown(&parse("p2"), Position::After, "[a](https://example.com/a)")
+        .expect("inserts");
+    let before = document.save().expect("saves");
+    let base = document.revision();
+    let mut edits: Vec<Edit> = ["b", "c", "d"]
+        .iter()
+        .map(|name| {
+            let link = format!("[{name}](https://example.com/{name})");
+            Edit::insert_markdown(parse("p1"), Position::After, link)
+        })
+        .collect();
+    edits.push(Edit::replace_text(parse("p5"), "no such text", "text"));
+    let error = document.apply(base, &edits).expect_err("refused");
+    assert!(
+        matches!(error, BatchError::Refused { index: 3, .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        compare::raw_entries(&document.save().expect("saves")),
+        compare::raw_entries(&before)
+    );
+
+    edits.pop();
+    document.apply(base, &edits).expect("applies");
+    let relationship = |id: &str, name: &str| {
+        format!(
+            r#"<Relationship Id="{id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/{name}" TargetMode="External"/>"#
+        )
+    };
+    let added = [("rId6", "b"), ("rId7", "c"), ("rId8", "d")]
+        .map(|(id, name)| relationship(id, name))
+        .concat();
+    let relationships = "word/_rels/document.xml.rels";
+    assert_eq!(
+        part(&document.save().expect("saves"), relationships),
+        part(&before, relationships)
+            .replace("</Relationships>", &format!("{added}</Relationships>"))
+    );
+}
+
+/// An insertion reads the relationships part as the batch left it, under the limits the
+/// document was opened with: once a link gives the part an element with more attributes
+/// than they allow, the next insertion is refused, in the same batch as in a later call,
+/// and the refused batch takes the first link out.
+#[test]
+fn a_batch_reads_the_relationships_it_added_under_the_limits() {
+    let document = format!(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{}</w:body></w:document>"#,
+        paragraph("One")
+    );
+    let original = fixture::with_part(&bare(""), "word/document.xml", document.as_bytes());
+    // A link's relationship has four: `Id`, `Type`, `Target` and `TargetMode`.
+    let limits = Limits::default().with_max_attributes(3);
+    let link = |name: &str| {
+        let link = format!("[{name}](https://example.com/{name})");
+        Edit::insert_markdown(parse("p1"), Position::After, link)
+    };
+    let refused = |error: &BatchError, at: usize| {
+        matches!(error, BatchError::Refused { index, error, .. } if *index == at
+            && error.to_string() == "part word/_rels/document.xml.rels cannot be used by the edit: an XML element has more attributes than the limit of 3")
+    };
+    let mut document = Document::open_with_limits(original.as_slice(), &limits).expect("opens");
+    let base = document.revision();
+    let error = document
+        .apply(base, &[link("a"), link("b")])
+        .expect_err("refused");
+    assert!(refused(&error, 1), "{error:?}");
+    assert!(!document.is_edited());
+
+    document.apply(base, &[link("a")]).expect("applies");
+    let error = document
+        .apply(document.revision(), &[link("b")])
+        .expect_err("refused");
+    assert!(refused(&error, 0), "{error:?}");
+}
+
 /// A refused insertion leaves the document as it was: a row, a cell or a missing block, a
 /// text that writes no block.
 #[test]
