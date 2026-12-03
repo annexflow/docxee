@@ -1,5 +1,5 @@
-//! Markup that would make the scanner do far more work than the size of the part, or that
-//! an XML reader would read differently from docxee.
+//! Markup that would make the scanner or the index do far more work than the size of the
+//! part, or that an XML reader would read differently from docxee.
 
 use std::fmt::Write;
 
@@ -140,4 +140,50 @@ fn text_outside_the_root_element_is_refused() {
         );
     }
     open_bounded(&with_main(&format!("\n{root}\n"))).expect("whitespace is fine");
+}
+
+/// Whether text is a field's code is kept as a count of the open fields in their code, so
+/// it costs the same however many fields are open, while opening and while editing a
+/// paragraph that starts inside them. Searching every open field for each child of a run
+/// made this part of 5 MB take a quarter of a minute to open in a debug build, and 200,000
+/// fields before a million empty texts, 22 MB, half a minute in a release build.
+#[test]
+fn text_after_many_open_fields_is_read_in_linear_time() {
+    let _alone = alone();
+    let mut xml = format!(r#"<w:document xmlns:w="{W}"><w:body><w:p>"#);
+    for _ in 0..60_000 {
+        xml.push_str(
+            r#"<w:r><w:fldChar w:fldCharType="begin"/><w:fldChar w:fldCharType="separate"/></w:r>"#,
+        );
+    }
+    xml.push_str("</w:p><w:p><w:r>");
+    xml.push_str(&"<w:t/>".repeat(100_000));
+    xml.push_str("<w:t>shown</w:t></w:r></w:p></w:body></w:document>");
+    let bytes = zip(&docx_parts(Entry::deflated(
+        "word/document.xml",
+        xml.as_bytes(),
+    )));
+    drop(xml);
+    let mut document = bounded(BUDGET, move || Document::open(bytes)).expect("opens");
+    let second = "p2".parse().expect("an address");
+    bounded(BUDGET, || document.replace_text(&second, "shown", "seen")).expect("replaces");
+    assert_eq!(document.text(), "\nseen");
+}
+
+/// The fields open where each paragraph starts are stored as a tree, a node per field
+/// character, rather than copied for each paragraph: 60,000 paragraphs that each open a
+/// field, a part of 5 MB, held gigabytes of copies. The last paragraph, inside all of their
+/// results, shows and can be edited.
+#[test]
+fn fields_open_across_many_paragraphs_are_stored_once() {
+    let _alone = alone();
+    let mut body = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/><w:fldChar w:fldCharType="separate"/></w:r></w:p>"#
+        .repeat(60_000);
+    body.push_str("<w:p><w:r><w:t>shown</w:t></w:r></w:p>");
+    let xml = format!(r#"<w:document xmlns:w="{W}"><w:body>{body}</w:body></w:document>"#);
+    let mut document = open_bounded(&with_main(&xml)).expect("opens");
+    let last = "p60001".parse().expect("an address");
+    bounded(BUDGET, || document.replace_text(&last, "shown", "seen")).expect("replaces");
+    assert_eq!(document.block_text(&last).as_deref(), Some("seen"));
+    assert!(!document.has_hidden_text());
 }

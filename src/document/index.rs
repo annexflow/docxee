@@ -12,7 +12,7 @@ use std::ops::Range;
 use quick_xml::events::{BytesStart, Event};
 
 use super::grid::{GridPlace, GridReader, Property};
-use super::names;
+use super::names::{self, FieldState, FieldStates, OpenFields};
 use super::picture::drawing_id;
 use super::styles::{Hiding, RunFormat};
 use crate::xml::{
@@ -26,9 +26,8 @@ pub(super) struct Index {
     pub(super) paragraphs: Vec<Paragraph>,
     /// Distinct namespace scopes; most paragraphs share the one of the root.
     pub(super) scopes: Vec<Scope>,
-    /// Distinct states of the complex fields open where a paragraph starts, the first one
-    /// empty; see [`names::step_field`].
-    pub(super) field_states: Vec<Box<[bool]>>,
+    /// States of the complex fields open where a paragraph starts.
+    pub(super) field_states: FieldStates,
     /// URI of the WordprocessingML namespace the document uses.
     pub(super) word: &'static str,
     /// Bytes of the part, byte order mark included.
@@ -43,7 +42,8 @@ pub(super) struct Index {
     /// Paragraphs the part had: the first ones of [`Index::paragraphs`], in document
     /// order. Paragraphs inserted later follow them in the order of their insertion.
     pub(super) opened: usize,
-    /// Index into [`Index::field_states`]: the complex fields open at the end of the part.
+    /// The state in [`Index::field_states`] of the complex fields open at the end of the
+    /// part.
     #[cfg_attr(not(feature = "markdown"), expect(dead_code))]
     pub(super) end_fields: u32,
 }
@@ -153,8 +153,8 @@ pub(super) struct Paragraph {
     pub(super) hidden: bool,
     /// What the style of the table around the paragraph sets about hiding text.
     pub(super) table: Option<bool>,
-    /// Index into [`Index::field_states`]: the complex fields open where the paragraph
-    /// starts. A field can begin in one paragraph and end in a later one.
+    /// The state in [`Index::field_states`] of the complex fields open where the
+    /// paragraph starts. A field can begin in one paragraph and end in a later one.
     pub(super) fields: u32,
 }
 
@@ -191,21 +191,21 @@ impl Index {
     }
 
     /// The complex fields open where paragraph `id` starts.
-    pub(super) fn fields(&self, id: usize) -> &[bool] {
-        &self.field_states[self.paragraphs[id].fields as usize]
+    pub(super) fn fields(&self, id: usize) -> FieldState<'_> {
+        self.field_states.state(self.paragraphs[id].fields)
     }
 
     /// The complex fields open at `offset` of the original main part, between blocks:
     /// those open where the first paragraph at or after it starts, since only paragraphs
     /// hold field characters, or at the end of the part.
     #[cfg_attr(not(feature = "markdown"), expect(dead_code))]
-    pub(super) fn fields_at(&self, offset: usize) -> &[bool] {
+    pub(super) fn fields_at(&self, offset: usize) -> FieldState<'_> {
         let opened = &self.paragraphs[..self.opened];
         let next = opened.partition_point(|paragraph| paragraph.range.start < offset);
-        match opened.get(next) {
-            Some(paragraph) => &self.field_states[paragraph.fields as usize],
-            None => &self.field_states[self.end_fields as usize],
-        }
+        let id = opened
+            .get(next)
+            .map_or(self.end_fields, |paragraph| paragraph.fields);
+        self.field_states.state(id)
     }
 
     /// A new scope inside `parent` that declares `declared`, as an inserted block declares
@@ -266,9 +266,7 @@ impl Index {
                 declared: Vec::new(),
             }],
             shared_scopes: HashMap::new(),
-            fields: Vec::new(),
-            field_states: vec![Box::default()],
-            shared_field_states: HashMap::new(),
+            fields: OpenFields::new(),
             word: None,
             text: String::new(),
             roles: Vec::new(),
@@ -426,11 +424,9 @@ struct Builder<'h, R> {
     scopes: Vec<Scope>,
     /// Scope ids by parent and declarations, so that equal scopes are stored once.
     shared_scopes: HashMap<ScopeKey, usize>,
-    /// Complex fields open at this point of the part; see [`names::step_field`].
-    fields: Vec<bool>,
-    field_states: Vec<Box<[bool]>>,
-    /// Ids of the non-empty field states, so that equal ones are stored once.
-    shared_field_states: HashMap<Box<[bool]>, u32>,
+    /// Complex fields open at this point of the part, and the states stored for the
+    /// paragraphs.
+    fields: OpenFields<FieldStates>,
     /// Namespace of the root element, once it is seen.
     word: Option<Space>,
     /// Text of the paragraph being read, reused between paragraphs.
@@ -501,7 +497,7 @@ impl<R: BufRead> Builder<'_, R> {
         }
         let length = self.position() as u64;
         let word = self.word.and_then(Space::word_uri);
-        let end_fields = self.field_state();
+        let end_fields = self.fields.store();
         // The vector doubled while growing; the index lives as long as the document.
         self.paragraphs.shrink_to_fit();
         match (self.body, word) {
@@ -511,7 +507,7 @@ impl<R: BufRead> Builder<'_, R> {
                 end_fields,
                 paragraphs: self.paragraphs,
                 scopes: self.scopes,
-                field_states: self.field_states,
+                field_states: self.fields.into_states(),
                 word,
                 length,
                 drawing_ids: self.drawing_ids,
@@ -553,7 +549,7 @@ impl<R: BufRead> Builder<'_, R> {
         let word = self.word == Some(opened.space);
         if parent_context == Context::Container && word && opened.name == Name::P {
             let table = self.tables.last().and_then(|table| table.hiding);
-            let fields = self.field_state();
+            let fields = self.fields.store();
             let (text, hidden) = if opened.empty {
                 (Box::default(), false)
             } else {
@@ -769,22 +765,6 @@ impl<R: BufRead> Builder<'_, R> {
             .grid
     }
 
-    /// The id of the complex fields open now, stored once per distinct state.
-    fn field_state(&mut self) -> u32 {
-        if self.fields.is_empty() {
-            return 0;
-        }
-        if let Some(&id) = self.shared_field_states.get(self.fields.as_slice()) {
-            return id;
-        }
-        let id =
-            u32::try_from(self.field_states.len()).expect("fewer field states than paragraphs");
-        let state: Box<[bool]> = self.fields.as_slice().into();
-        self.field_states.push(state.clone());
-        self.shared_field_states.insert(state, id);
-        id
-    }
-
     /// The scope inside an element: the parent scope, or a new one when the element
     /// declares namespaces.
     fn scope_with(&mut self, declared: Option<&[Binding]>, parent: usize) -> usize {
@@ -906,8 +886,8 @@ struct ParagraphReader<'a> {
     hiding: &'a Hiding,
     text: &'a mut String,
     roles: &'a mut Vec<Role>,
-    /// Complex fields open at this point; see [`names::step_field`].
-    fields: &'a mut Vec<bool>,
+    /// Complex fields open at this point.
+    fields: &'a mut OpenFields<FieldStates>,
     /// What the surrounding table's style sets.
     table: Option<bool>,
     /// What the paragraph's `w:pStyle` sets; `None` until one is seen, and then the
@@ -985,14 +965,13 @@ impl ParagraphReader<'_> {
         if let Some(Role::Run { format, .. }) = parent {
             if local == "fldChar" {
                 let kind = namespaces.attribute(element, space, "fldCharType");
-                names::step_field(self.fields, kind.as_deref());
+                self.fields.step(kind.as_deref());
                 return Some(Role::Other);
             }
             let paragraph = self
                 .paragraph_style
                 .unwrap_or_else(|| self.hiding.paragraph_style(None));
-            let hidden = self.hiding.hidden(format, paragraph, self.table)
-                || names::in_field_code(self.fields);
+            let hidden = self.hiding.hidden(format, paragraph, self.table) || self.fields.in_code();
             match local {
                 "t" => return Some(Role::Text { hidden }),
                 "tab" | "br" | "cr" | "noBreakHyphen" if hidden => self.hidden = true,
@@ -1072,7 +1051,7 @@ mod tests {
             let read = tree.text(Visibility {
                 hiding: &hiding,
                 table: paragraph.table,
-                fields: &index.field_states[paragraph.fields as usize],
+                fields: index.field_states.state(paragraph.fields),
             });
             assert_eq!(read.text.as_str(), &*paragraph.text, "{xml}");
             assert_eq!(read.hidden, paragraph.hidden, "{xml}");

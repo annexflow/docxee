@@ -8,7 +8,6 @@ use xot::{NameId, NamespaceId, Node, PrefixId, Xot};
 
 use super::Vocabulary;
 use crate::Boundary;
-use crate::document::names;
 use crate::document::paragraph::{ItemKind, ParagraphText, ParagraphTree, Visibility};
 
 /// What a new inline drawing shows and how it is named.
@@ -162,7 +161,7 @@ impl ParagraphTree {
                 });
             return Some(known.unwrap_or(Boundary::InlineContent));
         }
-        let mut fields = visibility.fields.to_vec();
+        let mut fields = visibility.fields.open();
         for node in self.walk(|name| names.hides_text(name)) {
             if node == item {
                 break;
@@ -172,10 +171,7 @@ impl ParagraphTree {
                 .parent(node)
                 .is_some_and(|parent| self.name(parent) == Some(names.r));
             if self.name(node) == Some(names.fld_char) && in_run {
-                names::step_field(
-                    &mut fields,
-                    self.xot.get_attribute(node, names.fld_char_type),
-                );
+                fields.step(self.xot.get_attribute(node, names.fld_char_type));
             }
         }
         (!fields.is_empty()).then_some(Boundary::Field)

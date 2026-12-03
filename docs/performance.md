@@ -126,6 +126,12 @@ archive. Why the blocks are kept this way is in
   37 s there). It refuses an element with a million attributes within
   the cap, and opens 40,000 paragraphs under 50,000 namespace declarations within the
   deadline (looking prefixes up by searching took a minute there).
+- The index stores the complex fields open where each paragraph starts as a tree, at most
+  a node per field character, and counts the open fields in their code. The suite opens
+  60,000 paragraphs that each leave a field open within its memory cap (a copy of the
+  open fields for each paragraph held gigabytes), and opens and edits text after 60,000
+  open fields within its deadline (searching them for every child of a run took a
+  quarter of a minute in a debug build).
 - With the `markdown` feature, the same suite refuses before parsing a text over the limit
   and tables the parser would pad past their text (sixty small tables of 240 KiB held
   2.1 GiB of its memory), stops the writer at the part limit, writes a table padded up to
