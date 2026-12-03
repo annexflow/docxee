@@ -15,6 +15,7 @@ mod markdown;
 mod markup;
 mod pictures;
 mod relationships;
+mod rows;
 
 use std::alloc::System;
 use std::sync::{Mutex, MutexGuard, PoisonError};

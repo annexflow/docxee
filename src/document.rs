@@ -24,6 +24,7 @@ mod parts;
 mod picture;
 mod relationships;
 mod replace;
+mod row;
 mod search;
 mod styles;
 
@@ -49,8 +50,7 @@ pub use self::builtin_styles::ParagraphStyle;
 pub use self::extract::{Extracted, extract_text, extract_text_to_string};
 pub use self::format::Format;
 pub use self::grid::GridPlace;
-#[cfg(feature = "markdown")]
-pub use self::insert::Position;
+pub use self::inserted::Position;
 pub use self::picture::Picture;
 
 /// Package relationships part, where the main document is named.
@@ -93,8 +93,7 @@ pub struct Document {
     removed: BTreeMap<usize, usize>,
     /// Offsets of the original main part where blocks were inserted; see `inserted.rs`.
     inserted: BTreeSet<usize>,
-    /// The serial number the next inserted table takes.
-    #[cfg_attr(not(feature = "markdown"), expect(dead_code))]
+    /// The serial number the next inserted table or row takes.
     serials: u64,
     /// Bytes of parts other than the main part that edits replaced or added, and `None`
     /// for a part an edit removed, by the name the archive spells them with, or the name
@@ -114,6 +113,9 @@ pub struct Document {
     limits: Limits,
     /// Size of the main part with the edited paragraphs in place of the old ones.
     main_size: u64,
+    /// The properties of the original row a row was last copied from, which copying it
+    /// again reuses instead of streaming the part up to it.
+    row_template: Option<row::TemplateCache>,
 }
 
 impl Document {
@@ -158,6 +160,7 @@ impl Document {
             styles,
             referenced_styles: OnceLock::new(),
             limits: *limits,
+            row_template: None,
         })
     }
 

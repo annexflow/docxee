@@ -1,6 +1,7 @@
 # ADR 0008: Rows are blocks of the outline, and a cell's place in the grid is read beside its address
 
-- **Status:** accepted
+- **Status:** accepted; the refusal of rows by `delete_block` is replaced by
+  [ADR 0012](0012-rows-inserted-and-deleted.md)
 - **Date:** 2026-12-03
 
 ## Context

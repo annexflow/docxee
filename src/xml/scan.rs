@@ -279,6 +279,19 @@ impl Namespaces {
         })
     }
 
+    /// How many declarations are in scope, outer ones first: those an element declares
+    /// come after the count taken before it.
+    pub(crate) fn bound(&self) -> usize {
+        self.bindings.len()
+    }
+
+    /// The URI a prefix is bound to in the current scope, and the position of its
+    /// declaration among those in scope, compared with [`Namespaces::bound`].
+    pub(crate) fn binding(&self, prefix: &str) -> Option<(usize, &str)> {
+        let at = *self.by_prefix.get(prefix)?.last()?;
+        Some((at, &self.bindings[at].uri))
+    }
+
     /// The namespace a prefix is bound to in the current scope.
     fn space_of_prefix(&self, prefix: &str) -> Option<Space> {
         if prefix == "xml" {

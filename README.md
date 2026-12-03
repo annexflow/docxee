@@ -23,10 +23,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 **Status:** early. The API is `0.x` and will change. It reads the block structure and text,
 searches it, replaces and formats text inside blocks, sets paragraph styles, inserts and
-replaces pictures and deletes blocks, one edit at a time or in atomic batches checked
-against a revision. It also extracts the text of a document, tables as Markdown, in one
-streaming pass without opening it. With the `markdown` feature it also writes a new document
-from Markdown, and inserts blocks written from Markdown into an opened one.
+replaces pictures, deletes blocks and inserts and deletes table rows, one edit at a time or
+in atomic batches checked against a revision. It also extracts the text of a document,
+tables as Markdown, in one streaming pass without opening it. With the `markdown` feature it
+also writes a new document from Markdown, and inserts blocks written from Markdown into an
+opened one.
 
 ## How it differs
 
@@ -53,7 +54,7 @@ that a parser reads the same value back), and attribute quoting is unified.
 
 It is also small and fast: opening indexes the main part in one pass straight from the
 decompressor and keeps only the index and the archive, so a document of 50,000 paragraphs,
-a main part of 39 MiB, opens in about 100 ms with a 14.3 MiB peak and holds 11.1 MiB
+a main part of 39 MiB, opens in about 100 ms with a 14.3 MiB peak and holds 11.2 MiB
 besides its archive. Extracting its text takes as long and needs 0.1 MiB besides the
 text. See [docs/performance.md](docs/performance.md).
 
@@ -143,13 +144,24 @@ text. See [docs/performance.md](docs/performance.md).
   and its content type are added by splicing; a media part nothing names anymore is left
   out of the saved file, with its `Override`. A picture that Word shows from a second
   file, such as an SVG version, is refused rather than half replaced.
-- **Delete blocks whole.** `delete_block` takes out a paragraph, a table or a block-level
-  content control with everything inside it, and saving leaves its bytes out of the main
-  part. It is refused when the block holds one end of a bookmark, a permission range or
-  a field, a comment, a tracked move or a section break, and when it would leave the
-  body, a cell or a content control empty, or the body or a cell ending with a table. A
-  block that lies wholly inside a range may go. See
+- **Delete blocks whole.** `delete_block` takes out a paragraph, a table, a table row or a
+  block-level content control with everything inside it, and saving leaves its bytes out
+  of the main part. It is refused when the block holds one end of a bookmark, a
+  permission range or a field, a comment, a tracked move or a section break, and when it
+  would leave the body, a cell or a content control empty, or the body or a cell ending
+  with a table. A block that lies wholly inside a range may go. See
   [ADR 0006](docs/adr/0006-blocks-deleted-whole.md).
+- **Insert and delete table rows.** `insert_row` adds a row before or after a row, as Word's
+  "Insert row" does: a copy of that row's and its cells' properties with one empty paragraph
+  in each cell, taking the properties of the cell's first paragraph. Ids, tracked changes,
+  section breaks and the conditional formats recorded for the row's own place are left out
+  of the copy. A cell continues a vertical merge only where the merge runs through the
+  place, and the row repeats as a header only among the table's leading header rows. The
+  call returns the new row's address; its cells are filled with the edits that write text.
+  `delete_block` deletes a row whole, and a merge the row was inside covers one row less. A
+  row held by a row-level content control, such as a repeating section, the only row of a
+  table, and an edit that would cut, end or join a vertical merge are refused. See
+  [ADR 0012](docs/adr/0012-rows-inserted-and-deleted.md).
 - **Write a new document from Markdown.** With the `markdown` feature,
   `Document::from_markdown` writes a document from CommonMark with tables and
   strikethrough and opens it for editing. Headings take Word's built-in heading styles,
@@ -178,8 +190,8 @@ text. See [docs/performance.md](docs/performance.md).
 - **Apply batches against a revision.** `apply(revision, edits)` applies all edits or none,
   and refuses a batch planned against an older revision of the document, so addresses
   read earlier cannot land on blocks that moved. Every address of a batch names a block
-  of that revision: deleting or inserting blocks early in the batch does not renumber the
-  blocks that later edits name.
+  or row of that revision: deleting or inserting blocks or rows early in the batch does
+  not renumber the ones that later edits name.
 - **Report errors as stable codes.** Every error a call returns has a `code()` such as
   `fragment_ambiguous` or `cuts_bookmark` that never changes between releases, and a
   message that is complete on its own. An edit refusal names the block it is about.
@@ -199,8 +211,8 @@ text. See [docs/performance.md](docs/performance.md).
 Every kind of edit goes through one editing core
 ([ADR 0004](docs/adr/0004-one-editing-core.md)). Next, in order:
 
-1. Tables: rows, cells, their text and simple properties. Rows have addresses and cells
-   their place in the grid; inserting and deleting rows and editing cells come next.
+1. Tables: rows, cells, their text and simple properties. Rows have addresses, cells
+   their place in the grid, and rows are inserted and deleted; editing cells comes next.
 2. Tracked changes: edits recorded as `w:ins` and `w:del`, accepting and rejecting them.
 
 ## Safety
@@ -217,7 +229,11 @@ limit, or with tables the parser would pad past its length, is refused before it
 parsed, the writer stops at the part limit, and no table, link or nesting makes the
 output grow more than in proportion to the text, or the XML deeper. Inserting the
 longest text the limits allow, a batch of five thousand insertions and one of three
-thousand links stay within the same kind of cap and deadline. Extracting text refuses
+thousand links stay within the same kind of cap and deadline, and so do two thousand rows
+inserted in one batch, rows edited deep in a very large table under a long vertical merge,
+and copies of a row of a hundred thousand cells under a root that declares as many
+namespaces as Word's, or of a row whose thousand cells share a name of a mebibyte, each
+within eight times the row's bytes and 400 bytes a cell. Extracting text refuses
 every hostile package with the error opening gives, writes a large document, a row of a
 hundred thousand cells and tables nested 64 deep under a cap of half a mebibyte, and
 writes no more than seven times the markup of the shortest tables that ask for empty

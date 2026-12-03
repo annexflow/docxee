@@ -234,6 +234,11 @@ impl Document {
         self.resolve(address).map(Target::paragraphs)
     }
 
+    /// Whether there is a block, row or cell at `address`.
+    pub(super) fn has_block(&self, address: &Address) -> bool {
+        self.resolve(address).is_some()
+    }
+
     /// Whether the block at `address` is a table or holds one.
     pub(super) fn holds_table(&self, address: &Address) -> bool {
         self.resolve(address).is_some_and(Target::holds_table)
@@ -545,6 +550,27 @@ impl Container {
             };
         }
         Some(container)
+    }
+
+    /// The table that `steps`, relative to this container, name.
+    pub(super) fn table(&self, steps: &[Step]) -> Option<&Table> {
+        let (&step, parent) = steps.split_last()?;
+        let container = self.container(parent)?;
+        match &container.blocks[container.position(step)?] {
+            BlockNode::Table(table) => Some(table),
+            _ => None,
+        }
+    }
+
+    /// The table that `steps` name, to change its rows; see [`Container::table`].
+    pub(super) fn table_mut(&mut self, steps: &[Step]) -> Option<&mut Table> {
+        let (&step, parent) = steps.split_last()?;
+        let container = self.container_mut(parent)?;
+        let position = container.position(step)?;
+        match &mut container.blocks[position] {
+            BlockNode::Table(table) => Some(table),
+            _ => None,
+        }
     }
 
     /// The container that `steps` name, to change its blocks; see

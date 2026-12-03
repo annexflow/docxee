@@ -295,7 +295,9 @@ pub enum EditError {
     /// The paragraph that holds the fragment passed the checks on open but cannot be
     /// edited: it does not parse as a tree, for example because it holds characters XML
     /// does not allow, or the edit would change its text outside the fragment, which
-    /// markup out of its schema place can cause.
+    /// markup out of its schema place can cause. A row to copy is refused the same way
+    /// when a copy could not keep what its markup means, as
+    /// [`Document::insert_row`](crate::Document::insert_row) lists.
     #[error("block {address} cannot be edited: {message}")]
     #[non_exhaustive]
     MalformedBlock {
@@ -417,11 +419,11 @@ pub enum EditError {
         /// The cell that was addressed.
         address: Address,
     },
-    /// The edit takes or adds whole blocks, and the address names a table row: rows cannot
-    /// be deleted or have blocks inserted next to them yet. A block inside one of the row's
-    /// cells can be addressed instead.
+    /// Blocks were to be inserted next to a table row, which holds cells rather than
+    /// blocks: a block goes next to a table or next to a block inside one of the row's
+    /// cells, and a row is added with [`Document::insert_row`](crate::Document::insert_row).
     #[error(
-        "block {address} is a table row; rows cannot be deleted or have blocks inserted next to them yet, but a block inside one of its cells can be addressed"
+        "block {address} is a table row; blocks cannot be inserted next to a row, but a block inside one of its cells can be addressed"
     )]
     #[non_exhaustive]
     RowBlock {
@@ -430,7 +432,8 @@ pub enum EditError {
     },
     /// The block ends its container, which cannot do without it: deleting it would leave
     /// the body, a table cell or a content control empty, or the body or a cell ending with
-    /// a table, where Word keeps a paragraph.
+    /// a table, where Word keeps a paragraph. The only row of a table is refused too: the
+    /// table is deleted instead.
     #[error("block {address} cannot be deleted: its container needs it")]
     #[non_exhaustive]
     RequiredBlock {
@@ -475,6 +478,33 @@ pub enum EditError {
         cells: u64,
         /// The limit for this text.
         limit: u64,
+    },
+    /// A row was to be inserted next to the block at the address, which is not a table row:
+    /// a new row takes an existing one as its template.
+    #[error("block {address} is not a table row; a row is inserted next to a row")]
+    #[non_exhaustive]
+    NotARow {
+        /// The block that was addressed.
+        address: Address,
+    },
+    /// The row is held by a row-level content control or custom XML element, which would
+    /// be cut: deleting the row alone, or copying it without its wrapper, would change what
+    /// the wrapper holds, and a data-bound repeating section would be out of step with its
+    /// data.
+    #[error("row {address} is held by a content control or custom XML element")]
+    #[non_exhaustive]
+    WrappedRow {
+        /// The row that was deleted or copied.
+        address: Address,
+    },
+    /// Deleting or inserting the row would change a vertical merge of the table's cells: it
+    /// would take out the cell a merge starts at while the row below continues it, cut a
+    /// merge in two, or make a cell join a cell above it that it did not join before.
+    #[error("the edit of row {address} would change a vertical merge of cells")]
+    #[non_exhaustive]
+    VerticalMerge {
+        /// The row that was deleted, or next to which a row was inserted.
+        address: Address,
     },
 }
 
@@ -706,6 +736,9 @@ impl EditError {
             Self::EmptyMarkdown => "empty_markdown",
             Self::MarkdownTooLarge { .. } => "markdown_insert_too_large",
             Self::MarkdownTablesTooSparse { .. } => "markdown_insert_tables_too_sparse",
+            Self::NotARow { .. } => "not_a_row",
+            Self::WrappedRow { .. } => "wrapped_row",
+            Self::VerticalMerge { .. } => "vertical_merge",
         }
     }
 
@@ -726,7 +759,10 @@ impl EditError {
             | Self::CellBlock { address }
             | Self::RowBlock { address }
             | Self::RequiredBlock { address }
-            | Self::SectionBreak { address } => Some(address),
+            | Self::SectionBreak { address }
+            | Self::NotARow { address }
+            | Self::WrappedRow { address }
+            | Self::VerticalMerge { address } => Some(address),
             Self::EmptyFragment
             | Self::EmptyFormat
             | Self::InvalidCharacter { .. }
@@ -759,7 +795,10 @@ impl EditError {
             | Self::CellBlock { address }
             | Self::RowBlock { address }
             | Self::RequiredBlock { address }
-            | Self::SectionBreak { address } => base.clone_into(address),
+            | Self::SectionBreak { address }
+            | Self::NotARow { address }
+            | Self::WrappedRow { address }
+            | Self::VerticalMerge { address } => base.clone_into(address),
             Self::EmptyFragment
             | Self::EmptyFormat
             | Self::InvalidCharacter { .. }
@@ -1032,6 +1071,9 @@ mod tests {
             EditError::EmptyMarkdown,
             EditError::MarkdownTooLarge { size: 0, limit: 0 },
             EditError::MarkdownTablesTooSparse { cells: 0, limit: 0 },
+            EditError::NotARow { address: address() },
+            EditError::WrappedRow { address: address() },
+            EditError::VerticalMerge { address: address() },
         ]);
         for error in &all {
             match error {
@@ -1060,7 +1102,10 @@ mod tests {
                 | EditError::SectionBreak { .. }
                 | EditError::EmptyMarkdown
                 | EditError::MarkdownTooLarge { .. }
-                | EditError::MarkdownTablesTooSparse { .. } => {}
+                | EditError::MarkdownTablesTooSparse { .. }
+                | EditError::NotARow { .. }
+                | EditError::WrappedRow { .. }
+                | EditError::VerticalMerge { .. } => {}
             }
         }
         all
@@ -1170,6 +1215,9 @@ mod tests {
                 "empty_markdown",
                 "markdown_insert_too_large",
                 "markdown_insert_tables_too_sparse",
+                "not_a_row",
+                "wrapped_row",
+                "vertical_merge",
                 "stale_revision",
                 "invalid_address",
             ]

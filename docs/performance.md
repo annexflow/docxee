@@ -15,9 +15,11 @@ what keeps it that way.
   paragraph it changes and parses it as a tree; saving streams the main part again,
   splices the edited paragraphs in, leaves the deleted blocks out and writes the inserted
   ones at their place.
-- **Inserted blocks.** Blocks inserted from Markdown have no bytes in the original part,
-  so the document keeps their paragraphs' XML until it is saved, as it keeps an edited
-  paragraph's, with an index entry for each.
+- **Inserted blocks and rows.** Blocks inserted from Markdown and rows copied from a row
+  have no bytes in the original part, so the document keeps their paragraphs' XML until
+  it is saved, as it keeps an edited paragraph's, with an index entry for each, and a new
+  row's markup around its cells. It also keeps the properties of the last row of the
+  original part it copied, so that copying that row again reads nothing.
 
 Peaks are transient: opening holds the index as it grows, saving holds the output archive.
 
@@ -33,7 +35,7 @@ allocated. The 16 MiB archive itself is allocated before opening and counts in n
 |---:|---:|---|---:|---|---|---|---|
 | 1,000 | 0.8 MiB | 2 ms, peak 0.4 MiB | 0.2 MiB | 0.1 ms | 0.1 ms | 0.1 ms | 3 ms, peak 17.5 MiB |
 | 10,000 | 7.8 MiB | 20 ms, peak 3.1 MiB | 2.3 MiB | 0.7 ms | 0.4 ms | 0.5 ms | 12 ms, peak 17.8 MiB |
-| 50,000 | 39.2 MiB | 104 ms, peak 14.3 MiB | 11.1 MiB | 3.5 ms | 1.6 ms | 2.3 ms | 55 ms, peak 18.8 MiB |
+| 50,000 | 39.2 MiB | 104 ms, peak 14.3 MiB | 11.2 MiB | 3.5 ms | 1.6 ms | 2.3 ms | 55 ms, peak 18.8 MiB |
 
 The `blocks()` column is the whole outline, rows included, with every block's text
 length; the `delete_block` column deletes the table in the middle of the document, which
@@ -71,7 +73,8 @@ runs on different days differ by a few per cent:
 | Index, streamed from the decompressor | 90 ms | 15.6 MiB | 13 MiB |
 | The same, with hidden text, field codes and their checks | 102 ms | 16.6 MiB | 13.5 MiB |
 | The same, with tables and content controls boxed in the outline | 104 ms | 14.7 MiB | 11.6 MiB |
-| The same, with rows and the grid of cells, rows and cells shrunk to fit (current) | 104 ms | 14.3 MiB | 11.1 MiB |
+| The same, with rows and the grid of cells, rows and cells shrunk to fit | 104 ms | 14.3 MiB | 11.1 MiB |
+| The same, with what row edits read: header rows, continued merges, inserted rows (current) | 104 ms | 14.3 MiB | 11.2 MiB |
 
 A tree takes about fifteen times the XML it holds, and its arena doubles as it grows.
 
@@ -208,6 +211,80 @@ insertion reads the drawing ids of every paragraph the batch edited, seven tenth
 time at 4,000, and lists every part and relationship to name its file. The default limit
 on parts, 4,096, holds a batch to about 4,000 pictures, since each adds one.
 
+### Rows inserted and deleted
+
+Measured on 2026-12-03 on the same machine and with the same command, on the documents of
+the first table, after its phases: a row inserted after the second row of the last table
+(`insert_row`), the first row of that table deleted (`delete_block`), a batch of a
+thousand insertions after the row that was second, and the document saved. Each figure is
+the middle of three runs.
+
+| Paragraphs | `insert_row` | `delete_block` | 1,000 rows in a batch | `save` |
+|---:|---|---|---|---|
+| 1,000 | 0.2 ms, peak 0.1 MiB | 0.1 ms | 9 ms, peak 1.3 MiB | 3 ms |
+| 10,000 | 1.0 ms, peak 0.7 MiB | 0.9 ms | 49 ms, peak 1.4 MiB | 13 ms |
+| 50,000 | 4.8 ms, peak 3.3 MiB | 4.6 ms | 218 ms, peak 1.0 MiB | 58 ms |
+
+An edit of a row of the original part streams the main part up to it, as a deletion of a
+block does: a row of the last table, as here, costs about what reading the whole part
+costs, without holding it. The new row's paragraphs join the index's list of paragraphs,
+which grows by an eighth when full: on the 50,000-paragraph document the first new row
+leaves 0.4 MiB of room held, and its peak is that list moved to its larger place; growing
+it by doubling, as a vector does, would keep room for as many paragraphs again, eight
+times as much. The batch streams the part once, for its first copy, and copies the rest
+from the properties it kept: before it kept them, the same batch took 4.6 s on the
+50,000-paragraph document. What remains grows with the length of the document, as the
+table shows: finding each edit's row again, after the rows inserted before it, walks the
+blocks of the body that come before its table.
+
+A copy costs what the row's bytes and its cells cost, whatever the namespaces in scope:
+it copies the properties as it reads them, into one string with the declarations they
+need, and skips the cells' content. The same command then copies a row of 100,000 cells
+under a root that declares 33 namespaces, as Word's does, copies it again and saves;
+first cells of empty properties, `<w:tc><w:tcPr/><w:p><w:pPr/></w:p></w:tc>`, a row of
+3.9 MiB, then cells of an empty paragraph, `<w:tc><w:p/></w:tc>`, a row of 1.8 MiB:
+
+| Phase | Time | Peak | Held |
+|---|---:|---:|---:|
+| `insert_row`, 3.9 MiB | 60 ms | 38.5 MiB | 28.4 MiB |
+| `insert_row` again | 33 ms | 33.1 MiB | 21.4 MiB |
+| `save` | 24 ms | 0.5 MiB | 0.1 MiB |
+| `insert_row`, 1.8 MiB | 31 ms | 33.2 MiB | 24.7 MiB |
+| `insert_row` again | 22 ms | 29.4 MiB | 19.3 MiB |
+| `save` | 18 ms | 0.5 MiB | 0.1 MiB |
+
+A copy peaks at about three times the row's bytes and 300 bytes a cell: the copied
+properties, the new row's XML, and its reading back by the index. The new row holds about
+its bytes and 180 bytes a cell, for the index entries of the cell and its paragraph and
+for the paragraph's XML and the markup around it, kept apart; the first copy also keeps
+what it read for the next copy of the same row, which makes about twice the bytes and
+230 bytes a cell. So the fewer bytes a cell has, the more a copy costs for its bytes: ten
+times them for the first row, eighteen for the second. Reading the template as trees,
+with the bindings in scope kept for each property and declared again around each, took
+3.2 s and a peak of 1.9 GiB for the first row.
+
+A name the row declares once and its cells share is declared once on the new row. Measured
+the same day in a release build under a peak allocator, a row that declares a name of 1 MiB,
+used by each of its thousand cells, is copied in 23 ms with a peak of 8.1 MiB, eight times
+the row, and holds 3.3 MiB: the reader's buffer and bindings, the row's binding of the name,
+the new row and its reading back each hold the name once. Declaring it on each cell's
+properties instead peaked at 3 GiB. What a copy declares may take as many bytes as the row,
+and a row that spends them all costs more than an ordinary one. Measured the same way, a row
+of a hundred cells, 0.8 MiB, whose properties use a prefix the row binds to a long name and
+the table binds otherwise, so that each property declares the name again up to the row's
+bytes, peaks at six times the row on its first copy and holds four; a row of a hundred cells
+that each bind a name of 500 quotation marks, which the copy writes as `&quot;`, peaks at
+5.6 times the row and holds 3.7. Either new row is about twice its template, and a row that
+would declare more is refused.
+
+Saving writes each new row where it stands, at the cost of its XML. The rows and cells of
+the index carry what row edits read, whether a row repeats as a header, whether a cell
+continues a merge, and where an inserted row keeps its markup: opening the
+50,000-paragraph document, with 5,000 rows and 15,000 cells, holds 0.1 MiB more, measured
+back to back against the version before row edits. Its other times did not change
+measurably. Why rows are copied and deleted this way is in
+[ADR 0012](adr/0012-rows-inserted-and-deleted.md).
+
 ## What keeps it this way
 
 - `tests/hostile` opens, edits and saves a 10,000-paragraph document under an allocation
@@ -237,6 +314,25 @@ on parts, 4,096, holds a batch to about 4,000 pictures, since each adds one.
   thousand insertions after one paragraph within the deadline. It applies a batch of three
   thousand insertions of a link each within the budget of an open; writing the
   relationships part whole for each, and keeping every version for undo, held 0.7 GiB.
+- The same suite inserts two thousand rows in one batch next to a row of a document of
+  10,000 paragraphs, under a cap of about a kibibyte a row and within its deadline, and
+  deletes and inserts rows deep in a table of 100,000 rows under a vertical merge that runs
+  down all of them, saving included, under a quarter of the size of the main part. A new row
+  that doubled the index's list of paragraphs asked for 18.3 MiB at once there, past the
+  cap. It copies rows of 100,000 cells under a root that declares 33 namespaces, cells of
+  empty properties and cells of an empty paragraph, twice each, every copy under a cap of
+  eight times the row's bytes and 400 bytes a cell and holding under four and a half times
+  them and 300 bytes a cell, what the first keeps for the next included, and saves the
+  document under a cap of the row's bytes; copying through trees took 1.9 GiB there. A row
+  that declares a name of 64 KiB, or of 1 MiB, used by each of its 900 or 1,000 cells is
+  copied under the same caps and saved at twice the row: declaring it in each cell wrote
+  56 MiB for the first, and peaked at 3 GiB for the second, and writing the second's new row
+  without giving it its room first went past the cap. So are rows whose properties declare
+  all the bytes the row allows, rebinding a prefix in each cell or quoting a name. A copy
+  whose cells would declare a name again each past the row's bytes is refused under the cap,
+  as is one that would pin on its row a name of quotes that escaping makes six times longer,
+  and one whose row would declare 100,000 prefixes within the deadline, where finding each
+  among those declared before grew with their square.
 - The same suite extracts text under a cap of half a mebibyte: a document of 10,000
   paragraphs and 200 tables, a main part over three mebibytes, a row of a hundred
   thousand cells, and tables nested sixty-four deep. Holding the main part, an index of
