@@ -130,15 +130,60 @@ impl Relationships {
     /// The part's bytes with a new internal relationship added after the others, or a new
     /// part holding only that relationship.
     pub(super) fn with_relationship(&self, id: &str, kind: &str, target: &str) -> Vec<u8> {
+        let name = self.element_name();
+        self.appended(&relationship(&name, id, kind, target))
+    }
+
+    /// The part's bytes with external relationships of type `kind` added after the others,
+    /// one for each id and target, or a new part holding only them.
+    #[cfg_attr(not(feature = "markdown"), expect(dead_code))]
+    pub(super) fn with_external(&self, kind: &str, targets: &[(String, String)]) -> Vec<u8> {
+        let name = self.element_name();
+        let elements: String = targets
+            .iter()
+            .map(|(id, target)| {
+                let element = relationship(&name, id, kind, target);
+                let open = element.len() - "/>".len();
+                format!(r#"{} TargetMode="External"/>"#, &element[..open])
+            })
+            .collect();
+        self.appended(&elements)
+    }
+
+    /// The number `n` of the largest id `rId<n>` of the part, ignoring ASCII case, or zero.
+    #[cfg_attr(not(feature = "markdown"), expect(dead_code))]
+    pub(super) fn largest_number(&self) -> u64 {
+        self.list
+            .iter()
+            .filter_map(|relationship| {
+                let (prefix, number) = relationship.id.split_at_checked(3)?;
+                prefix
+                    .eq_ignore_ascii_case("rId")
+                    .then(|| number.parse().ok())?
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The name a `Relationship` element of the part takes, with the prefix the part
+    /// binds its namespace to.
+    fn element_name(&self) -> String {
+        self.xml.as_ref().map_or_else(
+            || "Relationship".to_owned(),
+            |xml| xml.qualified("Relationship"),
+        )
+    }
+
+    /// The part's bytes with `elements` after its last relationship, or a new part holding
+    /// only them.
+    fn appended(&self, elements: &str) -> Vec<u8> {
         let Some(xml) = &self.xml else {
-            let element = relationship("Relationship", id, kind, target);
             return format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<Relationships xmlns=\"{NAMESPACE}\">{element}</Relationships>"
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<Relationships xmlns=\"{NAMESPACE}\">{elements}</Relationships>"
             )
             .into_bytes();
         };
-        let element = relationship(&xml.qualified("Relationship"), id, kind, target);
-        xml.appended(&self.bytes, &element)
+        xml.appended(&self.bytes, elements)
     }
 
     /// The part's bytes with the relationship `id` pointing at `target`, or `None` when it

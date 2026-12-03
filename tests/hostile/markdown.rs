@@ -2,9 +2,10 @@
 //! writer stops at the part limit, and no construct makes the output grow faster than the
 //! text, deepen the XML or repeat work per use.
 
-use docxee::{Document, Limits, OpenError};
+use docxee::{Document, Edit, Limits, OpenError, Position};
 
-use crate::{BUDGET, alone, bounded};
+use crate::archive::{docx_parts, zip};
+use crate::{BUDGET, alone, bounded, document};
 
 /// Parsing holds up to about 150 times the text, so a text twice the limit would cost this
 /// test far more than its budget if it were parsed.
@@ -115,4 +116,84 @@ fn deep_nesting_writes_shallow_xml() {
         let document = bounded(64 << 20, || Document::from_markdown(&markdown)).expect("written");
         assert!(document.text().ends_with("deep"));
     }
+}
+
+/// A document of one paragraph to insert into.
+fn one_paragraph() -> Vec<u8> {
+    zip(&docx_parts(document(
+        br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>One</w:t></w:r></w:p></w:body></w:document>"#,
+    )))
+}
+
+/// An insertion costs what writing its text costs: the longest text the limits allow, in
+/// the smallest paragraphs, is inserted and saved within the budget of writing the worst
+/// text (about 35 MiB today, as much as writing a new document from the worst text). The
+/// blocks are kept as edited paragraphs are, so the document then holds about five times
+/// their XML.
+#[test]
+fn inserting_the_longest_text_costs_what_writing_it_costs() {
+    let _alone = alone();
+    let markdown = "a\n\n".repeat(Limits::DEFAULT_MAX_MARKDOWN_BYTES as usize / 3);
+    let bytes = one_paragraph();
+    let saved = bounded(48 << 20, || {
+        let mut document = Document::open(bytes.as_slice()).expect("opens");
+        document
+            .insert_markdown(
+                &"p1".parse().expect("an address"),
+                Position::After,
+                &markdown,
+            )
+            .expect("inserts");
+        document.save().expect("saves")
+    });
+    let reopened = Document::open(saved).expect("reopens");
+    assert_eq!(reopened.blocks().count(), 1 + markdown.len() / 3);
+}
+
+/// Every insertion of a batch finds its place and its blocks' addresses in the container,
+/// and an insertion after a block passes the ones the batch put there before: five
+/// thousand insertions after one paragraph stay well within the deadline.
+#[test]
+fn a_batch_of_many_insertions_after_one_block_is_applied_in_time() {
+    let _alone = alone();
+    let after: docxee::Address = "p1".parse().expect("an address");
+    let edits: Vec<Edit> = (0..5_000)
+        .map(|index| Edit::insert_markdown(after.clone(), Position::After, format!("{index}")))
+        .collect();
+    let bytes = one_paragraph();
+    let saved = bounded(BUDGET, || {
+        let mut document = Document::open(bytes.as_slice()).expect("opens");
+        let base = document.revision();
+        document.apply(base, &edits).expect("applies");
+        document.save().expect("saves")
+    });
+    let reopened = Document::open(saved).expect("reopens");
+    assert_eq!(
+        reopened
+            .block_text(&"p5001".parse().expect("an address"))
+            .as_deref(),
+        Some("4999")
+    );
+}
+
+/// Blocks that would pass the part limit are refused within about what parsing their text
+/// costs (7 MiB here): the writer stops at the limit, as it does for a new document, and
+/// nothing reads back what it wrote.
+#[test]
+fn blocks_past_the_part_limit_are_refused_within_the_cost_of_parsing() {
+    let _alone = alone();
+    let markdown = "*a*\n\n".repeat(20_000);
+    let limits = Limits::default().with_max_part_bytes(64 << 10);
+    let bytes = one_paragraph();
+    let error = bounded(16 << 20, || {
+        let mut document = Document::open_with_limits(bytes, &limits).expect("opens");
+        document
+            .insert_markdown(
+                &"p1".parse().expect("an address"),
+                Position::After,
+                &markdown,
+            )
+            .expect_err("refused")
+    });
+    assert_eq!(error.code(), "unusable_part", "{error}");
 }

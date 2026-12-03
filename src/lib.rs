@@ -38,6 +38,8 @@ mod markdown;
 mod package;
 mod xml;
 
+#[cfg(feature = "markdown")]
+pub use document::Position;
 pub use document::{
     Address, Block, BlockKind, Blocks, Document, Edit, Format, Match, Matches, ParagraphStyle,
     ParseAddressError, Picture, Revision,

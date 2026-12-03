@@ -132,7 +132,7 @@ impl Document {
     /// or names, and that no part refers to, so no existing style or reference resolves
     /// differently, and it must hide what an unknown id hid while indexing: what the
     /// default paragraph style hides.
-    fn style_id(
+    pub(super) fn style_id(
         &mut self,
         address: &Address,
         style: ParagraphStyle,

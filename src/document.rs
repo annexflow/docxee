@@ -11,6 +11,9 @@ mod edit;
 mod format;
 mod image_size;
 mod index;
+#[cfg(feature = "markdown")]
+mod insert;
+mod inserted;
 mod names;
 mod paragraph;
 mod paragraph_style;
@@ -22,7 +25,7 @@ mod replace;
 mod search;
 mod styles;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
 use std::sync::OnceLock;
@@ -42,6 +45,8 @@ pub use self::batch::{Edit, Revision};
 pub use self::blocks::{Block, BlockKind, Blocks, Match, Matches};
 pub use self::builtin_styles::ParagraphStyle;
 pub use self::format::Format;
+#[cfg(feature = "markdown")]
+pub use self::insert::Position;
 pub use self::picture::Picture;
 
 /// Package relationships part, where the main document is named.
@@ -53,8 +58,9 @@ const PACKAGE_RELATIONSHIPS: &str = "_rels/.rels";
 /// pass: its block structure, and the text and byte range of every block. Neither a tree
 /// of the document nor the decompressed part is kept; an edit streams out and parses only
 /// the paragraph it changes. [`Document::save`] writes the main part anew only if an edit
-/// changed it, as the original bytes with the edited paragraphs spliced in and the deleted
-/// blocks cut out, and copies every part no edit changed from the source archive.
+/// changed it, as the original bytes with the edited paragraphs and the inserted blocks
+/// spliced in and the deleted blocks cut out, and copies every part no edit changed from
+/// the source archive.
 ///
 /// ```
 /// # fn run(bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
@@ -71,12 +77,18 @@ pub struct Document {
     /// Name of the main part, as the archive spells it.
     main: String,
     index: Index,
-    /// XML of edited paragraphs by paragraph index, in document order.
+    /// XML of edited paragraphs by paragraph index: those the part had, in document order,
+    /// then the inserted ones.
     edits: BTreeMap<usize, String>,
     /// Byte ranges of the original main part that deleted blocks took up, by start. They
     /// neither overlap one another nor an edited paragraph: deleting a block drops the
     /// edits and deletions inside it.
     removed: BTreeMap<usize, usize>,
+    /// Offsets of the original main part where blocks were inserted; see `inserted.rs`.
+    inserted: BTreeSet<usize>,
+    /// The serial number the next inserted table takes.
+    #[cfg_attr(not(feature = "markdown"), expect(dead_code))]
+    serials: u64,
     /// Bytes of parts other than the main part that edits replaced or added, and `None`
     /// for a part an edit removed, by the name the archive spells them with, or the name
     /// they were added under.
@@ -150,6 +162,8 @@ impl Document {
             index,
             edits: BTreeMap::new(),
             removed: BTreeMap::new(),
+            inserted: BTreeSet::new(),
+            serials: 0,
             parts: BTreeMap::new(),
             revision: 0,
             hiding,
@@ -174,20 +188,27 @@ impl Document {
 
     /// Whether an edit has changed the document since it was opened.
     pub fn is_edited(&self) -> bool {
-        !self.edits.is_empty() || !self.removed.is_empty() || !self.parts.is_empty()
+        self.main_is_edited() || !self.parts.is_empty()
+    }
+
+    /// Whether an edit has changed the main part. An inserted block has paragraphs, which
+    /// are kept as edited ones are.
+    fn main_is_edited(&self) -> bool {
+        !self.edits.is_empty() || !self.removed.is_empty()
     }
 
     /// Writes the document as DOCX bytes.
     ///
     /// Without edits every part, the main part included, is copied from the source
     /// archive. After an edit the main part is written as its original bytes with the
-    /// edited paragraphs in place of the old ones and the deleted blocks left out, a part
+    /// edited paragraphs in place of the old ones, the inserted blocks in their places and
+    /// the deleted blocks left out, a part
     /// an edit changed is written in its place, a part an edit added comes after the last
     /// one, and a part an edit removed is left out. The rest is copied without
     /// recompression.
     pub fn save(&self) -> Result<Vec<u8>, SaveError> {
         let mut parts = Vec::with_capacity(self.parts.len() + 1);
-        if !self.edits.is_empty() || !self.removed.is_empty() {
+        if self.main_is_edited() {
             let main = Box::new(|out: &mut dyn Write| {
                 self.package
                     .stream_part(&self.main, |input| self.splice(input, out))
@@ -206,11 +227,13 @@ impl Document {
     }
 
     /// Copies the original main part from `input` to `out`, writing each edited paragraph
-    /// in place of its original bytes and leaving out the bytes of deleted blocks.
+    /// in place of its original bytes and the inserted blocks where they stand, and
+    /// leaving out the bytes of deleted blocks.
     fn splice(&self, input: &mut dyn Read, out: &mut dyn Write) -> io::Result<()> {
+        // Inserted paragraphs are written with the blocks inserted around them.
         let mut edits = self
             .edits
-            .iter()
+            .range(..self.index.opened)
             .map(|(&id, xml)| (self.index.paragraphs[id].range.clone(), xml.as_str()))
             .peekable();
         let mut removed = self
@@ -218,19 +241,37 @@ impl Document {
             .iter()
             .map(|(&start, &end)| (start..end, ""))
             .peekable();
+        let mut points = self.inserted.iter().copied().peekable();
         let mut position = 0;
         loop {
-            // Both are in document order and no two ranges overlap: take the earlier one.
-            let next = match (edits.peek(), removed.peek()) {
-                (Some((edit, _)), Some((removal, _))) if removal.start < edit.start => {
-                    removed.next()
+            // Each is in document order, and no two ranges overlap: take the earliest. An
+            // insertion point comes before a range that starts there, as blocks inserted
+            // before a block do.
+            let next = [
+                points.peek().copied(),
+                edits.peek().map(|(range, _)| range.start),
+                removed.peek().map(|(range, _)| range.start),
+            ]
+            .into_iter()
+            .enumerate()
+            .filter_map(|(source, start)| Some((start?, source)))
+            .min();
+            let (range, xml) = match next {
+                None => break,
+                Some((point, 0)) => {
+                    points.next();
+                    // A point inside a deleted block went with it.
+                    if point >= position {
+                        copy_exact(input, out, (point - position) as u64)?;
+                        position = point;
+                        self.write_inserted(point, out)?;
+                    }
+                    continue;
                 }
-                (Some(_), _) => edits.next(),
-                (None, _) => removed.next(),
-            };
-            let Some((range, xml)) = next else {
-                break;
-            };
+                Some((_, 1)) => edits.next(),
+                Some(_) => removed.next(),
+            }
+            .expect("the source peeked has an item");
             copy_exact(input, out, (range.start - position) as u64)?;
             edit::skip(input, range.len() as u64)?;
             out.write_all(xml.as_bytes())?;
@@ -248,6 +289,7 @@ impl fmt::Debug for Document {
             .field("paragraphs", &self.index.paragraphs.len())
             .field("edited_paragraphs", &self.edits.len())
             .field("deleted_blocks", &self.removed.len())
+            .field("insertion_points", &self.inserted.len())
             .field("edited_parts", &self.parts.len())
             .finish_non_exhaustive()
     }

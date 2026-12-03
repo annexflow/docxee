@@ -15,6 +15,9 @@ use pulldown_cmark::{Options, Parser};
 
 use crate::{Document, Limits, OpenError};
 
+pub(crate) use self::package::encode_target;
+pub(crate) use self::writer::{Layout, Settings, Writer, Written};
+
 impl Document {
     /// Writes a new document from Markdown and opens it.
     ///
@@ -58,23 +61,48 @@ impl Document {
     /// Writes a new document from Markdown as [`Document::from_markdown`] does, and opens
     /// it under `limits`.
     pub fn from_markdown_with_limits(markdown: &str, limits: &Limits) -> Result<Self, OpenError> {
-        let size = u64::try_from(markdown.len()).unwrap_or(u64::MAX);
-        if size > limits.max_markdown_bytes() {
-            return Err(OpenError::MarkdownTooLarge {
-                size,
-                limit: limits.max_markdown_bytes(),
-            });
-        }
-        let (cells, limit) = (padding::cells(markdown), padding::limit(markdown));
-        if cells > limit {
-            return Err(OpenError::MarkdownTablesTooSparse { cells, limit });
-        }
-        let bytes = package::write(Parser::new_ext(markdown, options()), limits)?;
+        check(markdown, limits).map_err(|refusal| match refusal {
+            Refusal::TooLarge { size, limit } => OpenError::MarkdownTooLarge { size, limit },
+            Refusal::TablesTooSparse { cells, limit } => {
+                OpenError::MarkdownTablesTooSparse { cells, limit }
+            }
+        })?;
+        let bytes = package::write(events(markdown), limits)?;
         Self::open_with_limits(bytes, limits)
     }
 }
 
-/// The dialect: CommonMark with GitHub's tables and strikethrough.
-fn options() -> Options {
-    Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH
+/// Why a Markdown text is refused before it is parsed.
+pub(crate) enum Refusal {
+    /// The text is longer than [`Limits::max_markdown_bytes`].
+    TooLarge { size: u64, limit: u64 },
+    /// Its tables could make the parser pad short rows with more empty cells than `limit`.
+    TablesTooSparse { cells: u64, limit: u64 },
+}
+
+/// Refuses a text that parsing could make cost more than its length: one longer than
+/// `limits` allow, or whose tables the parser could pad with more empty cells than the
+/// text has bytes.
+pub(crate) fn check(markdown: &str, limits: &Limits) -> Result<(), Refusal> {
+    let size = u64::try_from(markdown.len()).unwrap_or(u64::MAX);
+    if size > limits.max_markdown_bytes() {
+        return Err(Refusal::TooLarge {
+            size,
+            limit: limits.max_markdown_bytes(),
+        });
+    }
+    let (cells, limit) = (padding::cells(markdown), padding::limit(markdown));
+    if cells > limit {
+        return Err(Refusal::TablesTooSparse { cells, limit });
+    }
+    Ok(())
+}
+
+/// The events of a text in the dialect: CommonMark with GitHub's tables and
+/// strikethrough.
+pub(crate) fn events(markdown: &str) -> Parser<'_> {
+    Parser::new_ext(
+        markdown,
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH,
+    )
 }

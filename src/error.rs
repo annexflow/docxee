@@ -416,6 +416,36 @@ pub enum EditError {
         /// The block that was to be deleted.
         address: Address,
     },
+    /// The Markdown text to insert writes no block: it is empty, or holds only blank
+    /// lines or link reference definitions.
+    #[error("the Markdown text writes no block to insert")]
+    EmptyMarkdown,
+    /// The Markdown text to insert is longer than
+    /// [`Limits::max_markdown_bytes`](crate::Limits::max_markdown_bytes) of the document's
+    /// limits. It is refused before it is parsed, as
+    /// [`OpenError::MarkdownTooLarge`] refuses a text to write a new document from.
+    #[error("the Markdown text is {size} bytes, more than the limit of {limit}")]
+    #[non_exhaustive]
+    MarkdownTooLarge {
+        /// Length of the text.
+        size: u64,
+        /// The limit in force.
+        limit: u64,
+    },
+    /// The tables of the Markdown text to insert could make the parser pad their short
+    /// rows with more empty cells than the text has bytes, or than 65,536 for a shorter
+    /// text. It is refused before it is parsed, as
+    /// [`OpenError::MarkdownTablesTooSparse`] refuses a text to write a new document from.
+    #[error(
+        "the tables of the Markdown text could add {cells} empty cells, more than the limit of {limit}"
+    )]
+    #[non_exhaustive]
+    MarkdownTablesTooSparse {
+        /// The most empty cells the tables could take.
+        cells: u64,
+        /// The limit for this text.
+        limit: u64,
+    },
 }
 
 /// Why a batch of edits was refused. A refused batch leaves the document unchanged.
@@ -623,6 +653,9 @@ impl EditError {
             Self::CellBlock { .. } => "cell_block",
             Self::RequiredBlock { .. } => "required_block",
             Self::SectionBreak { .. } => "section_break",
+            Self::EmptyMarkdown => "empty_markdown",
+            Self::MarkdownTooLarge { .. } => "markdown_insert_too_large",
+            Self::MarkdownTablesTooSparse { .. } => "markdown_insert_tables_too_sparse",
         }
     }
 
@@ -651,7 +684,10 @@ impl EditError {
             | Self::StyleConflict { .. }
             | Self::UnsupportedPicture
             | Self::MalformedPicture { .. }
-            | Self::InvalidPictureSize { .. } => None,
+            | Self::InvalidPictureSize { .. }
+            | Self::EmptyMarkdown
+            | Self::MarkdownTooLarge { .. }
+            | Self::MarkdownTablesTooSparse { .. } => None,
         }
     }
 
@@ -680,7 +716,10 @@ impl EditError {
             | Self::StyleConflict { .. }
             | Self::UnsupportedPicture
             | Self::MalformedPicture { .. }
-            | Self::InvalidPictureSize { .. } => {}
+            | Self::InvalidPictureSize { .. }
+            | Self::EmptyMarkdown
+            | Self::MarkdownTooLarge { .. }
+            | Self::MarkdownTablesTooSparse { .. } => {}
         }
         self
     }
@@ -937,6 +976,9 @@ mod tests {
             EditError::CellBlock { address: address() },
             EditError::RequiredBlock { address: address() },
             EditError::SectionBreak { address: address() },
+            EditError::EmptyMarkdown,
+            EditError::MarkdownTooLarge { size: 0, limit: 0 },
+            EditError::MarkdownTablesTooSparse { cells: 0, limit: 0 },
         ]);
         for error in &all {
             match error {
@@ -961,7 +1003,10 @@ mod tests {
                 | EditError::UnreplaceablePicture { .. }
                 | EditError::CellBlock { .. }
                 | EditError::RequiredBlock { .. }
-                | EditError::SectionBreak { .. } => {}
+                | EditError::SectionBreak { .. }
+                | EditError::EmptyMarkdown
+                | EditError::MarkdownTooLarge { .. }
+                | EditError::MarkdownTablesTooSparse { .. } => {}
             }
         }
         all
@@ -1053,6 +1098,9 @@ mod tests {
                 "cell_block",
                 "required_block",
                 "section_break",
+                "empty_markdown",
+                "markdown_insert_too_large",
+                "markdown_insert_tables_too_sparse",
                 "stale_revision",
                 "invalid_address",
             ]

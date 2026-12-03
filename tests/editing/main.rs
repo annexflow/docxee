@@ -11,6 +11,8 @@ mod format;
 mod hidden;
 mod inline;
 #[cfg(feature = "markdown")]
+mod insert;
+#[cfg(feature = "markdown")]
 mod markdown;
 mod picture_edges;
 mod pictures;

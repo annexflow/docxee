@@ -10,7 +10,7 @@ use std::io::{Cursor, Write as _};
 use pulldown_cmark::Event;
 use zip::ZipWriter;
 
-use super::writer::{FIRST_LINK, Writer, Written};
+use super::writer::{FIRST_LINK, Layout, Settings, Writer, Written};
 use crate::xml::{Space, escape_attribute};
 use crate::{ArchiveError, Limits, OpenError, ParagraphStyle, package};
 
@@ -87,7 +87,21 @@ pub(super) fn write<'a>(
     events: impl Iterator<Item = Event<'a>>,
     limits: &Limits,
 ) -> Result<Vec<u8>, OpenError> {
-    let mut writer = Writer::new(DOCUMENT_START);
+    let mut heading = |level| {
+        ParagraphStyle::heading(level)
+            .expect("levels run from 1 to 6")
+            .usual_id()
+            .to_owned()
+    };
+    let settings = Settings {
+        layout: Layout {
+            strict: false,
+            relative_tables: false,
+        },
+        first_link: FIRST_LINK,
+        heading: &mut heading,
+    };
+    let mut writer = Writer::new(DOCUMENT_START, settings);
     for event in events {
         writer.event(event);
         check_size(MAIN_PART, writer.len(), limits)?;
@@ -98,6 +112,10 @@ pub(super) fn write<'a>(
         links,
         headings,
     } = writer.finish();
+    // Word expects a paragraph in an empty body and after a table that ends it.
+    if document.len() == DOCUMENT_START.len() || document.ends_with("</w:tbl>") {
+        document.push_str("<w:p/>");
+    }
     document.push_str(DOCUMENT_END);
     check_size(MAIN_PART, document.len(), limits)?;
     let relationships = relationships(&links);
@@ -138,7 +156,7 @@ fn relationships(links: &[String]) -> String {
     ));
     for (index, url) in links.iter().enumerate() {
         out.push_str(r#"<Relationship Id="rId"#);
-        out.push_str(&(index + FIRST_LINK).to_string());
+        out.push_str(&(index as u64 + FIRST_LINK).to_string());
         out.push_str(r#"" Type=""#);
         out.push_str(HYPERLINK);
         out.push_str(r#"" Target=""#);
@@ -152,7 +170,7 @@ fn relationships(links: &[String]) -> String {
 /// An address as a relationship target: spaces, control characters and the ASCII
 /// characters a URI may not hold are percent-encoded, and every other character, such as
 /// a Cyrillic domain, is kept.
-fn encode_target(url: &str) -> String {
+pub(crate) fn encode_target(url: &str) -> String {
     let mut out = String::with_capacity(url.len());
     for c in url.chars() {
         let encode = c <= ' '

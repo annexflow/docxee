@@ -25,7 +25,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 text, searches it, replaces and formats text inside blocks, sets paragraph styles,
 inserts and replaces pictures and deletes blocks, one edit at a time or in atomic batches
 checked against a revision. With the `markdown` feature it also writes a new document
-from Markdown.
+from Markdown, and inserts blocks written from Markdown into an opened one.
 
 ## How it differs
 
@@ -142,11 +142,22 @@ besides its archive. See [docs/performance.md](docs/performance.md).
   [dependencies]
   docxee = { version = "0.1", features = ["markdown"] }
   ```
+- **Insert blocks written from Markdown.** With the same feature, `insert_markdown` writes
+  Markdown as blocks before or after a block, in the document's own styles: a paragraph
+  takes the default style and a heading the document's `heading 1` to `heading 6`, found
+  by its built-in name or added. Only inline formatting, the indent of lists and quotes
+  and the bar of a quote are written on the text, and a table spans the width of what
+  holds it. The blocks are numbered with the others of their container, and the call
+  returns their addresses. An empty paragraph keeps a new table from touching another
+  table or ending the body or a cell. The insertion is refused inside a complex field
+  and where the document's styles would hide the new text. Saving writes the blocks at
+  their place and every other byte as it was. See
+  [ADR 0007](docs/adr/0007-blocks-inserted-from-markdown.md).
 - **Apply batches against a revision.** `apply(revision, edits)` applies all edits or none,
   and refuses a batch planned against an older revision of the document, so addresses
   read earlier cannot land on blocks that moved. Every address of a batch names a block
-  of that revision: deleting a block early in the batch does not renumber the blocks that
-  later edits name.
+  of that revision: deleting or inserting blocks early in the batch does not renumber the
+  blocks that later edits name.
 - **Report errors as stable codes.** Every error a call returns has a `code()` such as
   `fragment_ambiguous` or `cuts_bookmark` that never changes between releases, and a
   message that is complete on its own. An edit refusal names the block it is about.
@@ -166,10 +177,9 @@ besides its archive. See [docs/performance.md](docs/performance.md).
 Every kind of edit goes through one editing core
 ([ADR 0004](docs/adr/0004-one-editing-core.md)). Next, in order:
 
-1. Inserting blocks written from Markdown before or after a block.
-2. Tables: rows, cells, their text and simple properties.
-3. Tracked changes: edits recorded as `w:ins` and `w:del`, accepting and rejecting them.
-4. Streaming text extraction for indexing, moved in from the first consumer's codebase.
+1. Tables: rows, cells, their text and simple properties.
+2. Tracked changes: edits recorded as `w:ins` and `w:del`, accepting and rejecting them.
+3. Streaming text extraction for indexing, moved in from the first consumer's codebase.
 
 ## Safety
 
@@ -183,7 +193,9 @@ The same suite holds a large document to the size of its main part, and, with th
 `markdown` feature, a new document to the length of its Markdown text: a text past the
 limit, or with tables the parser would pad past its length, is refused before it is
 parsed, the writer stops at the part limit, and no table, link or nesting makes the
-output grow more than in proportion to the text, or the XML deeper.
+output grow more than in proportion to the text, or the XML deeper. Inserting the
+longest text the limits allow, and a batch of five thousand insertions, stay within the
+same kind of cap and deadline.
 
 ## Development
 

@@ -7,25 +7,19 @@
 use pulldown_cmark::Alignment;
 
 use super::package::TEXT_WIDTH;
+use super::writer::Layout;
 
-/// Every border of a table and of its cells, thin and single.
-const BORDERS: &str = concat!(
-    "<w:tblBorders>",
-    r#"<w:top w:val="single" w:sz="4" w:space="0" w:color="auto"/>"#,
-    r#"<w:left w:val="single" w:sz="4" w:space="0" w:color="auto"/>"#,
-    r#"<w:bottom w:val="single" w:sz="4" w:space="0" w:color="auto"/>"#,
-    r#"<w:right w:val="single" w:sz="4" w:space="0" w:color="auto"/>"#,
-    r#"<w:insideH w:val="single" w:sz="4" w:space="0" w:color="auto"/>"#,
-    r#"<w:insideV w:val="single" w:sz="4" w:space="0" w:color="auto"/>"#,
-    "</w:tblBorders>"
-);
+/// One border of a table, thin and single, after its element's name.
+const BORDER: &str = r#" w:val="single" w:sz="4" w:space="0" w:color="auto"/>"#;
+/// The whole width of what holds a table, in fiftieths of a per cent.
+const WHOLE: u32 = 5000;
 
 /// A table being written.
 #[derive(Debug)]
 pub(super) struct Table {
     /// The paragraph alignment of each column, `None` where the text sets none.
     aligns: Vec<Option<&'static str>>,
-    /// The width of every column, in twentieths of a point.
+    /// The width of every cell: its `w:w` and `w:type`.
     width: String,
     row: Row,
 }
@@ -42,7 +36,17 @@ struct Row {
 impl Table {
     /// Writes the start of a table of the given columns, indented by `indent`, and returns
     /// it.
-    pub(super) fn start(out: &mut String, alignments: &[Alignment], indent: u32) -> Self {
+    ///
+    /// A table of a new document spans the text width of its page. A table of a
+    /// [relative](Layout::relative_tables) layout spans what holds it, and so does each
+    /// column its share: the grid gives the widths of a new page only as a first guess,
+    /// which the widths in per cent override.
+    pub(super) fn start(
+        out: &mut String,
+        alignments: &[Alignment],
+        indent: u32,
+        layout: Layout,
+    ) -> Self {
         let aligns: Vec<Option<&'static str>> = if alignments.is_empty() {
             vec![None]
         } else {
@@ -50,25 +54,55 @@ impl Table {
                 .iter()
                 .map(|alignment| match alignment {
                     Alignment::None => None,
-                    Alignment::Left => Some("left"),
+                    Alignment::Left => Some(layout.side("left")),
                     Alignment::Center => Some("center"),
-                    Alignment::Right => Some("right"),
+                    Alignment::Right => Some(layout.side("right")),
                 })
                 .collect()
         };
         let columns = u32::try_from(aligns.len()).unwrap_or(u32::MAX);
-        let width = (TEXT_WIDTH / columns).to_string();
-        out.push_str(r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/>"#);
+        let grid = (TEXT_WIDTH / columns).to_string();
+        let (table, width) = match (layout.relative_tables, layout.strict) {
+            (false, _) => (
+                r#"w:w="0" w:type="auto""#.to_owned(),
+                format!(r#"w:w="{grid}" w:type="dxa""#),
+            ),
+            // Strict conformance gives a share as a percentage, transitional in fiftieths
+            // of a per cent.
+            (true, false) => (
+                format!(r#"w:w="{WHOLE}" w:type="pct""#),
+                format!(r#"w:w="{}" w:type="pct""#, WHOLE / columns),
+            ),
+            (true, true) => (
+                r#"w:w="100%" w:type="pct""#.to_owned(),
+                format!(r#"w:w="{}%" w:type="pct""#, percent(columns)),
+            ),
+        };
+        out.push_str(r#"<w:tbl><w:tblPr><w:tblW "#);
+        out.push_str(&table);
+        out.push_str("/>");
         if indent > 0 {
             out.push_str(r#"<w:tblInd w:w=""#);
             out.push_str(&indent.to_string());
             out.push_str(r#"" w:type="dxa"/>"#);
         }
-        out.push_str(BORDERS);
-        out.push_str("</w:tblPr><w:tblGrid>");
+        out.push_str("<w:tblBorders>");
+        for side in [
+            "top",
+            layout.side("left"),
+            "bottom",
+            layout.side("right"),
+            "insideH",
+            "insideV",
+        ] {
+            out.push_str("<w:");
+            out.push_str(side);
+            out.push_str(BORDER);
+        }
+        out.push_str("</w:tblBorders></w:tblPr><w:tblGrid>");
         for _ in 0..aligns.len() {
             out.push_str(r#"<w:gridCol w:w=""#);
-            out.push_str(&width);
+            out.push_str(&grid);
             out.push_str(r#""/>"#);
         }
         out.push_str("</w:tblGrid>");
@@ -132,10 +166,16 @@ impl Table {
     }
 
     fn write_cell_start(&self, out: &mut String) {
-        out.push_str(r#"<w:tc><w:tcPr><w:tcW w:w=""#);
+        out.push_str(r#"<w:tc><w:tcPr><w:tcW "#);
         out.push_str(&self.width);
-        out.push_str(r#"" w:type="dxa"/></w:tcPr>"#);
+        out.push_str("/></w:tcPr>");
     }
+}
+
+/// A column's share of a table of `columns` columns, in per cent with two decimals.
+fn percent(columns: u32) -> String {
+    let hundredths = 10_000 / columns;
+    format!("{}.{:02}", hundredths / 100, hundredths % 100)
 }
 
 #[cfg(test)]
@@ -144,7 +184,11 @@ mod tests {
 
     fn row(cells: usize, header: bool) -> String {
         let mut out = String::new();
-        let mut table = Table::start(&mut out, &[Alignment::None; 3], 0);
+        let layout = Layout {
+            strict: false,
+            relative_tables: false,
+        };
+        let mut table = Table::start(&mut out, &[Alignment::None; 3], 0, layout);
         let start = out.len();
         table.start_row(&mut out, header);
         for _ in 0..cells {
