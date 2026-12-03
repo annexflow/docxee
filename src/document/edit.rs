@@ -14,8 +14,10 @@ use super::Document;
 use super::address::Address;
 use super::block_style::too_many_ids;
 use super::delete::Deleted;
+use super::inserted::Fresh;
 use super::paragraph::{ParagraphText, ParagraphTree, Visibility};
 use super::picture::PictureIds;
+use super::row::{RowDeletion, RowInsertion};
 use super::{content_types, relationships};
 use crate::EditError;
 
@@ -124,6 +126,8 @@ impl Document {
                 Overwritten::Block(deleted) => self.restore(deleted),
                 #[cfg(feature = "markdown")]
                 Overwritten::Inserted(inserted) => self.uninsert(inserted),
+                Overwritten::RowInserted(inserted) => self.uninsert_row(inserted),
+                Overwritten::RowDeleted(deleted) => self.restore_row(deleted),
             }
         }
     }
@@ -163,7 +167,6 @@ impl Journal {
         self.overwritten.is_empty()
     }
 
-    #[cfg_attr(not(feature = "markdown"), expect(dead_code))]
     pub(super) fn iter(&self) -> impl Iterator<Item = &Overwritten> {
         self.overwritten.iter()
     }
@@ -213,6 +216,22 @@ pub(super) enum Overwritten {
     /// Blocks inserted into the main part.
     #[cfg(feature = "markdown")]
     Inserted(super::insert::Inserted),
+    /// A table row inserted into the main part.
+    RowInserted(RowInsertion),
+    /// A table row of the main part, deleted.
+    RowDeleted(RowDeletion),
+}
+
+impl Overwritten {
+    /// What the batch had inserted before, when this records an insertion.
+    pub(super) fn fresh(&self) -> Option<Fresh> {
+        match self {
+            #[cfg(feature = "markdown")]
+            Self::Inserted(inserted) => Some(inserted.fresh()),
+            Self::RowInserted(inserted) => Some(inserted.fresh()),
+            _ => None,
+        }
+    }
 }
 
 /// Reads and drops exactly `count` bytes.

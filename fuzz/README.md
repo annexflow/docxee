@@ -6,7 +6,7 @@ directory is a crate and workspace of its own, and the published package leaves 
 
 | Target | Input | `-max_len` |
 |---|---|---|
-| `open_bytes` | any bytes, opened as a document, then a few edits of its first paragraphs and fills of its first empty paragraphs and cells, alone and in a batch | 65536 |
+| `open_bytes` | any bytes, opened as a document, then a few edits of its first paragraphs and its first row, and fills of its first empty paragraphs and cells, alone and in a batch | 65536 |
 | `open_main_part` | any bytes as the main part of the Word-style fixture, whose other parts stay valid, so that the input reaches the index, hidden text, namespaces and the paragraph trees of edits; then the edits of `open_bytes` | 32768 |
 | `edits` | a fixture and a sequence of edits, fills among them, each alone or in a batch, naming blocks of the outline, empty ones among them, and fragments cut from their text | 4096 |
 | `markdown` | any text, written as a new document from Markdown | 20480 |
@@ -18,9 +18,9 @@ text (`Reading` and `check_saved`), where only a paragraph has a style. After an
 applies, the revision moves by one and the saved document reads as the edited one; an edit
 that is refused leaves the revision, the reading and the saved bytes as they were
 (`Session::edit`). Formatting, a paragraph style and pictures leave the text as it was, a
-style set alone is the style of every paragraph of its block, and a replacement or a fill
-keeps the outline and its block reads as replaced or filled. A panic, a failed check, a
-timeout and running out of memory are all findings.
+style set alone is the style of every paragraph of its block, a replacement or a fill keeps
+the outline and its block reads as replaced or filled, and a new row is an empty row of the
+outline. A panic, a failed check, a timeout and running out of memory are all findings.
 
 ## Running
 

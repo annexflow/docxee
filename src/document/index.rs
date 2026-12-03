@@ -16,7 +16,7 @@ use super::fill::CellMarkup;
 use super::grid::{GridPlace, GridReader, Property};
 use super::names::{self, FieldState, FieldStates, OpenFields};
 use super::picture::drawing_id;
-use super::styles::{Hiding, RunFormat};
+use super::styles::{self, Hiding, RunFormat};
 use crate::xml::{
     Binding, Namespaces, ScanError, Scanned, Scanner, Space, reference_char, skip_byte_order_mark,
 };
@@ -46,7 +46,6 @@ pub(super) struct Index {
     pub(super) opened: usize,
     /// The state in [`Index::field_states`] of the complex fields open at the end of the
     /// part.
-    #[cfg_attr(not(feature = "markdown"), expect(dead_code))]
     pub(super) end_fields: u32,
     /// The ids that the `w:pStyle` of paragraphs name, each once.
     pub(super) styles: StyleIds,
@@ -106,15 +105,46 @@ pub(super) struct Table {
     pub(super) inserted: Option<Box<InsertedTable>>,
 }
 
-/// The markup of an inserted table around its cells' blocks.
+/// The markup of an inserted table around its rows, which are inserted rows.
 pub(super) struct InsertedTable {
-    /// A number no other inserted table of the document has, which names the table while
-    /// its address changes.
+    /// A number no other inserted table or row of the document has, which names the table
+    /// while its address changes.
     pub(super) serial: u64,
-    /// The table's XML up to the first block of its first cell, between the last block of
-    /// each cell and the first of the next, in row order, and after the last block of the
-    /// last cell: one piece more than the table has cells.
+    /// The table's XML before its first row, and after its last.
+    pub(super) head: Box<str>,
+    pub(super) tail: Box<str>,
+}
+
+/// The markup of an inserted row around its cells' blocks.
+pub(super) struct InsertedRow {
+    /// A number no other inserted table or row of the document has, which names the row
+    /// while its address changes.
+    pub(super) serial: u64,
+    /// The row it went in after, or `None` when it went in before its template: a row a
+    /// batch inserts after a row goes after those the batch inserted after that same row,
+    /// and before any other.
+    pub(super) after: Option<RowKey>,
+    /// The row's XML up to the first block of its first cell, between the last block of
+    /// each cell and the first of the next, and after the last block of the last cell: one
+    /// piece more than the row has cells.
     pub(super) pieces: Box<[Box<str>]>,
+}
+
+/// What names a row while its address changes: the offset where an original row's element
+/// starts, or an inserted row's serial.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RowKey {
+    Original(usize),
+    Inserted(u64),
+}
+
+impl RowKey {
+    pub(super) fn of(row: &Row) -> Self {
+        match &row.inserted {
+            Some(inserted) => Self::Inserted(inserted.serial),
+            None => Self::Original(row.range.start),
+        }
+    }
 }
 
 /// A block-level content control (`w:sdt`) and the blocks of its content.
@@ -126,8 +156,8 @@ pub(super) struct ContentControl {
     pub(super) content: Container,
 }
 
-/// A table row (`w:tr`) and its cells. A row that an edit inserted, in an inserted table,
-/// has an empty range at the offset where the table is written.
+/// A table row (`w:tr`) and its cells. A row that an edit inserted has an empty range at
+/// the offset where it is written, or where its inserted table is.
 #[derive(Default)]
 pub(super) struct Row {
     /// Byte range of the `w:tr` element in the original main part.
@@ -137,6 +167,11 @@ pub(super) struct Row {
     /// Whether a row-level content control or custom XML element holds the row, which an
     /// edit of the row alone would cut.
     pub(super) wrapped: bool,
+    /// Whether the row's first `w:trPr` marks it as a header row (`w:tblHeader`), which
+    /// Word repeats on every page when it is one of the table's first rows.
+    pub(super) header: bool,
+    /// The row's own markup, when an edit inserted it.
+    pub(super) inserted: Option<Box<InsertedRow>>,
     pub(super) cells: Vec<CellNode>,
 }
 
@@ -146,6 +181,9 @@ pub(super) struct CellNode {
     pub(super) content: Container,
     pub(super) grid: GridPlace,
     pub(super) markup: CellMarkup,
+    /// Whether the cell's `w:vMerge` continues a merge, whether or not a cell above it
+    /// starts at its grid column: a cell put above it would make it join that one.
+    pub(super) continues: bool,
 }
 
 pub(super) struct Paragraph {
@@ -199,6 +237,30 @@ impl Index {
         bindings
     }
 
+    /// The prefixes declared on the way from `outer`, a scope around `scope`, in to it, but
+    /// in the `skipped` scopes next to `outer`; `None` when `outer` is not around `scope`.
+    pub(super) fn declared_inside(
+        &self,
+        scope: usize,
+        outer: usize,
+        skipped: usize,
+    ) -> Option<HashSet<&str>> {
+        let mut chain = Vec::new();
+        let mut current = scope;
+        while current != outer {
+            chain.push(current);
+            current = self.scopes[current].parent?;
+        }
+        let inner = chain.len().checked_sub(skipped)?;
+        Some(
+            chain[..inner]
+                .iter()
+                .flat_map(|&id| self.scopes[id].declared.iter())
+                .map(|(prefix, _)| &**prefix)
+                .collect(),
+        )
+    }
+
     /// The complex fields open where paragraph `id` starts.
     pub(super) fn fields(&self, id: usize) -> FieldState<'_> {
         self.field_states.state(self.paragraphs[id].fields)
@@ -207,7 +269,6 @@ impl Index {
     /// The complex fields open at `offset` of the original main part, between blocks:
     /// those open where the first paragraph at or after it starts, since only paragraphs
     /// hold field characters, or at the end of the part.
-    #[cfg_attr(not(feature = "markdown"), expect(dead_code))]
     pub(super) fn fields_at(&self, offset: usize) -> FieldState<'_> {
         let opened = &self.paragraphs[..self.opened];
         let next = opened.partition_point(|paragraph| paragraph.range.start < offset);
@@ -219,7 +280,6 @@ impl Index {
 
     /// A new scope inside `parent` that declares `declared`, as an inserted block declares
     /// the namespaces its scope lacks.
-    #[cfg_attr(not(feature = "markdown"), expect(dead_code))]
     pub(super) fn add_scope(
         &mut self,
         parent: usize,
@@ -263,14 +323,25 @@ impl Index {
     /// Indexes a main part read from `input`, refusing it as [`Scanner`] does. `hiding`
     /// tells which runs are hidden; their text is left out.
     pub(super) fn build(
+        input: impl BufRead,
+        limits: &Limits,
+        hiding: &Hiding,
+    ) -> Result<Self, IndexError> {
+        Self::build_within(input, limits, hiding, &[])
+    }
+
+    /// Indexes XML read from `input` as [`Index::build`] does, with `bindings` (prefix and
+    /// URI) in scope around it, as [`Scanner::within`] starts.
+    pub(super) fn build_within(
         mut input: impl BufRead,
         limits: &Limits,
         hiding: &Hiding,
+        bindings: &[(String, String)],
     ) -> Result<Self, IndexError> {
         let offset = skip_byte_order_mark(&mut input)? as usize;
         Builder {
             offset,
-            scanner: Scanner::new(input, limits),
+            scanner: Scanner::within(input, limits, bindings),
             frames: Vec::new(),
             partials: Vec::new(),
             body: None,
@@ -361,6 +432,7 @@ pub(super) enum Name {
     GridCol,
     Tr,
     TrPr,
+    TblHeader,
     Tc,
     TcPr,
     GridBefore,
@@ -386,6 +458,7 @@ impl Name {
             "gridCol" => Self::GridCol,
             "tr" => Self::Tr,
             "trPr" => Self::TrPr,
+            "tblHeader" => Self::TblHeader,
             "tc" => Self::Tc,
             "tcPr" => Self::TcPr,
             "gridBefore" => Self::GridBefore,
@@ -408,7 +481,7 @@ struct Opened {
     empty: bool,
     /// Namespaces the element declares, when it declares any.
     declared: Option<Vec<Binding>>,
-    /// `w:val` of a `w:tblStyle`.
+    /// `w:val` of a `w:tblStyle` or a `w:tblHeader`.
     value: Option<String>,
     /// What a property that places cells on the grid says.
     property: Option<Property>,
@@ -499,7 +572,7 @@ impl<R: BufRead> Builder<'_, R> {
                             empty: matches!(scanned.event, Event::Empty(_)),
                             declared: (!scanned.declared.is_empty())
                                 .then(|| scanned.declared.to_vec()),
-                            value: (name == Name::TblStyle)
+                            value: matches!(name, Name::TblStyle | Name::TblHeader)
                                 .then(|| {
                                     scanned.namespaces.attribute(element, scanned.space, "val")
                                 })
@@ -619,6 +692,9 @@ impl<R: BufRead> Builder<'_, R> {
             && let Some(table) = self.tables.last_mut()
         {
             table.hiding = self.hiding.table_style(opened.value.as_deref());
+        }
+        if parent_context == Context::RowProperties && word && opened.name == Name::TblHeader {
+            self.row().header = opened.value.as_deref().is_none_or(styles::on);
         }
         if word
             && let Some(property) = opened.property
@@ -747,7 +823,7 @@ impl<R: BufRead> Builder<'_, R> {
             Completes::Cell => {
                 if let Some(Partial::Container(mut content)) = self.partials.pop() {
                     content.blocks.shrink_to_fit();
-                    let (grid, top) = self.grid().end_cell();
+                    let (grid, continues, top) = self.grid().end_cell();
                     if let Some((row, cell)) = top
                         && let Some(top) = self
                             .table_of_row()
@@ -762,6 +838,7 @@ impl<R: BufRead> Builder<'_, R> {
                         content,
                         grid,
                         markup,
+                        continues,
                     });
                 }
             }

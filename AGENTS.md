@@ -36,7 +36,8 @@ Load the skill before the matching action:
 | `src/document/edit.rs`, `edit/read.rs` | the editing core: a paragraph read or edited through its tree with the checks every kind of edit shares, and the journal a batch undoes (`edit.rs`); reading paragraphs for edits, one at a time, a cell's in one pass, and a batch's fills' ahead a window at a time, in the order of its fills (`read.rs`) |
 | `src/document/delete.rs` | deleting a block whole: what keeps a block from going (a range it cuts, a comment, a move, a section break, the paragraph a container ends with), read from the block's streamed bytes, and the block put back on undo ([ADR 0006](docs/adr/0006-blocks-deleted-whole.md)) |
 | `src/document/insert.rs`, `insert/fragment.rs` | inserting blocks written from Markdown, behind the `markdown` feature: where they go and what keeps them out (`insert.rs`), and the blocks written in the document's styles, read back by the index and turned into inserted blocks (`fragment.rs`) ([ADR 0007](docs/adr/0007-blocks-inserted-from-markdown.md)) |
-| `src/document/inserted.rs` | inserted blocks in the outline: written at their offset when saving, and measured |
+| `src/document/inserted.rs` | inserted blocks and rows in the outline: written at their offset when saving, and measured |
+| `src/document/row.rs`, `src/document/row/` | rows inserted and deleted: the template read from the row's streamed bytes (`template.rs`), the copy without what belongs to the template alone (`copy.rs`), where a new row goes and its read-back (`insert.rs`), a row taken out whole (`delete.rs`), and the vertical merges and header rows both keep (`merge.rs`) ([ADR 0012](docs/adr/0012-rows-inserted-and-deleted.md)) |
 | `src/document/parts.rs` | parts other than the main part, read and replaced, added or removed whole; the running sums the limits on parts are checked against (`Held`) and the names added parts are held under (`added_names`), both kept as parts are written, removed and undone ([ADR 0013](docs/adr/0013-picture-ids-kept-in-a-batch.md)) |
 | `src/document/part_xml.rs`, `relationships.rs`, `content_types.rs` | the relationships and content types parts, read for their children and changed by splicing one element in or one value over; a batch reads the main part's relationships and the content types part once, keeps them in its journal and splices each later addition into the bytes the document holds ([ADR 0011](docs/adr/0011-relationships-added-in-place.md), [ADR 0013](docs/adr/0013-picture-ids-kept-in-a-batch.md)) |
 | `src/document/picture.rs`, `src/document/picture/` | pictures: `Picture`, insertion after a fragment (`drawing.rs`: the run split and the drawing), finding a block's pictures as a reader sees them (`locate.rs`), replacing a picture's file (`replace.rs`); the names a new picture takes, which a batch keeps and follows (`ids.rs`) |
@@ -46,9 +47,9 @@ Load the skill before the matching action:
 | `src/document/extract.rs`, `extract/lines.rs` | text extraction without opening a document: the package checked as opening checks it and the main part walked once with the index's classification, paragraph reader and row reader (`extract.rs`), and the text written as it is read, tables as Markdown rows cell by cell (`lines.rs`) ([ADR 0009](docs/adr/0009-streaming-text-extraction.md)) |
 | `src/document/names.rs` | interned element and attribute names, and the rules both readings of a paragraph share: what hides text, how a field character moves between code and result; the fields open where each paragraph starts, stored as a tree |
 | `src/document/address.rs` | the address grammar `p1`, `t1.r2`, `t1.r2.c3`, `sdt1.p2` |
-| `src/document/blocks.rs` | the lazy outline with rows before their cells, what an address points at, the container an edit changes, the refusal of rows and cells as whole blocks, block text, search |
+| `src/document/blocks.rs` | the lazy outline with rows before their cells, what an address points at, the container an edit changes, the refusal of a row or cell where whole blocks are taken or added, block text, search |
 | `src/document/search.rs` | how a fragment is matched, the same for `find`, `replace_text` and `format_text`: the only occurrence in a block, overlapping occurrences, a carriage return as a line feed |
-| `src/document/batch.rs`, `batch/anchor.rs` | revisions and atomic batches of edits; a block of the base revision found again after a deletion or an insertion |
+| `src/document/batch.rs`, `batch/anchor.rs` | revisions and atomic batches of edits; a block or row of the base revision found again after a deletion or an insertion |
 | `src/document/styles.rs` | which styles hide text, read from `styles.xml`, and the rule for a run that both readers share; only a style that answers otherwise than an id naming no style is kept, with its `w:basedOn` chain resolved when the part ends, and the part is read again, up to the last of them, for styles that set nothing when the default style of their kind sets something; a part naming more ids than fit in 32 bits is refused as too large; once the main part is indexed, the names of the paragraph styles that paragraphs name and of the default (`read_names`) |
 | `src/document/block_style.rs` | the style each paragraph of the outline reports: `BlockStyle`, the ids paragraphs name, stored once and kept by each paragraph in two bytes (`StyleIds`), with a main part naming more than fit in 32 bits refused as too large and an edit that would name one more refused, and the names of the paragraph styles that paragraphs name and of the default, learned too from the edits that name another (`StyleNames`) ([ADR 0014](docs/adr/0014-styles-in-the-outline.md)) |
 | `src/document/paragraph.rs` | one paragraph as a tree: parse with inherited namespaces, text items, write back |
@@ -59,10 +60,10 @@ Load the skill before the matching action:
 | `src/document/builtin_styles.rs` | the catalogue of Word's built-in paragraph styles: names, usual ids and docxee's own definitions, for setting a style and for writing new documents |
 | `src/markdown.rs`, `src/markdown/` | new documents from Markdown, behind the `markdown` feature: `Document::from_markdown` and the length limit; the writer that streams parser events into the main part (`writer.rs`), runs and their look (`run.rs`), tables row by row (`table.rs`), and the parts around the main part (`package.rs`) ([ADR 0005](docs/adr/0005-markdown-written-as-it-is-parsed.md)) |
 | `src/error.rs`, `src/limits.rs` | public error types with their codes, and limits |
-| `tests/editing/` | round trips, replacement, filling empty blocks (`fill.rs`), formatting (`format.rs`), paragraph styles (`styles.rs`) and the style the outline reports (`block_styles.rs`, held to an independent reading of the fixtures and the corpus), block structure, hidden text, content between a fragment's ends (`inline.rs`), pictures (`pictures.rs`, and what a picture edit must leave alone in `picture_edges.rs`), deleted blocks (`delete.rs`), new documents from Markdown (`markdown.rs`), inserted blocks (`insert.rs`), rows and the grid of cells (`tables.rs`), extracted text (`extract.rs`, held to what opening reads by `extract/expected.rs` over fixtures, the corpus and `extract/generated.rs`); `compare.rs` compares packages part by part |
-| `tests/hostile/` | under an allocation cap: ZIP bombs, deep nesting, DTDs, a large document, a large deleted block, a long vertical merge, a million styles and the names of those in use, and large fills (`main.rs`), archives (`container.rs`), markup (`markup.rs`) and relationships (`relationships.rs`) that two readers could read differently, pictures that declare vast sizes or hide in large blocks (`pictures.rs`), Markdown that would outgrow its text, written or inserted (`markdown.rs`), and extraction refusing what opening refuses and writing large documents, rows and nesting in constant memory (`extract.rs`) |
-| `fuzz/` | fuzz targets for cargo-fuzz, a crate and workspace of its own that the package leaves out: arbitrary bytes opened, their first paragraphs edited and their first empty blocks filled (`open_bytes`), the same for an arbitrary main part in a valid package (`open_main_part`), edits, fills and batches of the fixtures (`edits`) and Markdown (`markdown`); the checks they share, of a reading, a save and an edit (`src/lib.rs`) and corpora seeded from the fixtures (`seed.sh`) ([README](fuzz/README.md)) |
-| `examples/measure.rs` | time and heap of each operation, extraction included, and of writing and inserting Markdown with the feature on ([docs/performance.md](docs/performance.md)) |
+| `tests/editing/` | round trips, replacement, filling empty blocks (`fill.rs`), formatting (`format.rs`), paragraph styles (`styles.rs`) and the style the outline reports (`block_styles.rs`, held to an independent reading of the fixtures and the corpus), block structure, hidden text, content between a fragment's ends (`inline.rs`), pictures (`pictures.rs`, and what a picture edit must leave alone in `picture_edges.rs`), deleted blocks (`delete.rs`), new documents from Markdown (`markdown.rs`), inserted blocks (`insert.rs`), rows and the grid of cells (`tables.rs`), rows inserted and deleted (`rows.rs`), extracted text (`extract.rs`, held to what opening reads by `extract/expected.rs` over fixtures, the corpus and `extract/generated.rs`); `compare.rs` compares packages part by part |
+| `tests/hostile/` | under an allocation cap: ZIP bombs, deep nesting, DTDs, a large document, a large deleted block, a long vertical merge, a million styles and the names of those in use, and large fills (`main.rs`), archives (`container.rs`), markup (`markup.rs`) and relationships (`relationships.rs`) that two readers could read differently, pictures that declare vast sizes or hide in large blocks (`pictures.rs`), rows of a hundred thousand cells copied under Word's namespaces, a name its cells share declared once and declarations that would multiply refused, thousands of new rows in a batch and rows deep in a very large merged table (`rows.rs`), Markdown that would outgrow its text, written or inserted (`markdown.rs`), and extraction refusing what opening refuses and writing large documents, rows and nesting in constant memory (`extract.rs`) |
+| `fuzz/` | fuzz targets for cargo-fuzz, a crate and workspace of its own that the package leaves out: arbitrary bytes opened, their first paragraphs edited, a row inserted and deleted and their first empty blocks filled (`open_bytes`), the same for an arbitrary main part in a valid package (`open_main_part`), edits, fills and batches of the fixtures (`edits`) and Markdown (`markdown`); the checks they share, of a reading, a save and an edit (`src/lib.rs`) and corpora seeded from the fixtures (`seed.sh`) ([README](fuzz/README.md)) |
+| `examples/measure.rs` | time and heap of each operation, extraction and rows inserted and deleted included, and of writing and inserting Markdown with the feature on ([docs/performance.md](docs/performance.md)) |
 | `tests/fixtures/` | fixtures and how they were made ([README](tests/fixtures/README.md)); they ship in the package with the tests and examples |
 | `CHANGELOG.md` | what each release changes for users |
 | `docs/adr/` | why a decision was taken and what was rejected |
@@ -103,13 +104,13 @@ Load the skill before the matching action:
 6. **A refused edit changes nothing, and a refused batch neither.** A paragraph edit goes
    through `Document::edit_paragraph`, which writes nothing until every check passed; the
    tree is discarded on refusal. A batch records what each edit overwrote or deleted,
-   paragraphs, parts and blocks, deleted or inserted, alike, and undoes it, latest first, when a later edit is refused; a public edit
-   method is a batch of one (`Document::run_alone`). A relationships part is recorded when
-   the batch first writes it whole; relationships the batch adds after that are spliced
-   into it and need no record of their own
-   ([ADR 0011](docs/adr/0011-relationships-added-in-place.md)). The revision moves only when the
-   whole edit or batch applied. What the core leaves to each kind of edit is listed in
-   [ADR 0004](docs/adr/0004-one-editing-core.md).
+   paragraphs, parts, blocks and rows, deleted or inserted, alike, and undoes it, latest
+   first, when a later edit is refused; a public edit method is a batch of one
+   (`Document::run_alone`). A relationships part is recorded when the batch first writes it
+   whole; relationships the batch adds after that are spliced into it and need no record of
+   their own ([ADR 0011](docs/adr/0011-relationships-added-in-place.md)). The revision moves
+   only when the whole edit or batch applied. What the core leaves to each kind of edit is
+   listed in [ADR 0004](docs/adr/0004-one-editing-core.md).
 7. **The serializer writes tab, line feed and carriage return in attributes, and carriage
    return in text, as character references.** Written literally, a parser reads spaces.
 8. **Hidden text stays hidden.** Runs hidden by `w:vanish` or `w:specVanish`, their
@@ -188,8 +189,8 @@ Load the skill before the matching action:
     or a cell ending with a table. The block's markup is read from its streamed bytes in
     constant memory. In a batch every address names a block of the base revision, found
     again by where its element starts in the original part
-    ([ADR 0006](docs/adr/0006-blocks-deleted-whole.md)). `tests/editing/delete.rs` holds
-    the cases.
+    ([ADR 0006](docs/adr/0006-blocks-deleted-whole.md)). A row goes under the same
+    refusals and those of rule 20. `tests/editing/delete.rs` holds the cases.
 16. **An insertion adds its blocks at one place and changes no other byte.** The saved
     main part is the original with the new blocks written where they stand; the blocks
     are read back by the index's own pass before anything of them reaches the document,
@@ -207,7 +208,8 @@ Load the skill before the matching action:
     `w:tcPr` by namespace, one step per cell: a continuation joins the cell starting at
     its grid column in the row above, as Word joins it. A row is a block of the outline
     that holds no blocks of its own: edits of text and paragraphs take its cells'
-    paragraphs, and edits of whole blocks refuse it (`row_block`)
+    paragraphs, `delete_block` takes it whole (rule 20), and `insert_markdown` refuses it
+    (`row_block`)
     ([ADR 0008](docs/adr/0008-table-structure.md)). `tests/editing/tables.rs` and the long
     vertical merge in `tests/hostile/main.rs` hold the cases.
 18. **Extracted text is what opening reads, and extraction refuses what opening
@@ -256,6 +258,29 @@ Load the skill before the matching action:
     ([ADR 0010](docs/adr/0010-filling-empty-blocks.md)). `tests/editing/fill.rs` holds the
     cases, and `tests/hostile/main.rs` large cells and batches of fills, shuffled ones
     included.
+20. **A new row is an empty copy of its template, and a row edit keeps the table's merges.**
+    A new row takes the template's row, cell and first paragraph properties and one empty
+    paragraph per cell, and leaves out the attributes of `w:tr`, `w:tc` and `w:p` (ids such
+    as `w14:paraId`), tracked changes, a section break, `w:cnfStyle`, `mc:AlternateContent`,
+    `w:hMerge` and the template's `w:vMerge`; the rest of the properties is copied as
+    written, streamed into one string without a tree or the bindings in scope, so a copy
+    costs what the row's bytes and cells cost. Each prefix keeps its meaning, the default
+    namespace included, edited paragraph or not: a namespace the row binds for its cells is
+    declared once on the new `w:tr`, all a copy declares is held to the row's bytes, and
+    markup compatibility's attributes on an element the copy leaves out are refused
+    (`malformed_block`). It is written where the template ends or starts, so where it lands
+    depends only on its address and position, and a table's rows keep the order of their
+    offsets.
+    A new cell continues a merge only where the merge runs from the row above into the
+    row below; an insertion or deletion that would cut, end or join a merge otherwise is
+    refused (`vertical_merge`), and so is a row held by a row-level content control or
+    custom XML (`wrapped_row`) and the only row of a table (`required_block`). A new row
+    repeats as a header only when the row below it and every row above do. The row is
+    read back by the index's own pass before it reaches the document. It holds nothing
+    but properties and empty paragraphs, so an edit that refuses content it does not know
+    has nothing in it to refuse; a continuation is told by `Block::grid`, not by its
+    bytes ([ADR 0012](docs/adr/0012-rows-inserted-and-deleted.md)).
+    `tests/editing/rows.rs` and `tests/hostile/rows.rs` hold the cases.
 
 ## Rules for changes
 

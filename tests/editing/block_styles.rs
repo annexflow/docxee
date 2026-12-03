@@ -473,6 +473,60 @@ fn inserted_blocks_report_the_styles_they_were_written_in() {
     assert_reopens_alike(&document);
 }
 
+/// A new row's paragraphs report the style of the first paragraph of each of their
+/// template's cells, as the template has it when the row is copied, alone or in a batch;
+/// a refused batch takes the row out again.
+#[test]
+fn a_new_row_reports_the_styles_its_template_names() {
+    use docxee::Position;
+
+    let mut document = Document::open(fixture::word_like()).expect("opens");
+    let first = reported("Heading1", Some("heading 1"), Some(heading(1)));
+    let normal = reported("Normal", Some("Normal"), Some(ParagraphStyle::Normal));
+    let quote = reported("Quote", Some("Quote"), Some(ParagraphStyle::Quote));
+    document
+        .set_paragraph_style(&parse("t1.r2.c1"), heading(1))
+        .expect("adds the heading");
+    let row = document
+        .insert_row(&parse("t1.r2"), Position::After)
+        .expect("inserts");
+    assert_eq!(row, parse("t1.r3"));
+    assert_eq!(style(&document, "t1.r3.c1.p1"), first);
+    assert_eq!(style(&document, "t1.r3.c2.p1"), normal);
+    assert_reopens_alike(&document);
+
+    let base = document.revision();
+    let before = outline(&document);
+    let refused = document.apply(
+        base,
+        &[
+            Edit::set_paragraph_style(parse("t1.r3.c2"), ParagraphStyle::Quote),
+            Edit::insert_row(parse("t1.r3"), Position::Before),
+            Edit::set_paragraph_style(parse("t1"), heading(4)),
+        ],
+    );
+    assert!(refused.is_err());
+    assert_eq!(outline(&document), before);
+    document
+        .apply(
+            base,
+            &[
+                Edit::set_paragraph_style(parse("t1.r3.c2"), ParagraphStyle::Quote),
+                Edit::insert_row(parse("t1.r3"), Position::Before),
+            ],
+        )
+        .expect("applies");
+    for (address, expected) in [
+        ("t1.r3.c1.p1", &first),
+        ("t1.r3.c2.p1", &quote),
+        ("t1.r4.c1.p1", &first),
+        ("t1.r4.c2.p1", &quote),
+    ] {
+        assert_eq!(&style(&document, address), expected, "{address}");
+    }
+    assert_reopens_alike(&document);
+}
+
 /// Every paragraph of every fixture and corpus document reports the style its markup
 /// names, read here with another parser: the `w:val` of the first `w:pStyle` of a `w:pPr`
 /// that is the paragraph's first child, when the styles part has a paragraph style of

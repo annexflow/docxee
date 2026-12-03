@@ -25,8 +25,9 @@ Four things constrain how the outline reports a style:
   tree. They must agree on which `w:pStyle` counts, as they agree on text (rule 4 of
   `AGENTS.md`).
 - **Edits.** `set_paragraph_style` changes styles and may add one to the styles part,
-  `insert_markdown` writes headings, any paragraph edit rewrites the paragraph, and a
-  refused batch undoes all of it.
+  `insert_markdown` writes headings, `insert_row` copies the paragraph properties of its
+  template, any paragraph edit rewrites the paragraph, and a refused batch undoes all of
+  it.
 
 ## Options considered
 
@@ -135,8 +136,10 @@ two spare bytes, and resolve it when a caller asks.
   writes it (`StyleNames::learn`), since the reading on open passed over styles that no
   paragraph named. Edits only add styles, so a record stays true. An undone batch leaves
   the record of a definition it added, which nothing reaches: no paragraph named the id,
-  and the same style always gets the same free id. Inserted blocks, read by an index of
-  their own, bring their ids into the document's list.
+  and the same style always gets the same free id. Inserted blocks and new rows, each
+  read back by an index of its own, bring their ids into the document's list. A new row's
+  paragraphs name what its template's first paragraphs name, so their names are recorded
+  already.
 
 List membership (`w:numPr`) is left for later. Whether a paragraph is a list item depends
 on numbering properties that the paragraph style or its bases can carry, on a numbering

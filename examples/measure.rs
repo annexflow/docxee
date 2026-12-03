@@ -9,20 +9,22 @@
 //! For every phase it prints the wall time, the peak heap above what was held when the
 //! phase started, and the heap the phase leaves held. Before opening the document, it
 //! extracts its text without opening it, into a string (`extract`) and into a writer that
-//! discards it (`to sink`), which is the pass alone. Synthetic documents carry a
-//! 16 MiB incompressible image part next to the main part, as scanned contracts do, and
-//! blanks to fill: an empty paragraph near the end and two empty cells in every table.
-//! With the `markdown` feature it also writes new documents from Markdown as long as the
-//! default limit allows, inserts the same texts into a document, and applies batches of
-//! insertions that each add a link. Last, it applies batches of pictures, one in each
-//! paragraph of a document of short paragraphs.
+//! discards it (`to sink`), which is the pass alone. After saving, it edits the rows of the
+//! last table, where a row edit reads the most of the part: one row inserted, one deleted,
+//! and a batch of a thousand copies of a row of the original part, and saves again.
+//! Then it copies a row of 100,000 empty cells, under a root that declares as many
+//! namespaces as Word's, twice, and saves.
+//! Synthetic documents carry a 16 MiB incompressible image part next to the main part, as
+//! scanned contracts do, and blanks to fill: an empty paragraph near the end and two empty
+//! cells in every table. With the `markdown` feature it also writes new documents from
+//! Markdown as long as the default limit allows, inserts the same texts into a document,
+//! and applies batches of insertions that each add a link. Last, it applies batches of
+//! pictures, one in each paragraph of a document of short paragraphs.
 
 use std::io::{self, Cursor, Write};
 use std::time::Instant;
 
-#[cfg(feature = "markdown")]
-use docxee::Position;
-use docxee::{BlockKind, Document, Edit, Limits, Picture};
+use docxee::{Address, BlockKind, Document, Edit, Limits, Picture, Position};
 use peak_alloc::PeakAlloc;
 use zip::write::SimpleFileOptions;
 
@@ -39,6 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let bytes = synthetic(paragraphs, 16 << 20);
                 measure(&format!("synthetic, {paragraphs} paragraphs"), bytes)?;
             }
+            wide_row()?;
             #[cfg(feature = "markdown")]
             markdown()?;
             pictures()?;
@@ -152,6 +155,67 @@ fn measure(name: &str, bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>>
     }
     let saved = phase("save", || document.save())?;
     drop(saved);
+
+    let last_table = document
+        .blocks()
+        .filter(|block| block.kind() == BlockKind::Table)
+        .last()
+        .map(|block| block.address().clone());
+    if let Some(table) = last_table {
+        let row = |number: usize| -> Result<Address, docxee::ParseAddressError> {
+            format!("{table}.r{number}").parse()
+        };
+        let (second, first) = (row(2)?, row(1)?);
+        phase("row+", || document.insert_row(&second, Position::After))?;
+        phase("row-", || document.delete_block(&first))?;
+        // Each copies the row that was second, from the part.
+        let edits: Vec<Edit> = (0..1_000)
+            .map(|_| Edit::insert_row(first.clone(), Position::After))
+            .collect();
+        let base = document.revision();
+        phase("rows x1000", || document.apply(base, &edits))?;
+        let saved = phase("save rows", || document.save())?;
+        drop(saved);
+    }
+    Ok(())
+}
+
+/// Copies a row of 100,000 empty cells twice, the second time from the properties the
+/// first kept, under a root that declares as many namespaces as Word's, and saves: cells
+/// with empty properties, and cells with nothing but an empty paragraph, which cost the
+/// most for their bytes.
+fn wide_row() -> Result<(), Box<dyn std::error::Error>> {
+    let mut root = String::from(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#,
+    );
+    for index in 0..32 {
+        root.push_str(&format!(
+            r#" xmlns:ns{index}="http://schemas.microsoft.com/office/word/2026/wordml/{index}""#
+        ));
+    }
+    for cell in [
+        "<w:tc><w:tcPr/><w:p><w:pPr/></w:p></w:tc>",
+        "<w:tc><w:p/></w:tc>",
+    ] {
+        let row = format!("<w:tr>{}</w:tr>", cell.repeat(100_000));
+        let main = format!("{root}><w:body><w:tbl>{row}</w:tbl><w:p/></w:body></w:document>");
+        println!(
+            "\nwide row, 100,000 cells {cell}: row {:.1} MiB, main part {:.1} MiB",
+            row.len() as f64 / MIB,
+            main.len() as f64 / MIB
+        );
+        let bytes = package(&main, &[]);
+        drop((main, row));
+        header();
+        let mut document = phase("open", || Document::open(bytes.as_slice()))?;
+        let first: Address = "t1.r1".parse()?;
+        phase("row+", || document.insert_row(&first, Position::After))?;
+        phase("row+ again", || {
+            document.insert_row(&first, Position::After)
+        })?;
+        let saved = phase("save", || document.save())?;
+        drop(saved);
+    }
     Ok(())
 }
 

@@ -79,13 +79,16 @@ impl PictureIds {
                     );
                 }
                 Overwritten::Block(deleted) => self.follow_deletion(deleted.edited()),
+                Overwritten::RowDeleted(deleted) => self.follow_deletion(deleted.edited()),
+                // A new row's paragraphs are followed below, as inserted blocks' are.
+                Overwritten::RowInserted(_) => {}
                 // Inserted paragraphs are followed below.
                 #[cfg(feature = "markdown")]
                 Overwritten::Inserted(_) => {}
             }
         }
-        // Blocks inserted since add paragraphs after those the index had, and they count
-        // as edited paragraphs do.
+        // Blocks and rows inserted since add paragraphs after those the index had, and they
+        // count as edited paragraphs do.
         if let Some(drawings) = &self.drawings {
             let (known, now) = (drawings.known, document.index.paragraphs.len());
             for id in known..now {
@@ -612,12 +615,17 @@ mod tests {
     /// Four paragraphs of text and a header whose drawing has id 40; the main part has
     /// no relationship but the header's.
     fn document() -> Document {
-        let header = format!(
-            r#"<w:hdr xmlns:w="{W}" {NAMESPACES}><w:p><w:r><w:drawing><wp:inline><wp:docPr id="40" name="Logo"/></wp:inline></w:drawing></w:r></w:p></w:hdr>"#
-        );
         let body: String = (1..=4)
             .map(|index| format!("<w:p><w:r><w:t>Figure {index}.</w:t></w:r></w:p>"))
             .collect();
+        with_body(&body)
+    }
+
+    /// A document whose main part holds `body`, beside the header of [`document`].
+    fn with_body(body: &str) -> Document {
+        let header = format!(
+            r#"<w:hdr xmlns:w="{W}" {NAMESPACES}><w:p><w:r><w:drawing><wp:inline><wp:docPr id="40" name="Logo"/></wp:inline></w:drawing></w:r></w:p></w:hdr>"#
+        );
         let parts = [
             (
                 "[Content_Types].xml",
@@ -833,5 +841,32 @@ mod tests {
             free(&document, &mut journal),
             ("word/media/image6.png".to_owned(), "rId2".to_owned(), 41)
         );
+    }
+
+    /// A row deleted whole drops the drawing ids of the paragraphs the batch edited in it,
+    /// as a deleted block does: deleting the row whose paragraph holds the largest frees it.
+    #[test]
+    fn a_deleted_row_frees_the_drawing_ids_of_its_edited_paragraphs() {
+        let row = |index: usize| {
+            format!("<w:tr><w:tc><w:p><w:r><w:t>Figure {index}.</w:t></w:r></w:p></w:tc></w:tr>")
+        };
+        let mut document = with_body(&format!(
+            "<w:tbl>{}{}</w:tbl><w:p><w:r><w:t>Figure 3.</w:t></w:r></w:p>",
+            row(1),
+            row(2)
+        ));
+        let mut journal = Journal::new();
+        let picture = Picture::new(include_bytes!(
+            "../../../tests/fixtures/word-like/word/media/image1.png"
+        ));
+        document
+            .insert_picture_recorded(&at("t1.r2.c1.p1"), "Figure 2.", &picture, &mut journal)
+            .expect("inserts");
+        assert_eq!(assert_followed(&document, &mut journal).2, 42);
+        document
+            .delete_recorded(&at("t1.r2"), &mut journal)
+            .expect("deletes the row");
+        assert_eq!(kept(&document, &mut journal), [true, true, false]);
+        assert_eq!(assert_followed(&document, &mut journal).2, 41);
     }
 }

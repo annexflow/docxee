@@ -231,7 +231,19 @@ fn escape_text(text: &str, out: &mut String) {
 
 /// Escapes an attribute value for a double-quoted attribute.
 pub(crate) fn escape_attribute(value: &str, out: &mut String) {
-    escape(value, out, |c| match c {
+    escape(value, out, attribute_escape);
+}
+
+/// How many bytes [`escape_attribute`] writes for `value`.
+pub(crate) fn escaped_attribute_len(value: &str) -> usize {
+    value
+        .chars()
+        .map(|c| attribute_escape(c).map_or(c.len_utf8(), str::len))
+        .sum()
+}
+
+fn attribute_escape(c: char) -> Option<&'static str> {
+    match c {
         '&' => Some("&amp;"),
         '<' => Some("&lt;"),
         '"' => Some("&quot;"),
@@ -239,7 +251,7 @@ pub(crate) fn escape_attribute(value: &str, out: &mut String) {
         '\n' => Some("&#10;"),
         '\r' => Some("&#13;"),
         _ => None,
-    });
+    }
 }
 
 /// Copies `text` to `out` in runs, replacing the characters `escaped` maps.

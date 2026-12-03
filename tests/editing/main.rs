@@ -21,5 +21,6 @@ mod picture_edges;
 mod pictures;
 mod replace;
 mod roundtrip;
+mod rows;
 mod styles;
 mod tables;

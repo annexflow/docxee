@@ -198,10 +198,10 @@ impl StyleIds {
     }
 
     /// The positions in this list of the ids of `other`, by their position there, the ids
-    /// this list lacks added: for the blocks an insertion reads in an index of their own.
+    /// this list lacks added: for the blocks an insertion reads in an index of their own,
+    /// and the paragraphs of a new row.
     /// `None` when they do not all fit in [`MOST_IDS`]; those added before stay, as an id
     /// that no paragraph names stays.
-    #[cfg_attr(not(feature = "markdown"), expect(dead_code))]
     pub(super) fn adopt(&mut self, other: &Self) -> Option<Vec<usize>> {
         let mut positions = Vec::with_capacity(other.ids.len() + 1);
         positions.push(0);

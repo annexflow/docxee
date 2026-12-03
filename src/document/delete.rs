@@ -16,23 +16,28 @@ use crate::xml::{ScanError, Scanner};
 use crate::{Boundary, EditError, Limits};
 
 impl Document {
-    /// Deletes the block at `address`: a paragraph, a table or a block-level content
-    /// control, with everything inside it.
+    /// Deletes the block at `address`: a paragraph, a table, a table row or a block-level
+    /// content control, with everything inside it.
     ///
     /// The block's bytes are left out of the saved main part and nothing else changes:
     /// what the block referred to, such as pictures, notes and their relationships, stays
-    /// in the package, where readers ignore it. The blocks after it in its container are
-    /// numbered anew, as after any edit that removes a block.
+    /// in the package, where readers ignore it. The blocks after it in its container, or
+    /// the rows after it in its table, are numbered anew, as after any edit that removes a
+    /// block. A row that continues a vertical merge leaves the merge one row shorter.
     ///
     /// The deletion is refused, and the document left as it was, when:
     ///
-    /// - the address names a table row or cell ([`EditError::RowBlock`],
-    ///   [`EditError::CellBlock`]);
+    /// - the address names a table cell ([`EditError::CellBlock`]);
     /// - the block ends its container, and the container cannot do without it
     ///   ([`EditError::RequiredBlock`]): the body, a table cell or a content control would
     ///   be left empty, or the body or a cell would end with a table, where Word keeps a
     ///   paragraph. A content control that ends the body or a cell ends it with its own
-    ///   last block;
+    ///   last block. The only row of a table is refused too: the table is deleted instead;
+    /// - the row is held by a row-level content control or custom XML element
+    ///   ([`EditError::WrappedRow`]), as a repeating section is;
+    /// - the row holds the cell a vertical merge starts at while the row below continues
+    ///   it, or the row below has a cell that would join a cell of the row above
+    ///   ([`EditError::VerticalMerge`]);
     /// - the block holds a section break ([`EditError::SectionBreak`]);
     /// - the block holds one end of a bookmark, a permission range or a complex field
     ///   whose other end lies outside it, a comment's range or anchor, or a tracked move
@@ -59,6 +64,9 @@ impl Document {
         let no_such_block = || EditError::NoSuchBlock {
             address: address.clone(),
         };
+        if let Some(Step::Row(_)) = address.steps().last() {
+            return self.delete_row_recorded(address, journal);
+        }
         self.refuse_row_or_cell(address)?;
         let (parent, step) = address.split_last().ok_or_else(no_such_block)?;
         let container = self
@@ -87,23 +95,7 @@ impl Document {
         } else {
             self.check_markup(address, &range, block.scope(&self.index.paragraphs))?;
             let inserted = self.inserted_within(block);
-            // Edits and deletions inside the block go with it, so that no two ranges the
-            // save splices overlap.
-            let paragraphs = &self.index.paragraphs[..self.index.opened];
-            let first = paragraphs.partition_point(|paragraph| paragraph.range.start < range.start);
-            let end = paragraphs.partition_point(|paragraph| paragraph.range.start < range.end);
-            let mut edits = self.edits.split_off(&first);
-            self.edits.append(&mut edits.split_off(&end));
-            let mut removed = self.removed.split_off(&range.start);
-            self.removed.append(&mut removed.split_off(&range.end));
-            let kept: usize = range.len()
-                - removed
-                    .iter()
-                    .map(|(start, end)| end - start)
-                    .sum::<usize>();
-            let edited: usize = edits.values().map(String::len).sum();
-            let replaced: usize = edits.keys().map(|&id| paragraphs[id].range.len()).sum();
-            (edits, removed, kept + edited - replaced + inserted)
+            self.cut_out(&range, inserted)
         };
 
         let node = self
@@ -127,6 +119,32 @@ impl Document {
         }));
         self.main_size -= written as u64;
         Ok(())
+    }
+
+    /// Takes the edits of paragraphs and the deletions inside `range` of the original main
+    /// part out of the document, as they go with the block or row deleted there, so that no
+    /// two ranges the save splices overlap. Returns them, and the bytes the save no longer
+    /// writes, given the bytes of the blocks and rows inserted inside the range.
+    pub(super) fn cut_out(
+        &mut self,
+        range: &Range<usize>,
+        inserted: usize,
+    ) -> (BTreeMap<usize, String>, BTreeMap<usize, usize>, usize) {
+        let paragraphs = &self.index.paragraphs[..self.index.opened];
+        let first = paragraphs.partition_point(|paragraph| paragraph.range.start < range.start);
+        let end = paragraphs.partition_point(|paragraph| paragraph.range.start < range.end);
+        let mut edits = self.edits.split_off(&first);
+        self.edits.append(&mut edits.split_off(&end));
+        let mut removed = self.removed.split_off(&range.start);
+        self.removed.append(&mut removed.split_off(&range.end));
+        let kept: usize = range.len()
+            - removed
+                .iter()
+                .map(|(start, end)| end - start)
+                .sum::<usize>();
+        let edited: usize = edits.values().map(String::len).sum();
+        let replaced: usize = edits.keys().map(|&id| paragraphs[id].range.len()).sum();
+        (edits, removed, kept + edited - replaced + inserted)
     }
 
     /// Whether the container at `address` must end with a paragraph, as Word puts one after
@@ -176,13 +194,13 @@ impl Document {
         self.main_size = main_size;
     }
 
-    /// Refuses the deletion of the block at `address`, whose element takes up `range` of
-    /// the original main part in namespace scope `scope`, when the block holds a section
-    /// break or one end of a structure that goes on outside it.
+    /// Refuses the deletion of the block or row at `address`, whose element takes up
+    /// `range` of the original main part in namespace scope `scope`, when it holds a
+    /// section break or one end of a structure that goes on outside it.
     ///
     /// The original bytes are read: edits never add or remove the markup looked for, and
     /// a block deleted inside this one passed the same check on its own.
-    fn check_markup(
+    pub(super) fn check_markup(
         &self,
         address: &Address,
         range: &Range<usize>,
@@ -413,6 +431,7 @@ pub(in crate::document) mod tests {
 
     use super::*;
     use crate::Package;
+    use crate::document::inserted::Position;
 
     /// A package whose main part has `body`, and no other part than the two that name it.
     pub(in crate::document) fn docx(body: &str) -> Vec<u8> {
@@ -481,6 +500,58 @@ pub(in crate::document) mod tests {
         document
             .delete_recorded(&at("t1"), &mut journal)
             .expect("deletes the table");
+        assert_eq!(document.main_size, written(&document));
+        document.undo(journal);
+        assert_eq!(document.main_size, written(&document));
+        assert_eq!(
+            document.save().expect("saves"),
+            document.package().save().expect("saves")
+        );
+    }
+
+    /// The same through rows inserted and deleted: an inserted row, one copied from it,
+    /// an original row holding an edit and an inserted paragraph, and the inserted row
+    /// deleted again.
+    #[test]
+    fn the_main_part_size_follows_rows_inserted_and_deleted() {
+        let original = docx(concat!(
+            r#"<w:tbl><w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="900"/></w:tcPr>"#,
+            r#"<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t>a</w:t></w:r></w:p></w:tc></w:tr>"#,
+            "<w:tr><w:tc><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc></w:tr>",
+            "<w:tr><w:tc><w:p><w:r><w:t>c</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/>"
+        ));
+        let mut document = Document::open(original).expect("opens");
+        let written = |document: &Document| {
+            let saved = Package::open(document.save().expect("saves")).expect("reopens");
+            let main = saved
+                .read_part(document.main_part_name())
+                .expect("a main part");
+            main.len() as u64
+        };
+        let at = |text: &str| -> Address { text.parse().expect("an address") };
+        let mut journal = Journal::new();
+        document
+            .insert_row_recorded(&at("t1.r1"), Position::After, &mut journal)
+            .expect("inserts a copy of the first row");
+        assert_eq!(document.main_size, written(&document));
+        document
+            .insert_row_recorded(&at("t1.r2"), Position::Before, &mut journal)
+            .expect("inserts a copy of the inserted row");
+        assert_eq!(document.main_size, written(&document));
+        document
+            .replace_recorded(&at("t1.r5.c1.p1"), "c", "cc", &mut journal)
+            .expect("replaces in the last row");
+        #[cfg(feature = "markdown")]
+        document
+            .insert_markdown_recorded(&at("t1.r5.c1.p1"), Position::After, "d", &mut journal)
+            .expect("inserts a paragraph in the last row");
+        document
+            .delete_recorded(&at("t1.r5"), &mut journal)
+            .expect("deletes the last row with its edit");
+        assert_eq!(document.main_size, written(&document));
+        document
+            .delete_recorded(&at("t1.r3"), &mut journal)
+            .expect("deletes an inserted row");
         assert_eq!(document.main_size, written(&document));
         document.undo(journal);
         assert_eq!(document.main_size, written(&document));
