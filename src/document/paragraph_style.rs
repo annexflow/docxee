@@ -13,7 +13,7 @@ use super::builtin_styles::ParagraphStyle;
 use super::edit::Journal;
 use super::paragraph::ParagraphTree;
 use crate::xml::{ScanError, Scanned, Scanner, Space, skip_byte_order_mark};
-use crate::{EditError, Limits};
+use crate::{Boundary, EditError, Limits};
 
 impl Document {
     /// Gives every paragraph of the block at `address` the built-in paragraph `style`.
@@ -45,6 +45,15 @@ impl Document {
     /// ([`EditError::NoStylesPart`]), when the styles part names no single paragraph style
     /// of that name ([`EditError::StyleConflict`]), and when the style would hide text or
     /// show text the paragraph's present style hides ([`EditError::ChangesHiddenText`]).
+    ///
+    /// It is also refused when a paragraph's properties are a tracked change of formatting
+    /// (`w:pPrChange` in its `w:pPr`), as [`Boundary::TrackedChange`] with the code
+    /// `cuts_tracked_change`. That change keeps the paragraph's properties as they were
+    /// before it, the style among them: rejecting it would undo this edit too, and
+    /// accepting it would credit this edit to the reviewer. docxee does not track its own
+    /// edits, and changing or dropping the recorded properties would alter a review it took
+    /// no part in, so it refuses instead, as [`Document::format_text`] refuses a run whose
+    /// formatting is a tracked change.
     ///
     /// ```
     /// # fn run(document: &mut docxee::Document) -> Result<(), Box<dyn std::error::Error>> {
@@ -90,6 +99,12 @@ impl Document {
         };
         for paragraph in paragraphs {
             self.edit_paragraph(address, paragraph, journal, |tree, before, visibility| {
+                if tree.has_tracked_properties() {
+                    return Err(EditError::CutsBoundary {
+                        address: address.clone(),
+                        boundary: Boundary::TrackedChange,
+                    });
+                }
                 tree.set_style(&id)
                     .map_err(|message| EditError::MalformedBlock {
                         address: address.clone(),
@@ -259,6 +274,22 @@ fn free_id(taken: &HashSet<String>, usual: &str) -> String {
 }
 
 impl ParagraphTree {
+    /// Whether the paragraph's properties, a `w:pPr` that is its first child, hold a
+    /// tracked change of their own (`w:pPrChange`). Such a change keeps the properties as
+    /// they were before it, the style among them, and rejecting it puts them back.
+    fn has_tracked_properties(&self) -> bool {
+        let (p_pr, change) = (self.names.p_pr, self.names.p_pr_change);
+        self.xot
+            .children(self.paragraph)
+            .find(|&child| self.xot.is_element(child))
+            .filter(|&first| self.name(first) == Some(p_pr))
+            .is_some_and(|properties| {
+                self.xot
+                    .children(properties)
+                    .any(|child| self.name(child) == Some(change))
+            })
+    }
+
     /// Gives the paragraph the style `id`. Every `w:pStyle` of the paragraph's properties
     /// takes it in place; without one, a `w:pStyle` becomes the first child of the
     /// properties, which become the paragraph's first child if it has none. Properties

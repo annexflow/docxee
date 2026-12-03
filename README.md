@@ -133,7 +133,8 @@ text. See [docs/performance.md](docs/performance.md).
   whatever id a document made in another language gives it, or added there as a plain
   definition without rewriting the rest of the part, under an id that no style has and
   no paragraph names. A table, a name that two readers could take for different styles,
-  and a style that would hide or show text are refused.
+  a style that would hide or show text, and a paragraph whose properties are a tracked
+  change, whose rejection would undo the style as well, are refused.
 - **Insert and replace pictures.** `insert_picture` puts a PNG, JPEG or GIF file inline
   right after a fragment of text, sized from its header or to a width in points, with its
   description for screen readers. `replace_picture` swaps the file of a block's picture,
