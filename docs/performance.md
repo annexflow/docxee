@@ -10,6 +10,11 @@ what keeps it that way.
 - **The index.** One streaming pass over the main part records the block structure, the
   byte range and namespace scope of every block and table row, where each cell sits in
   its table's grid, and the text of every paragraph. The text is most of the index.
+- **What the styles hide.** Of the styles part the document keeps the styles whose
+  answer about hiding differs from what an id naming no style gets, usually none. A
+  style that says nothing about hiding costs nothing, however many there are, unless
+  the default style of its kind says something, which makes every such style of that
+  kind answer otherwise (the numbers are under [Text extraction](#text-extraction)).
 - **Nothing else.** The main part is never in memory whole: the index pass reads it
   through a 64 KiB buffer straight from the decompressor. An edit streams out the one
   paragraph it changes and parses it as a tree; saving streams the main part again,
@@ -104,9 +109,33 @@ opening's does, with the terms below. Each was measured on 2026-12-03 as the sma
 allocation cap, found by bisection, under which extracting a document built to stress
 it into a sink succeeds:
 
-- **The styles part**, about eight times its decompressed size, as every style is kept
-  for what it hides: two million empty styles, a 52 MB part, need 409 MiB, and a
-  million, 26 MB, need 203 MiB.
+- **The styles that say something about hiding**, not how many styles there are. A
+  style that sets nothing and names no base is not kept: two million of them, a 61 MB
+  styles part, need 0.1 MiB, where keeping every style needed 409 MiB, and a million,
+  30 MB, needed 203 MiB; opening the two million takes 0.33 s, against 1.06 s. While the
+  part is read, each style that sets `w:vanish` or names a base costs its id and the id
+  of the base it names, each its length and 18 to 24 bytes, up to twice that as the
+  tables double; a table grows by rehashing the ids from where they are written, so the
+  old one is freed before the new one is allocated. A million styles that each name the
+  next as their base, a 67 MB part, need 29 MiB, and nothing of them is kept once their
+  chains are resolved. What is kept for the whole pass is each style whose answer
+  differs from what an id naming no style gets, its id and about seventeen bytes, and it
+  is gathered while the ids read are still held: a million styles that each hide, a
+  65 MB part, need 52 MiB, and opening keeps 23 MiB of them; 900,000 that each name a
+  base of their own that no style has, under a default paragraph style that hides, a
+  60 MB part, read 1.8 million ids and need 80 MiB, and opening keeps 22 MiB. When the
+  default paragraph or table style sets something, every style of its kind that sets
+  nothing and names no base answers otherwise and is kept too, and the part is read a
+  second time for their ids, up to the last of them: a million of them under a default
+  style that hides, a 30 MB part, need 25 MiB, and opening keeps 23 MiB.
+
+  The second reading takes as long as the first up to where it stops. In medians of
+  opening, run alternately with the version that kept every style, a 64 MB part of 1.3
+  million character styles that set nothing opens in 0.31 s, against 0.77 s; under a
+  default paragraph style that hides, with one paragraph style that sets nothing, it
+  opens in 0.31 s when that style comes before them and in 0.61 s when it comes after
+  them. Two million paragraph styles that set nothing under that default, a 61 MB part,
+  open in 1.08 s, against 1.07 s.
 - **The relationships part of the main part**, about its decompressed size, as it is
   read whole: a million relationships, a 64 MB part, need 61 MiB.
 - **The largest XML event of the main part**, about twice its size, as the scanner reads
@@ -216,12 +245,17 @@ on parts, 4,096, holds a batch to about 4,000 pictures, since each adds one.
   delete a paragraph of fifty thousand bookmarks under half the size of the main part;
   keeping the ids the check meets would abort it.
 - The same suite opens ZIP bombs, lying headers and deeply nested parts under a fixed cap,
-  a chain of 20,000 styles within its deadline, 100,000 table rows that each declare a
-  namespace within its memory cap, and a cell merged down 100,000 rows within the
-  deadline (a version that walked up from each continuation to the top of its merge took
-  37 s there). It refuses an element with a million attributes within
-  the cap, and opens 40,000 paragraphs under 50,000 namespace declarations within the
-  deadline (looking prefixes up by searching took a minute there).
+  a chain of 20,000 styles within its deadline, holding none of it once resolved,
+  100,000 table rows that each declare a namespace within its memory cap, and a cell
+  merged down 100,000 rows within the deadline (a version that walked up from each
+  continuation to the top of its merge took 37 s there). It refuses an element with a
+  million attributes within the cap, and opens 40,000 paragraphs under 50,000 namespace
+  declarations within the deadline (looking prefixes up by searching took a minute
+  there). It extracts and opens a document of a million styles that set nothing under a
+  cap of a quarter of a mebibyte each; keeping every style took 203 MiB there. It reads
+  50,000 styles that set nothing within the deadline, once, again to their end for one
+  paragraph style after them under a default paragraph style that hides, and again for
+  all of them under that default.
 - The index stores the complex fields open where each paragraph starts as a tree, at most
   a node per field character, and counts the open fields in their code. The suite opens
   60,000 paragraphs that each leave a field open within its memory cap (a copy of the

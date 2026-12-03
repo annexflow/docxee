@@ -55,8 +55,14 @@ impl Extracted {
 /// so memory does not grow with the length of the document. It grows, as opening's does,
 /// with:
 ///
-/// - **the styles part**, about eight times its decompressed size, as every style is
-///   kept for what it hides;
+/// - **the styles that say something about hiding**, not how many styles there are: while
+///   the styles part is read, each style that sets `w:vanish` or names a base costs its
+///   id and the id of the base it names, each about twenty bytes besides its length, and
+///   for the whole pass each style that hides or shows otherwise than an id naming no
+///   style costs its id and about seventeen bytes. A style that sets nothing and names no
+///   base costs nothing, unless the default style of its kind sets something: then every
+///   such style of that kind answers otherwise and is held for the whole pass, and the
+///   styles part is read a second time, up to the last of them;
 /// - **the relationships part of the main part**, about its decompressed size, as it is
 ///   read whole;
 /// - **the largest XML event of the main part**, about twice its size, as the scanner

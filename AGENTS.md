@@ -49,7 +49,7 @@ Load the skill before the matching action:
 | `src/document/blocks.rs` | the lazy outline with rows before their cells, what an address points at, the container an edit changes, the refusal of rows and cells as whole blocks, block text, search |
 | `src/document/search.rs` | how a fragment is matched, the same for `find`, `replace_text` and `format_text`: the only occurrence in a block, overlapping occurrences, a carriage return as a line feed |
 | `src/document/batch.rs`, `batch/anchor.rs` | revisions and atomic batches of edits; a block of the base revision found again after a deletion or an insertion |
-| `src/document/styles.rs` | which styles hide text, read from `styles.xml`, and the rule for a run that both readers share |
+| `src/document/styles.rs` | which styles hide text, read from `styles.xml`, and the rule for a run that both readers share; only a style that answers otherwise than an id naming no style is kept, with its `w:basedOn` chain resolved when the part ends, and the part is read again, up to the last of them, for styles that set nothing when the default style of their kind sets something; a part naming more ids than fit in 32 bits is refused as too large |
 | `src/document/paragraph.rs` | one paragraph as a tree: parse with inherited namespaces, text items, write back |
 | `src/document/replace.rs` | text replacement and its refusals: what may lie between a fragment's ends |
 | `src/document/format.rs` | formatting of a fragment and its refusals: what may lie between its ends, runs split at its ends, run properties in schema order |
@@ -58,7 +58,7 @@ Load the skill before the matching action:
 | `src/markdown.rs`, `src/markdown/` | new documents from Markdown, behind the `markdown` feature: `Document::from_markdown` and the length limit; the writer that streams parser events into the main part (`writer.rs`), runs and their look (`run.rs`), tables row by row (`table.rs`), and the parts around the main part (`package.rs`) ([ADR 0005](docs/adr/0005-markdown-written-as-it-is-parsed.md)) |
 | `src/error.rs`, `src/limits.rs` | public error types with their codes, and limits |
 | `tests/editing/` | round trips, replacement, formatting (`format.rs`), paragraph styles (`styles.rs`), block structure, hidden text, content between a fragment's ends (`inline.rs`), pictures (`pictures.rs`, and what a picture edit must leave alone in `picture_edges.rs`), deleted blocks (`delete.rs`), new documents from Markdown (`markdown.rs`), inserted blocks (`insert.rs`), rows and the grid of cells (`tables.rs`), extracted text (`extract.rs`, held to what opening reads by `extract/expected.rs` over fixtures, the corpus and `extract/generated.rs`); `compare.rs` compares packages part by part |
-| `tests/hostile/` | under an allocation cap: ZIP bombs, deep nesting, DTDs, a large document, a large deleted block and a long vertical merge (`main.rs`), archives (`container.rs`), markup (`markup.rs`) and relationships (`relationships.rs`) that two readers could read differently, pictures that declare vast sizes or hide in large blocks (`pictures.rs`), Markdown that would outgrow its text, written or inserted (`markdown.rs`), and extraction refusing what opening refuses and writing large documents, rows and nesting in constant memory (`extract.rs`) |
+| `tests/hostile/` | under an allocation cap: ZIP bombs, deep nesting, DTDs, a large document, a large deleted block, a long vertical merge and a million styles (`main.rs`), archives (`container.rs`), markup (`markup.rs`) and relationships (`relationships.rs`) that two readers could read differently, pictures that declare vast sizes or hide in large blocks (`pictures.rs`), Markdown that would outgrow its text, written or inserted (`markdown.rs`), and extraction refusing what opening refuses and writing large documents, rows and nesting in constant memory (`extract.rs`) |
 | `fuzz/` | fuzz targets for cargo-fuzz, a crate and workspace of its own that the package leaves out: arbitrary bytes opened and their first paragraphs edited (`open_bytes`), the same for an arbitrary main part in a valid package (`open_main_part`), edits and batches of the fixtures (`edits`) and Markdown (`markdown`); the checks they share, of a reading, a save and an edit (`src/lib.rs`) and corpora seeded from the fixtures (`seed.sh`) ([README](fuzz/README.md)) |
 | `examples/measure.rs` | time and heap of each operation, extraction included, and of writing and inserting Markdown with the feature on ([docs/performance.md](docs/performance.md)) |
 | `tests/fixtures/` | fixtures and how they were made ([README](tests/fixtures/README.md)); they ship in the package with the tests and examples |
@@ -200,11 +200,20 @@ Load the skill before the matching action:
     `Directory::read`, relationships, styles and length check, and is refused with the
     same `OpenError`. Of the main part the pass holds the paragraph and the XML event
     being read, never a row; the styles part and the main part's relationships cost it
-    what they cost opening ([docs/performance.md](docs/performance.md)). A row writes at
-    most 63 empty cells, only before a cell they keep in its column or to make the first
-    row as wide as `w:tblGrid`, so the text is at most seven times the main part; a new
-    way of writing empty cells needs its shortest form in the hostile test. The text of a
-    cell that a vertical merge covers is left out and flagged as hidden
+    what they cost opening. The styles part costs what its styles say about hiding, not
+    how many there are: while it is read, the ids of the styles that set `w:vanish` or
+    name a base and of the bases they name, and for the whole pass, each style whose
+    answer differs from what an id naming no style gets. A style that sets nothing and
+    names no base costs nothing, unless the default style of its kind sets something:
+    then every such style of that kind is kept, and the part is read a second time, up
+    to the last of them. A million styles that say nothing are opened and extracted
+    under a quarter of a mebibyte in `tests/hostile/main.rs`, where keeping every style
+    took 203 MiB, and fifty thousand are read once or twice within its deadline
+    ([docs/performance.md](docs/performance.md)). A row writes at most 63 empty cells,
+    only before a cell they keep in its column or to make the first row as wide as
+    `w:tblGrid`, so the text is at most seven times the main part; a new way of writing
+    empty cells needs its shortest form in the hostile test. The text of a cell that a
+    vertical merge covers is left out and flagged as hidden
     ([ADR 0009](docs/adr/0009-streaming-text-extraction.md)). `tests/editing/extract.rs`
     holds the text to the one built from the opened document (`extract/expected.rs`) over
     the fixtures, the corpus and generated documents (`extract/generated.rs`), broken
