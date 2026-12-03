@@ -274,20 +274,56 @@ anything, so a part with a long tail pays for it on every addition. Measured on 
 day with a program outside the repository, 4 MiB of spaces after the root make the ten
 thousand links take 0.72 s, against 0.08 s without them.
 
-Pictures are not as cheap. Measured on the same day with a program outside the
-repository, a batch of `insert_picture` edits of a 1 × 1 PNG, one in each paragraph of a
-document of as many paragraphs, with the limit on parts raised for the largest:
+### Batches of pictures
+
+Measured on 2026-12-03 on the same machine and with the same command: one batch of
+`insert_picture` edits of a 1 × 1 PNG, one after the text of each paragraph of a document
+of as many short paragraphs, with the limit on parts raised for the largest. The second
+column is the code before the batch kept the names it gives pictures, measured the same
+way.
 
 | Batch | `apply` | Before |
 |---|---|---|
-| 1,000 pictures | 0.95 s, peak 1.9 MiB | 1.0 s, peak 68 MiB |
-| 4,000 pictures | 15 s, peak 7.7 MiB | 20 s, peak 1.0 GiB |
-| 10,000 pictures | 95 s, peak 22 MiB | 103 s, peak 6.4 GiB |
+| 1,000 pictures | 28 ms, peak 3.1 MiB | 0.85 s, peak 3.0 MiB |
+| 4,000 pictures | 0.16 s, peak 12.1 MiB | 13.9 s, peak 11.6 MiB |
+| 10,000 pictures | 0.59 s, peak 32.7 MiB | 90 s, peak 31.7 MiB |
 
-The memory no longer grows with the square of the count, but the time still does: each
-insertion reads the drawing ids of every paragraph the batch edited, seven tenths of the
-time at 4,000, and lists every part and relationship to name its file. The default limit
-on parts, 4,096, holds a batch to about 4,000 pictures, since each adds one.
+A batch reads the names in use once, the media numbers, the relationship ids and the
+largest drawing id, keeps them in its journal and follows what each later edit records
+([ADR 0013](adr/0013-picture-ids-kept-in-a-batch.md)). Before, every picture read the
+drawing ids of every paragraph the batch had edited, seven tenths of the time at 4,000,
+and listed every part and relationship to name its file. What the batch keeps for that
+goes with its journal. The peak grows by what the document now keeps of each part an edit
+adds besides its bytes, two copies of its name, one in lower case as the key it is found
+by, so that finding the name a part is held under does not go through every part.
+Measured with a program outside the repository, that is 128 to 148 bytes a picture,
+depending on where the doubling of the table falls, 0.56 MiB after 4,000 pictures, held
+for as long as the parts are. In an unoptimized build, measured the same way, 1,500
+pictures take 0.62 s; before, they took 31 s.
+
+Other batches of pictures, measured on the same day in a release build with a program
+outside the repository, against the code before:
+
+| Batch | `apply` | Before |
+|---|---|---|
+| 4,000 pictures into a document whose content types give PNG files another type | 0.17 s, peak 9.6 MiB | 14.8 s, peak 558 MiB |
+| 100 pictures into a document with 20 headers of 50 KB each | 8 ms | 0.53 s |
+| 4,000 pictures, each followed by the deletion of a paragraph without one | 0.43 s | 12.3 s |
+
+Each picture of the first adds an `Override` to the content types part, which the batch
+keeps and splices into as it does the relationships; before, every picture wrote the part
+whole and the journal kept each version. The batch reads the headers of the second once
+for their drawing ids, where before every picture read them. In the third, a deletion
+keeps the drawing ids the batch read unless it takes the edited paragraph that holds the
+largest.
+
+What still grows faster than the count is the editing core, which every kind of edit in a
+batch shares. Measured on the same day with a program outside the repository, on a
+document of short paragraphs, a batch replacing text in each of 1,000 paragraphs takes
+21 ms and in each of 10,000 takes 0.62 s; pictures add about 20 µs each to that.
+
+The default limit on parts, 4,096, holds a batch to about 4,000 pictures, since each adds
+one.
 
 ## What keeps it this way
 
@@ -334,6 +370,11 @@ on parts, 4,096, holds a batch to about 4,000 pictures, since each adds one.
   thousand insertions after one paragraph within the deadline. It applies a batch of three
   thousand insertions of a link each within the budget of an open; writing the
   relationships part whole for each, and keeping every version for undo, held 0.7 GiB.
+- The same suite applies a batch of 1,500 pictures, one in each paragraph, within its
+  deadline and the budget of an open; reading every name in use again for each picture
+  took 31 s there. It applies 1,500 more into a document whose content types give PNG
+  files another type, so that each adds an `Override`; writing the content types part
+  whole for each, and keeping every version for undo, held 81 MiB.
 - The same suite extracts text under a cap of half a mebibyte: a document of 10,000
   paragraphs and 200 tables, a main part over three mebibytes, a row of a hundred
   thousand cells, and tables nested sixty-four deep. Holding the main part, an index of

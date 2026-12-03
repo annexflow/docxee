@@ -14,14 +14,15 @@
 //! blanks to fill: an empty paragraph near the end and two empty cells in every table.
 //! With the `markdown` feature it also writes new documents from Markdown as long as the
 //! default limit allows, inserts the same texts into a document, and applies batches of
-//! insertions that each add a link.
+//! insertions that each add a link. Last, it applies batches of pictures, one in each
+//! paragraph of a document of short paragraphs.
 
 use std::io::{self, Cursor, Write};
 use std::time::Instant;
 
 #[cfg(feature = "markdown")]
 use docxee::Position;
-use docxee::{BlockKind, Document, Edit, Limits};
+use docxee::{BlockKind, Document, Edit, Limits, Picture};
 use peak_alloc::PeakAlloc;
 use zip::write::SimpleFileOptions;
 
@@ -40,6 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             #[cfg(feature = "markdown")]
             markdown()?;
+            pictures()?;
         }
     }
     Ok(())
@@ -224,6 +226,40 @@ fn report<T>(result: Result<T, impl std::fmt::Display>) {
     }
 }
 
+/// Applies batches of insertions of a 1 × 1 PNG, one after the text of each paragraph of a
+/// document of as many short paragraphs, with the limit on parts raised for the largest,
+/// since each picture adds one.
+fn pictures() -> Result<(), Box<dyn std::error::Error>> {
+    let file = include_bytes!("../tests/fixtures/word-like/word/media/image1.png");
+    let picture = Picture::new(file.to_vec());
+    for count in [1_000, 4_000, 10_000] {
+        let body: String = (1..=count)
+            .map(|index| format!("<w:p><w:r><w:t>Figure {index}.</w:t></w:r></w:p>"))
+            .collect();
+        let document = format!(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#
+        );
+        let bytes = package(&document, file);
+        let edits = (1..=count)
+            .map(|index| {
+                Ok(Edit::insert_picture(
+                    format!("p{index}").parse()?,
+                    format!("Figure {index}."),
+                    picture.clone(),
+                ))
+            })
+            .collect::<Result<Vec<_>, docxee::ParseAddressError>>()?;
+        println!("\nA batch of {count} pictures, one in each paragraph");
+        header();
+        let limits = Limits::default().with_max_parts(2 * count);
+        let mut document = Document::open_with_limits(bytes, &limits)?;
+        let base = document.revision();
+        phase("apply", || document.apply(base, &edits))?;
+        phase("save", || document.save())?;
+    }
+    Ok(())
+}
+
 fn header() {
     println!(
         "  {:<10} {:>9} {:>12} {:>12}",
@@ -320,6 +356,12 @@ fn synthetic(paragraphs: usize, image_bytes: usize) -> Vec<u8> {
         state ^= state << 17;
         image.extend_from_slice(&state.to_le_bytes());
     }
+    package(&document, &image)
+}
+
+/// A package of a main part, `document`, whose relationships part names one image,
+/// `media/image1.png`, holding `image`.
+fn package(document: &str, image: &[u8]) -> Vec<u8> {
     let parts: [(&str, &[u8]); 5] = [
         (
             "[Content_Types].xml",
@@ -334,7 +376,7 @@ fn synthetic(paragraphs: usize, image_bytes: usize) -> Vec<u8> {
             br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/></Relationships>"#,
         ),
         ("word/document.xml", document.as_bytes()),
-        ("word/media/image1.png", &image),
+        ("word/media/image1.png", image),
     ];
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);

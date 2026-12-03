@@ -76,7 +76,7 @@ A call outside a batch is a batch of one: it reads, writes and records the part 
   `Document::relationships`, sees every addition.
 - Separate calls still read and write the part whole each time, as every edit of a part
   does. A caller adding many links does it in one batch.
-- Picture batches no longer hold every version of the part, but each picture still reads
-  the drawing ids of every paragraph the batch edited and lists every part and
-  relationship to name its file, so their time still grows with the square of their
-  count.
+- Picture batches no longer hold every version of the part. Each picture still read the
+  drawing ids of every paragraph the batch edited and listed every part and relationship
+  to name its file, until the batch kept those names as well
+  ([ADR 0013](0013-picture-ids-kept-in-a-batch.md)).
