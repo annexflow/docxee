@@ -459,6 +459,7 @@ impl Document {
                 } else {
                     cell.grid
                 },
+                markup: cell.markup,
                 continues: joined,
             });
         }

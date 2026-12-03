@@ -1,7 +1,9 @@
 # ADR 0008: Rows are blocks of the outline, and a cell's place in the grid is read beside its address
 
 - **Status:** accepted; the refusal of rows by `delete_block` is replaced by
-  [ADR 0012](0012-rows-inserted-and-deleted.md)
+  [ADR 0012](0012-rows-inserted-and-deleted.md), and what a fill makes of `w:hMerge` and of
+  tracked changes to the table's structure, which this record leaves unmodelled, is in
+  [ADR 0010](0010-filling-empty-blocks.md)
 - **Date:** 2026-12-03
 
 ## Context

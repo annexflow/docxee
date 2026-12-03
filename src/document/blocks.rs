@@ -239,6 +239,21 @@ impl Document {
         self.resolve(address).is_some()
     }
 
+    /// The cells that the block at `address` is or lies in, outermost first; those that
+    /// resolve, when the address names no block.
+    pub(super) fn cells_along(&self, address: &Address) -> Vec<&CellNode> {
+        let steps = address.steps();
+        (1..=steps.len())
+            .filter(|&end| matches!(steps[end - 1], Step::Cell { .. }))
+            .filter_map(
+                |end| match self.resolve(&Address::from_steps(steps[..end].to_vec())) {
+                    Some(Target::Cell(cell)) => Some(cell),
+                    _ => None,
+                },
+            )
+            .collect()
+    }
+
     /// Whether the block at `address` is a table or holds one.
     pub(super) fn holds_table(&self, address: &Address) -> bool {
         self.resolve(address).is_some_and(Target::holds_table)

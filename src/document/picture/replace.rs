@@ -98,7 +98,7 @@ impl Document {
             ));
         }
         let (relationships_name, directory) = relationships::part_of(&self.main);
-        let (relationships, read) = self.relationships(&relationships_name)?;
+        let relationships = self.batch_relationships(&relationships_name, journal)?;
         let named: Vec<_> = relationships
             .iter()
             .filter(|candidate| candidate.id == relationship)
@@ -118,14 +118,18 @@ impl Document {
                 named.kind
             )));
         }
+        let kind = named.kind.clone();
         let old = resolve_target(&directory, &named.target)
             .filter(|name| self.has_part(name))
             .ok_or_else(|| refused(&format!("its target {} names no part", named.target)))?;
         if old.eq_ignore_ascii_case(&self.main) {
             return Err(refused("its target is the main part"));
         }
-        let types = self.content_types()?;
-        let old_type = types.of(&old).unwrap_or_default();
+        let old_type = self
+            .batch_content_types(journal)?
+            .of(&old)
+            .unwrap_or_default()
+            .to_owned();
         let is_image = old_type
             .get(..6)
             .is_some_and(|kind| kind.eq_ignore_ascii_case("image/"));
@@ -146,7 +150,7 @@ impl Document {
             None => None,
         };
         let own = if self.relationship_users(&relationship)? > 1 {
-            Some(self.new_relationship_id(&relationships)?)
+            Some(self.new_relationship_id(journal)?)
         } else {
             None
         };
@@ -169,24 +173,24 @@ impl Document {
         {
             return self.set_part(&old, bytes.into_owned(), journal);
         }
-        let (media, target) = self.media_name(&directory, header.format, &relationships, &types);
-        let relationships_bytes = {
-            let held = match read {
-                Some(bytes) => Cow::Owned(bytes),
-                None => self.part(&relationships_name)?,
-            };
-            match &own {
-                Some(own) => relationships.with_relationship(&held, own, &named.kind, &target),
-                None => relationships
-                    .retargeted(&held, &relationship, &target)
+        let (media, target) = self.media_name(header.format, journal)?;
+        // The shared relationship pointed at the new file rewrites the relationships part;
+        // a relationship of the picture's own is spliced into it, as a batch adds one.
+        let retargeted = match own {
+            Some(_) => None,
+            None => Some(
+                self.retargeted(&relationships_name, &relationship, &target, journal)?
                     .ok_or_else(|| refused("its relationship's target cannot be located"))?,
-            }
+            ),
         };
         self.set_part(&media, bytes.into_owned(), journal)?;
-        self.set_part(&relationships_name, relationships_bytes, journal)?;
-        if let Some(bytes) = types.ensured(&[(media.as_str(), new_type)]) {
-            self.set_part(content_types::PART, bytes, journal)?;
+        if let Some(bytes) = retargeted {
+            self.set_part(&relationships_name, bytes, journal)?;
+        } else if let Some(own) = &own {
+            let added = [(own.clone(), target)];
+            self.add_relationships(&relationships_name, &kind, &added, false, journal)?;
         }
+        self.ensure_content_types(&[(media.as_str(), new_type)], journal)?;
         if own.is_none() && self.relationships_targeting(&old)? == 0 {
             self.remove_part(&old, journal)?;
             if let Some(bytes) = self.content_types()?.without_override(&old) {

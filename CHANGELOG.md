@@ -19,6 +19,18 @@ The first release, 0.1.0.
   strikethrough on or off for a fragment of a block, given as a `Format`. Runs are split
   only where the fragment starts or ends inside them, and the text outside it keeps its
   formatting.
+- `fill_text` and `Edit::fill_text` write text into an empty paragraph or table cell, in a
+  run at the end of the paragraph formatted as its mark, or inside a bookmark or permission
+  range that starts and ends there. A fill is refused with the codes `block_not_empty`,
+  `empty_text`, `table_block`, `row_block`, `merged_cell` for a cell that continues a merge,
+  `inside_boundary` and `changes_hidden_text`, and with a `cuts_*` code naming what else the
+  paragraph or the cell holds, such as hidden text, a field, a link, a picture or alternate
+  content, or a tracked change of the table's structure: the insertion, deletion or change
+  of merge of the cell (`w:cellIns`, `w:cellDel`, `w:cellMerge`) or the insertion or
+  deletion of its row (`w:ins`, `w:del`), as `cuts_tracked_change`. A batch reads the
+  paragraphs its fills parse ahead, in the order of its fills and a mebibyte at a time, so
+  that a batch that applies, in any order, reads no more of the main part than its fills
+  alone.
 - `set_paragraph_style` gives every paragraph of a block one of Word's built-in
   `ParagraphStyle`s, found in the styles part by its built-in name or added to it when
   missing; refusals have the codes `no_styles_part`, `style_conflict`, `table_block`,

@@ -985,3 +985,393 @@ fn a_refused_batch_undoes_its_pictures_and_their_parts() {
     // The fixture's drawings have ids 1 and 2.
     assert!(text(&saved["word/document.xml"]).contains(r#"<wp:docPr id="3" name="Picture 3"/>"#));
 }
+
+/// `bytes` saved after each of `batches` is applied in turn.
+fn applied(bytes: &[u8], batches: &[&[Edit]]) -> Vec<u8> {
+    let mut document = Document::open(bytes).expect("opens");
+    for edits in batches {
+        document.apply(document.revision(), edits).expect("applies");
+    }
+    document.save().expect("saves")
+}
+
+/// The parts of `bytes` saved after `edits` are applied as one batch, which saves what
+/// the same edits save applied one at a time: a batch keeps the ids and names it gives
+/// pictures, and a batch of one reads them from the document.
+fn batched(bytes: &[u8], edits: &[Edit]) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let batch = applied(bytes, &[edits]);
+    let alone: Vec<&[Edit]> = edits.iter().map(std::slice::from_ref).collect();
+    assert!(
+        batch == applied(bytes, &alone),
+        "the batch saves what its edits save one at a time"
+    );
+    compare::parts(&batch)
+}
+
+/// Asserts that `xml` holds each of `markers` after the one before it.
+fn assert_in_order(xml: &str, markers: &[&str]) {
+    let mut from = 0;
+    for marker in markers {
+        from += xml[from..]
+            .find(marker)
+            .unwrap_or_else(|| panic!("{marker} after the markers before it in {xml}"))
+            + marker.len();
+    }
+}
+
+/// Links a batch inserts from Markdown take relationship ids after the largest, and their
+/// blocks are paragraphs without drawings. A picture inserted after them in the same
+/// batch takes the first ids, names and drawing id still unused, as it would on its own:
+/// those the pictures before it and the links took are not.
+#[cfg(feature = "markdown")]
+#[test]
+fn pictures_after_a_markdown_insertion_take_the_ids_still_unused() {
+    use docxee::Position;
+
+    let bytes = docx(
+        &format!(
+            r#"<w:p><w:r><w:t>One</w:t></w:r><w:r>{}</w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p><w:p><w:r><w:t>Three</w:t></w:r></w:p>"#,
+            inline("rId1", 1, (9525, 9525))
+        ),
+        &format!(
+            r#"{}<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.org/" TargetMode="External"/>"#,
+            image_relationship("rId1", "media/image1.png")
+        ),
+        &[("word/media/image1.png", &png(1, 1, None))],
+    );
+    let picture = Picture::new(png(1, 1, None));
+    let saved = batched(
+        &bytes,
+        &[
+            Edit::insert_picture(address("p1"), "One", picture.clone()),
+            Edit::insert_picture(address("p2"), "Two", picture.clone()),
+            Edit::insert_markdown(
+                address("p3"),
+                Position::After,
+                "[a](https://example.com/a) and [b](https://example.com/b)",
+            ),
+            Edit::insert_picture(address("p3"), "Three", picture),
+        ],
+    );
+    assert_in_order(
+        &text(&saved["word/document.xml"]),
+        &[
+            r#"<wp:docPr id="2" name="Picture 2"/>"#,
+            r#"<a:blip r:embed="rId2"/>"#,
+            r#"<wp:docPr id="3" name="Picture 3"/>"#,
+            r#"<a:blip r:embed="rId4"/>"#,
+            r#"<wp:docPr id="4" name="Picture 4"/>"#,
+            r#"<a:blip r:embed="rId7"/>"#,
+            r#"r:id="rId5""#,
+            r#"r:id="rId6""#,
+        ],
+    );
+    assert!(
+        text(&saved["word/_rels/document.xml.rels"]).contains(&format!(
+            "{}</Relationships>",
+            image_relationship("rId7", "media/image4.png")
+        ))
+    );
+}
+
+/// Pictures a batch replaces change what is used: a file of another type frees the
+/// number of the part it leaves and rewrites the relationships part, and a copy that
+/// shares its relationship takes an id and a number of its own. Pictures inserted after
+/// each take the first ones still unused, as they would on their own, and so does one
+/// inserted after those.
+#[test]
+fn pictures_after_a_replacement_take_the_ids_still_unused() {
+    let bytes = docx(
+        &format!(
+            r#"<w:p><w:r>{}</w:r></w:p><w:p><w:r>{}</w:r></w:p><w:p><w:r>{}</w:r></w:p><w:p><w:r><w:t>Four</w:t></w:r></w:p><w:p><w:r><w:t>Five</w:t></w:r></w:p><w:p><w:r><w:t>Six</w:t></w:r></w:p>"#,
+            inline("rId1", 1, (9525, 9525)),
+            inline("rId2", 2, (9525, 9525)),
+            inline("rId2", 3, (9525, 9525))
+        ),
+        &format!(
+            "{}{}",
+            image_relationship("rId1", "media/image1.png"),
+            image_relationship("rId2", "media/image2.png")
+        ),
+        &[
+            ("word/media/image1.png", &png(1, 1, None)),
+            ("word/media/image2.png", &png(1, 1, None)),
+        ],
+    );
+    let picture = Picture::new(png(1, 1, None));
+    let saved = batched(
+        &bytes,
+        &[
+            Edit::replace_picture(address("p1"), 0, jpeg(4, 4)),
+            Edit::insert_picture(address("p4"), "Four", picture.clone()),
+            Edit::replace_picture(address("p3"), 0, png(2, 2, None)),
+            Edit::insert_picture(address("p5"), "Five", picture.clone()),
+            Edit::insert_picture(address("p6"), "Six", picture),
+        ],
+    );
+    assert_eq!(
+        saved
+            .keys()
+            .filter(|name| name.starts_with("word/media/"))
+            .collect::<Vec<_>>(),
+        [
+            "word/media/image1.png",
+            "word/media/image2.png",
+            "word/media/image3.jpeg",
+            "word/media/image4.png",
+            "word/media/image5.png",
+            "word/media/image6.png",
+        ]
+    );
+    let main = text(&saved["word/document.xml"]);
+    assert_in_order(
+        &main,
+        &[
+            r#"<a:blip r:embed="rId1"/>"#,
+            r#"<a:blip r:embed="rId2"/>"#,
+            r#"<a:blip r:embed="rId4"/>"#,
+            r#"<wp:docPr id="4" name="Picture 4"/>"#,
+            r#"<a:blip r:embed="rId3"/>"#,
+            r#"<wp:docPr id="5" name="Picture 5"/>"#,
+            r#"<a:blip r:embed="rId5"/>"#,
+            r#"<wp:docPr id="6" name="Picture 6"/>"#,
+            r#"<a:blip r:embed="rId6"/>"#,
+        ],
+    );
+    let relationships = text(&saved["word/_rels/document.xml.rels"]);
+    for expected in [
+        image_relationship("rId1", "media/image3.jpeg"),
+        image_relationship("rId2", "media/image2.png"),
+        image_relationship("rId3", "media/image1.png"),
+        image_relationship("rId4", "media/image4.png"),
+        image_relationship("rId5", "media/image5.png"),
+        image_relationship("rId6", "media/image6.png"),
+    ] {
+        assert!(
+            relationships.contains(&expected),
+            "{expected} in {relationships}"
+        );
+    }
+}
+
+/// A refused batch between two others leaves no trace in the ids and names the next
+/// one gives: what it added, removed and rewrote is undone, so the next batch gives the
+/// pictures what it would have given without it.
+#[test]
+fn a_refused_batch_leaves_the_ids_of_the_next_one_as_they_were() {
+    let bytes = docx(
+        &format!(
+            r#"<w:p><w:r>{}</w:r></w:p><w:p><w:r>{}</w:r></w:p><w:p><w:r>{}</w:r></w:p><w:p><w:r><w:t>Four</w:t></w:r></w:p><w:p><w:r><w:t>Five</w:t></w:r></w:p>"#,
+            inline("rId1", 1, (9525, 9525)),
+            inline("rId2", 2, (9525, 9525)),
+            inline("rId2", 3, (9525, 9525))
+        ),
+        &format!(
+            "{}{}",
+            image_relationship("rId1", "media/image1.png"),
+            image_relationship("rId2", "media/image2.png")
+        ),
+        &[
+            ("word/media/image1.png", &png(1, 1, None)),
+            ("word/media/image2.png", &png(1, 1, None)),
+        ],
+    );
+    let picture = Picture::new(png(1, 1, None));
+    let before: &[Edit] = &[Edit::insert_picture(address("p4"), "Four", picture.clone())];
+    let after: &[Edit] = &[
+        Edit::insert_picture(address("p5"), "Five", picture.clone()),
+        Edit::replace_picture(address("p3"), 0, png(2, 2, None)),
+    ];
+
+    let mut document = Document::open(bytes.as_slice()).expect("opens");
+    document
+        .apply(document.revision(), before)
+        .expect("applies");
+    let base = document.revision();
+    let error = document
+        .apply(
+            base,
+            &[
+                Edit::replace_picture(address("p1"), 0, jpeg(4, 4)),
+                Edit::insert_picture(address("p5"), "Five", picture),
+                Edit::replace_picture(address("p3"), 0, png(2, 2, None)),
+                Edit::replace_picture(address("p2"), 1, png(1, 1, None)),
+            ],
+        )
+        .expect_err("refused");
+    assert!(
+        matches!(
+            error,
+            BatchError::Refused {
+                index: 3,
+                error: EditError::NoSuchPicture { count: 1, .. },
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    document.apply(base, after).expect("applies");
+    let saved = document.save().expect("saves");
+    assert!(
+        saved == applied(&bytes, &[before, after]),
+        "the refused batch changes nothing the next one saves"
+    );
+
+    let saved = compare::parts(&saved);
+    assert!(saved.contains_key("word/media/image1.png"));
+    assert!(saved.contains_key("word/media/image5.png"));
+    let relationships = text(&saved["word/_rels/document.xml.rels"]);
+    for expected in [
+        image_relationship("rId1", "media/image1.png"),
+        image_relationship("rId3", "media/image3.png"),
+        image_relationship("rId4", "media/image4.png"),
+        image_relationship("rId5", "media/image5.png"),
+    ] {
+        assert!(
+            relationships.contains(&expected),
+            "{expected} in {relationships}"
+        );
+    }
+    assert!(text(&saved["word/document.xml"]).contains(r#"<wp:docPr id="5" name="Picture 5"/>"#));
+}
+
+/// Types a batch gives its pictures are added after one another, and each picture asks
+/// for its own: a PNG file whose extension the content types give another type gets an
+/// `Override`, the first JPEG file a `Default` and the next nothing. A picture replaced by
+/// a JPEG file takes its `Override` away with its old file, which frees the number. Each
+/// picture takes the first number still unused, as it would on its own.
+#[test]
+fn pictures_a_batch_gives_types_take_the_names_still_unused() {
+    let original = docx(
+        &format!(
+            r#"<w:p><w:r>{}</w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p><w:p><w:r><w:t>Three</w:t></w:r></w:p><w:p><w:r><w:t>Four</w:t></w:r></w:p><w:p><w:r><w:t>Five</w:t></w:r></w:p>"#,
+            inline("rId1", 1, (9525, 9525))
+        ),
+        &image_relationship("rId1", "media/image1.png"),
+        &[("word/media/image1.png", &png(1, 1, None))],
+    );
+    let bytes = retyped(&original, "image/png", "image/x-png");
+    let replacement = jpeg(4, 4);
+    let (png, jpeg) = (Picture::new(png(1, 1, None)), Picture::new(jpeg(1, 1)));
+    let saved = batched(
+        &bytes,
+        &[
+            Edit::insert_picture(address("p2"), "Two", png.clone()),
+            Edit::insert_picture(address("p3"), "Three", jpeg.clone()),
+            Edit::replace_picture(address("p2"), 0, replacement),
+            Edit::insert_picture(address("p4"), "Four", png),
+            Edit::insert_picture(address("p5"), "Five", jpeg),
+        ],
+    );
+    assert_eq!(
+        saved
+            .keys()
+            .filter(|name| name.starts_with("word/media/"))
+            .collect::<Vec<_>>(),
+        [
+            "word/media/image1.png",
+            "word/media/image2.png",
+            "word/media/image3.jpeg",
+            "word/media/image4.jpeg",
+            "word/media/image5.jpeg",
+        ]
+    );
+    let types = text(&saved["[Content_Types].xml"]);
+    assert!(
+        types.ends_with(concat!(
+            r#"<Default Extension="jpeg" ContentType="image/jpeg"/>"#,
+            r#"<Override PartName="/word/media/image2.png" ContentType="image/png"/>"#,
+            "</Types>"
+        )),
+        "{types}"
+    );
+    assert_eq!(types.matches("<Override ").count(), 2, "{types}");
+}
+
+/// `bytes` with `from` replaced by `to` in the content types part.
+fn retyped(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
+    let parts = compare::parts(bytes);
+    let types = text(&parts["[Content_Types].xml"]).replace(from, to);
+    zip(&parts
+        .iter()
+        .map(|(name, bytes)| {
+            let bytes = if name == "[Content_Types].xml" {
+                types.as_bytes()
+            } else {
+                bytes.as_slice()
+            };
+            (name.as_str(), bytes)
+        })
+        .collect::<Vec<_>>())
+}
+
+/// Three paragraphs, in a document whose content types have a `Default` for PNG files
+/// that gives them no type.
+fn untyped_png_default() -> Vec<u8> {
+    let original = docx(
+        "<w:p><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p><w:p><w:r><w:t>Three</w:t></w:r></w:p>",
+        "",
+        &[],
+    );
+    retyped(
+        &original,
+        r#"<Default Extension="png" ContentType="image/png"/>"#,
+        r#"<Default Extension="png"/>"#,
+    )
+}
+
+/// A `Default` without a type gives its extension none, since a reading of the content
+/// types stops at it: each picture of a batch adds a `Default` for PNG files after it, as
+/// it would on its own.
+#[test]
+fn each_picture_of_a_batch_adds_a_default_after_one_without_a_type() {
+    let picture = Picture::new(png(1, 1, None));
+    let saved = batched(
+        &untyped_png_default(),
+        &[
+            Edit::insert_picture(address("p1"), "One", picture.clone()),
+            Edit::insert_picture(address("p2"), "Two", picture.clone()),
+            Edit::insert_picture(address("p3"), "Three", picture),
+        ],
+    );
+    let types = text(&saved["[Content_Types].xml"]);
+    assert_eq!(
+        types
+            .matches(r#"<Default Extension="png" ContentType="image/png"/>"#)
+            .count(),
+        3,
+        "{types}"
+    );
+}
+
+/// A picture a batch inserted after a `Default` without a type has no type either, so the
+/// batch cannot replace its file, as a batch of that replacement alone could not.
+#[test]
+fn a_picture_a_default_gives_no_type_is_not_replaced_in_its_batch() {
+    let bytes = untyped_png_default();
+    let picture = Picture::new(png(1, 1, None));
+    for replacement in [png(2, 2, None), jpeg(2, 2)] {
+        let mut document = Document::open(bytes.as_slice()).expect("opens");
+        let error = document
+            .apply(
+                document.revision(),
+                &[
+                    Edit::insert_picture(address("p1"), "One", picture.clone()),
+                    Edit::replace_picture(address("p1"), 0, replacement),
+                ],
+            )
+            .expect_err("refused");
+        assert!(
+            matches!(
+                &error,
+                BatchError::Refused {
+                    index: 1,
+                    error: EditError::UnreplaceablePicture { message, .. },
+                    ..
+                } if message.contains(r#"content type """#)
+            ),
+            "{error:?}"
+        );
+        assert_unchanged(&document, Revision::from(0));
+    }
+}

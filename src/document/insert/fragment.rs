@@ -355,6 +355,7 @@ impl Builder<'_> {
             cells.push(CellNode {
                 content: Container { blocks },
                 grid: cell.grid,
+                markup: cell.markup,
                 continues: cell.continues,
             });
         }

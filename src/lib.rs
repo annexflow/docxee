@@ -8,7 +8,8 @@
 //! - [`Package`] opens the ZIP container within [`Limits`] and saves it back.
 //! - [`Document`] indexes the main document part in one streaming pass, lists its blocks
 //!   with their [`Address`]es and text, replaces text inside a block with
-//!   [`Document::replace_text`], formats a fragment of it with [`Document::format_text`]
+//!   [`Document::replace_text`], writes text into an empty paragraph or cell with
+//!   [`Document::fill_text`], formats a fragment of a block with [`Document::format_text`]
 //!   and gives a block a built-in [`ParagraphStyle`] with
 //!   [`Document::set_paragraph_style`], parsing only the paragraphs it changes.
 //! - [`Document::insert_picture`] puts a [`Picture`] after a fragment of text, and

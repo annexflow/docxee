@@ -133,3 +133,10 @@ pub(in crate::document) struct RowDeletion {
     /// The cells at the top of the merges the row continued.
     tops: Tops,
 }
+
+impl RowDeletion {
+    /// The paragraphs whose edits the deletion dropped with the row.
+    pub(in crate::document) fn edited(&self) -> impl Iterator<Item = usize> + '_ {
+        self.edits.keys().copied()
+    }
+}

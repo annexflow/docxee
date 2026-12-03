@@ -57,6 +57,15 @@ pub enum Edit {
         /// The text to put in its place.
         replacement: String,
     },
+    /// Write `text` into the empty paragraph or cell at `address`, as
+    /// [`Document::fill_text`] does. Made with [`Edit::fill_text`].
+    #[non_exhaustive]
+    FillText {
+        /// The block to fill.
+        address: Address,
+        /// The text to write.
+        text: String,
+    },
     /// Give the only occurrence of `fragment` in the block at `address` the properties
     /// `format` sets, as [`Document::format_text`] does. Made with [`Edit::format_text`].
     #[non_exhaustive]
@@ -143,6 +152,14 @@ impl Edit {
         }
     }
 
+    /// An edit that writes `text` into the empty paragraph or cell at `address`.
+    pub fn fill_text(address: Address, text: impl Into<String>) -> Self {
+        Self::FillText {
+            address,
+            text: text.into(),
+        }
+    }
+
     /// An edit that gives `fragment` in the block at `address` the properties `format`
     /// sets.
     pub fn format_text(address: Address, fragment: impl Into<String>, format: Format) -> Self {
@@ -206,6 +223,7 @@ impl Edit {
     fn address(&self) -> &Address {
         match self {
             Self::ReplaceText { address, .. }
+            | Self::FillText { address, .. }
             | Self::FormatText { address, .. }
             | Self::SetParagraphStyle { address, .. }
             | Self::InsertPicture { address, .. }
@@ -272,6 +290,26 @@ impl Document {
         if edits.is_empty() {
             return Ok(base);
         }
+        // Fills parse paragraphs all over the part: read them ahead a window at a time,
+        // not one each. An address names a block of `base`, which the document still is.
+        if edits
+            .iter()
+            .any(|edit| matches!(edit, Edit::FillText { .. }))
+        {
+            self.read_ahead = self.plan_read_ahead(edits.iter().map(|edit| match edit {
+                Edit::FillText { address, .. } => self.fill_paragraphs(address).ok(),
+                _ => None,
+            }));
+        }
+        let applied = self.apply_in_order(edits);
+        self.forget_read_ahead();
+        applied?;
+        self.revision += 1;
+        Ok(self.revision())
+    }
+
+    /// Applies `edits` in order, or undoes those applied and names the one refused.
+    fn apply_in_order(&mut self, edits: &[Edit]) -> Result<(), BatchError> {
         // Once an edit renumbered blocks, later edits find their blocks by anchor.
         let anchors: Option<Vec<_>> = edits.iter().any(Edit::renumbers).then(|| {
             edits
@@ -282,6 +320,7 @@ impl Document {
         let mut renumbered = false;
         let mut journal = Journal::new();
         for (index, edit) in edits.iter().enumerate() {
+            self.read_ahead.start_edit(index);
             let given = edit.address();
             let result = match &anchors {
                 Some(anchors) if renumbered => {
@@ -302,8 +341,7 @@ impl Document {
             }
             renumbered |= edit.renumbers();
         }
-        self.revision += 1;
-        Ok(self.revision())
+        Ok(())
     }
 
     /// Applies one edit of a batch to the block at `address`, recording what it overwrote
@@ -320,6 +358,7 @@ impl Document {
                 replacement,
                 ..
             } => self.replace_recorded(address, fragment, replacement, journal),
+            Edit::FillText { text, .. } => self.fill_recorded(address, text, journal),
             Edit::FormatText {
                 fragment, format, ..
             } => self.format_recorded(address, fragment, *format, journal),

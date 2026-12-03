@@ -11,6 +11,7 @@ use std::ops::Range;
 
 use quick_xml::events::{BytesStart, Event};
 
+use super::fill::CellMarkup;
 use super::grid::{GridPlace, GridReader, Property};
 use super::names::{self, FieldState, FieldStates, OpenFields};
 use super::picture::drawing_id;
@@ -171,10 +172,12 @@ pub(super) struct Row {
     pub(super) cells: Vec<CellNode>,
 }
 
-/// A table cell (`w:tc`): its blocks, and where it sits in the table's grid.
+/// A table cell (`w:tc`): its blocks, where it sits in the table's grid, and what a fill
+/// needs to know of the rest of its markup and of its row's.
 pub(super) struct CellNode {
     pub(super) content: Container,
     pub(super) grid: GridPlace,
+    pub(super) markup: CellMarkup,
     /// Whether the cell's `w:vMerge` continues a merge, whether or not a cell above it
     /// starts at its grid column: a cell put above it would make it join that one.
     pub(super) continues: bool,
@@ -530,7 +533,25 @@ impl<R: BufRead> Builder<'_, R> {
                         if let Some(id) = drawing_id(element) {
                             self.drawing_ids = self.drawing_ids.max(id);
                         }
-                        let name = Name::of(element.local_name().as_ref());
+                        let local = element.local_name();
+                        let local = local.as_ref();
+                        let name = Name::of(local);
+                        // What a fill needs of a cell: its children, its properties and
+                        // its row's, read in place (see `fill/cell.rs`).
+                        if let Some(parent) = self.frames.last()
+                            && let Some(table) = self.tables.last_mut()
+                        {
+                            let in_word = self.word == Some(scanned.space);
+                            if parent.completes == Completes::Cell {
+                                table.cell.child(in_word, scanned.space, name, local);
+                            } else if in_word && parent.context == Context::CellProperties {
+                                table.cell.property(local, || {
+                                    scanned.namespaces.attribute(element, scanned.space, "val")
+                                });
+                            } else if in_word && parent.context == Context::RowProperties {
+                                table.row_tracked |= CellMarkup::tracks_row(local);
+                            }
+                        }
                         Opened {
                             space: scanned.space,
                             name,
@@ -549,7 +570,7 @@ impl<R: BufRead> Builder<'_, R> {
                             )
                             .then(|| {
                                 Property::read(
-                                    element.local_name().as_ref(),
+                                    local,
                                     scanned.namespaces.attribute(element, scanned.space, "val"),
                                 )
                             })
@@ -712,15 +733,20 @@ impl<R: BufRead> Builder<'_, R> {
                 self.tables.push(OpenTable {
                     hiding: self.hiding.table_style(None),
                     grid: GridReader::default(),
+                    row_tracked: false,
+                    cell: CellMarkup::default(),
                 });
             }
             Completes::Row => {
                 self.partials.push(Partial::Row(Row::default()));
                 self.grid().start_row();
+                self.open_table().row_tracked = false;
             }
             Completes::Cell => {
                 self.partials.push(Partial::Container(Container::default()));
                 self.grid().start_cell();
+                let table = self.open_table();
+                table.cell = CellMarkup::in_row(table.row_tracked);
             }
         }
         self.frames.push(Frame {
@@ -789,9 +815,11 @@ impl<R: BufRead> Builder<'_, R> {
                     {
                         top.grid.extend_down();
                     }
+                    let markup = self.open_table().cell;
                     self.row().cells.push(CellNode {
                         content,
                         grid,
+                        markup,
                         continues,
                     });
                 }
@@ -844,11 +872,14 @@ impl<R: BufRead> Builder<'_, R> {
 
     /// The grid of the innermost table.
     fn grid(&mut self) -> &mut GridReader {
-        &mut self
-            .tables
+        &mut self.open_table().grid
+    }
+
+    /// The innermost table being read.
+    fn open_table(&mut self) -> &mut OpenTable {
+        self.tables
             .last_mut()
             .expect("rows, cells and their properties lie in a table")
-            .grid
     }
 
     /// The scope inside an element: the parent scope, or a new one when the element
@@ -892,10 +923,14 @@ impl<R: BufRead> Builder<'_, R> {
 }
 
 /// A table being read: what its style sets about hiding text, which its paragraphs take,
-/// and its grid.
+/// its grid, and what a fill needs of the row and the cell being read.
 struct OpenTable {
     hiding: Option<bool>,
     grid: GridReader,
+    /// Whether the properties of the row being read record its insertion or deletion.
+    row_tracked: bool,
+    /// What the markup of the cell being read holds besides its blocks.
+    cell: CellMarkup,
 }
 
 /// State of the paragraph being read.

@@ -2,10 +2,11 @@
 //! a copy keeps of its template, vertical merges and header rows kept as they were, and
 //! batches whose addresses name the rows of their base revision.
 
-use docxee::{Address, Document, Edit, Limits, ParagraphStyle, Position};
+use docxee::{Address, Document, Edit, Limits, ParagraphStyle, Picture, Position};
 
 use crate::compare;
 use crate::fixture;
+use crate::pictures;
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const W_STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
@@ -1473,6 +1474,109 @@ fn rows_of_an_inserted_table_are_inserted_and_deleted() {
         .expect("applies");
     let reopened = Document::open(document.save().expect("saves")).expect("reopens");
     assert_eq!(outline(&reopened), outline(&document));
+}
+
+/// A fill reaches the cells of a row an earlier edit inserted, and a batch's fills name rows
+/// of its base revision, whatever rows the batch inserted before them; a row deleted after
+/// a fill takes the fill with it, and a refused batch undoes both.
+#[test]
+fn fills_reach_new_rows_and_the_rows_of_the_base_revision() {
+    let mut document = open(concat!(
+        "<w:tbl>",
+        "<w:tr><w:tc><w:p><w:r><w:t>Name</w:t></w:r></w:p></w:tc><w:tc><w:p/></w:tc></w:tr>",
+        "<w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr>",
+        "<w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr>",
+        "</w:tbl><w:p/>"
+    ));
+    let row = document
+        .insert_row(&parse("t1.r1"), Position::After)
+        .expect("inserts");
+    document
+        .fill_text(&parse("t1.r2.c1"), "new")
+        .expect("fills a cell of the new row");
+    document
+        .apply(
+            document.revision(),
+            &[Edit::fill_text(parse("t1.r2.c2"), "too")],
+        )
+        .expect("fills another in a batch");
+    assert_eq!(document.block_text(&row).as_deref(), Some("new\ntoo"));
+
+    // The third and fourth rows are the rows the document had second and third.
+    let rows = |document: &Document| -> Vec<Option<String>> {
+        (1..=5)
+            .map(|row| document.block_text(&parse(&format!("t1.r{row}"))))
+            .collect()
+    };
+    let before = rows(&document);
+    let base = document.revision();
+    let refused = document.apply(
+        base,
+        &[
+            Edit::fill_text(parse("t1.r3.c2"), "x"),
+            Edit::insert_row(parse("t1.r3"), Position::Before),
+            Edit::fill_text(parse("t1.r1.c1"), "y"),
+        ],
+    );
+    assert!(refused.is_err(), "the first cell is not empty");
+    assert_eq!(document.revision(), base);
+    assert_eq!(rows(&document), before);
+    document
+        .apply(
+            base,
+            &[
+                Edit::insert_row(parse("t1.r3"), Position::Before),
+                Edit::fill_text(parse("t1.r3.c1"), "kept"),
+                Edit::fill_text(parse("t1.r4.c2"), "gone"),
+                Edit::delete_block(parse("t1.r4")),
+            ],
+        )
+        .expect("applies");
+    let expected = ["Name\n", "new\ntoo", "\n", "kept\n"];
+    let expected: Vec<_> = (expected.iter().map(|text| Some(text.to_string())))
+        .chain([None])
+        .collect();
+    assert_eq!(rows(&document), expected);
+    let reopened = Document::open(document.save().expect("saves")).expect("reopens");
+    assert_eq!(outline(&reopened), outline(&document));
+    assert_eq!(grid(&reopened), grid(&document));
+}
+
+/// A row deleted in a batch takes the drawing ids of the pictures the batch put in it, so
+/// that a later picture takes the id a reading of the document gives, as it does when the
+/// edits are applied one at a time.
+#[test]
+fn a_deleted_row_frees_the_drawing_ids_of_its_new_pictures() {
+    let bytes = pictures::docx(
+        concat!(
+            "<w:tbl>",
+            "<w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc></w:tr>",
+            "<w:tr><w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr>",
+            "</w:tbl><w:p><w:r><w:t>After</w:t></w:r></w:p>"
+        ),
+        "",
+        &[],
+    );
+    let picture = Picture::new(pictures::png(1, 1, None));
+    let edits = [
+        Edit::insert_picture(parse("t1.r2.c1.p1"), "B", picture.clone()),
+        Edit::delete_block(parse("t1.r2")),
+        Edit::insert_picture(parse("p1"), "After", picture),
+    ];
+    let mut batch = Document::open(bytes.as_slice()).expect("opens");
+    batch.apply(batch.revision(), &edits).expect("applies");
+    let mut alone = Document::open(bytes.as_slice()).expect("opens");
+    for edit in &edits {
+        alone
+            .apply(alone.revision(), std::slice::from_ref(edit))
+            .expect("applies");
+    }
+    let (batch, alone) = (batch.save().expect("saves"), alone.save().expect("saves"));
+    assert!(
+        batch == alone,
+        "the batch saves what its edits save one at a time"
+    );
+    assert!(main(&batch).contains(r#"<wp:docPr id="1" name="Picture 1"/>"#));
 }
 
 /// Four rows: the first cell of the first starts a merge the next two continue; the
