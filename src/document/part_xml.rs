@@ -179,6 +179,52 @@ impl PartXml {
         out
     }
 
+    /// Adds `markup` after the last child of the root in `bytes`, the part this was read
+    /// from as earlier additions left it, writing the root's end tag when it had none, and
+    /// returns where the markup starts. The bytes after it move, the root's end tag and
+    /// whatever follows it. The next addition goes after this one; `children` keeps only
+    /// the children read.
+    pub(super) fn append(&mut self, bytes: &mut Vec<u8>, markup: &str) -> usize {
+        let at = match self.end {
+            End::Tag(at) => {
+                bytes.splice(at..at, markup.bytes());
+                at
+            }
+            End::Empty(at) => {
+                let closed = format!(">{markup}</{}>", self.root);
+                bytes.splice(at..at + 2, closed.bytes());
+                at + 1
+            }
+        };
+        self.end = End::Tag(at + markup.len());
+        at
+    }
+
+    /// What [`PartXml::read`] would refuse the part with under `limits` once `markup` is
+    /// added to it, `namespace` being the root's. This read the part as it is, root and
+    /// children included, so only the markup can make it refused: it is read alone inside
+    /// a root of the same name, which declares the namespace with its one attribute.
+    pub(super) fn refusal(&self, namespace: &str, markup: &str, limits: &Limits) -> Option<String> {
+        let (declaration, local) = match self.root.split_once(':') {
+            Some((prefix, local)) => (format!("xmlns:{prefix}"), local),
+            None => ("xmlns".to_owned(), self.root.as_str()),
+        };
+        let part = format!(
+            r#"<{root} {declaration}="{namespace}">{markup}</{root}>"#,
+            root = self.root
+        );
+        Self::read(part.as_bytes(), namespace, local, limits).err()
+    }
+
+    /// How many bytes appending `markup` adds to the part.
+    pub(super) fn growth(&self, markup: &str) -> usize {
+        match self.end {
+            End::Tag(_) => markup.len(),
+            // `/>` becomes `>`, the markup, `</`, the root's name and `>`.
+            End::Empty(_) => markup.len() + self.root.len() + 2,
+        }
+    }
+
     /// `bytes`, the part this was read from, with `markup` added after the last child of
     /// the root.
     pub(super) fn appended(&self, bytes: &[u8], markup: &str) -> Vec<u8> {
@@ -285,6 +331,22 @@ mod tests {
         assert_eq!(
             part.appended(empty.as_bytes(), "<Default/>"),
             br#"<Types xmlns="urn:types" ><Default/></Types>"#
+        );
+
+        // Appended in place, an empty root first gains its end tag, and the next child
+        // goes after the one before; each time as `appended` writes it and `growth` says.
+        let mut part = read(empty).expect("reads");
+        let mut bytes = empty.as_bytes().to_vec();
+        for markup in ["<Default/>", "<Override/>"] {
+            let expected = part.appended(&bytes, markup);
+            let grown = bytes.len() + part.growth(markup);
+            part.append(&mut bytes, markup);
+            assert_eq!(bytes, expected);
+            assert_eq!(bytes.len(), grown);
+        }
+        assert_eq!(
+            bytes,
+            br#"<Types xmlns="urn:types" ><Default/><Override/></Types>"#
         );
     }
 

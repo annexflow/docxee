@@ -165,6 +165,49 @@ times the XML for the smallest paragraphs, where a new document holds an index o
 archive. Why the blocks are kept this way is in
 [ADR 0007](adr/0007-blocks-inserted-from-markdown.md).
 
+### Batches that add relationships
+
+Measured on 2026-12-03 on the same machine and with the same command: one batch of
+insertions after the first paragraph of the same short document, each writing a paragraph
+with one link, and so one relationship. The second column is the code before the batch
+kept the relationships part read, measured the same way.
+
+| Batch | `apply` | Before |
+|---|---|---|
+| 1,000 links | 6 ms, peak 1.0 MiB | 343 ms, peak 81 MiB |
+| 10,000 links | 92 ms, peak 10.8 MiB | 36 s, peak 7.9 GiB |
+
+A batch reads the main part's relationships once and keeps them in its journal. Its first
+addition writes the part whole and records the bytes the part had; each later one is
+spliced into the bytes the document holds and records nothing
+([ADR 0011](adr/0011-relationships-added-in-place.md)). The document then holds the part
+with room to grow, up to twice its size: 0.6 MiB more after the ten thousand links.
+Before, every insertion read the part, wrote it again with one more element and recorded
+the version it replaced, so the batch copied and kept the part once for every edit. In an
+unoptimized build, measured with a program outside the repository on a document of one
+paragraph, 10,000 links take 1.7 s, about what the same insertions take without links;
+before, they took 560 s.
+
+A splice moves the bytes after the root's end tag, which Word does not follow with
+anything, so a part with a long tail pays for it on every addition. Measured on the same
+day with a program outside the repository, 4 MiB of spaces after the root make the ten
+thousand links take 0.72 s, against 0.08 s without them.
+
+Pictures are not as cheap. Measured on the same day with a program outside the
+repository, a batch of `insert_picture` edits of a 1 × 1 PNG, one in each paragraph of a
+document of as many paragraphs, with the limit on parts raised for the largest:
+
+| Batch | `apply` | Before |
+|---|---|---|
+| 1,000 pictures | 0.95 s, peak 1.9 MiB | 1.0 s, peak 68 MiB |
+| 4,000 pictures | 15 s, peak 7.7 MiB | 20 s, peak 1.0 GiB |
+| 10,000 pictures | 95 s, peak 22 MiB | 103 s, peak 6.4 GiB |
+
+The memory no longer grows with the square of the count, but the time still does: each
+insertion reads the drawing ids of every paragraph the batch edited, seven tenths of the
+time at 4,000, and lists every part and relationship to name its file. The default limit
+on parts, 4,096, holds a batch to about 4,000 pictures, since each adds one.
+
 ## What keeps it this way
 
 - `tests/hostile` opens, edits and saves a 10,000-paragraph document under an allocation
@@ -191,7 +234,9 @@ archive. Why the blocks are kept this way is in
   65,536 cells and 50,000 nested quotes, lists and emphasis under its memory cap, and
   keeps the XML as shallow as a plain paragraph. It inserts the longest text the limit
   allows, in 87,000 paragraphs, under a cap of 48 MiB, and applies a batch of five
-  thousand insertions after one paragraph within the deadline.
+  thousand insertions after one paragraph within the deadline. It applies a batch of three
+  thousand insertions of a link each within the budget of an open; writing the
+  relationships part whole for each, and keeping every version for undo, held 0.7 GiB.
 - The same suite extracts text under a cap of half a mebibyte: a document of 10,000
   paragraphs and 200 tables, a main part over three mebibytes, a row of a hundred
   thousand cells, and tables nested sixty-four deep. Holding the main part, an index of

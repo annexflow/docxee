@@ -43,8 +43,8 @@ impl Document {
     ) -> Result<Vec<BlockNode>, EditError> {
         let strict = usize::from(Space::WordStrict.word_uri() == Some(self.index.word));
         let (relationships_part, _) = relationships::part_of(&self.main);
-        let relationships = self.relationships(&relationships_part)?;
-        let first_link = relationships
+        let first_link = self
+            .batch_relationships(&relationships_part, journal)?
             .largest_number()
             .max(self.index.relationship_ids)
             .checked_add(1)
@@ -78,8 +78,13 @@ impl Document {
                 .zip(&written.links)
                 .map(|(number, url)| (format!("rId{number}"), markdown::encode_target(url)))
                 .collect();
-            let bytes = relationships.with_external(HYPERLINK[strict], &targets);
-            self.set_part(&relationships_part, bytes, journal)?;
+            self.add_relationships(
+                &relationships_part,
+                HYPERLINK[strict],
+                &targets,
+                true,
+                journal,
+            )?;
         }
 
         let malformed = |message: String| EditError::MalformedBlock {

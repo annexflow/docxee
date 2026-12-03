@@ -2,7 +2,7 @@
 //! writer stops at the part limit, and no construct makes the output grow faster than the
 //! text, deepen the XML or repeat work per use.
 
-use docxee::{Document, Edit, Limits, OpenError, Position};
+use docxee::{Document, Edit, Limits, OpenError, Package, Position};
 
 use crate::archive::{docx_parts, zip};
 use crate::{BUDGET, alone, bounded, document};
@@ -174,6 +174,39 @@ fn a_batch_of_many_insertions_after_one_block_is_applied_in_time() {
             .as_deref(),
         Some("4999")
     );
+}
+
+/// A batch reads the relationships part once and splices each link's relationship into it:
+/// three thousand insertions of a link each stay within the deadline and the budget of an
+/// open. Reading and writing the part whole for every insertion, and recording every
+/// version of it for undo, held 0.7 GiB and took 40 seconds here.
+#[test]
+fn a_batch_of_many_links_adds_to_the_relationships_part_in_place() {
+    let _alone = alone();
+    let count = 3_000;
+    let after: docxee::Address = "p1".parse().expect("an address");
+    let edits: Vec<Edit> = (1..=count)
+        .map(|index| {
+            let link = format!("[{index}](https://example.com/{index})");
+            Edit::insert_markdown(after.clone(), Position::After, link)
+        })
+        .collect();
+    let bytes = one_paragraph();
+    let saved = bounded(BUDGET, || {
+        let mut document = Document::open(bytes.as_slice()).expect("opens");
+        let base = document.revision();
+        document.apply(base, &edits).expect("applies");
+        document.save().expect("saves")
+    });
+    let relationships = Package::open(saved)
+        .expect("reopens")
+        .read_part("word/_rels/document.xml.rels")
+        .expect("the relationships part");
+    let relationships = String::from_utf8(relationships).expect("UTF-8");
+    assert_eq!(relationships.matches("<Relationship ").count(), count);
+    assert!(relationships.ends_with(&format!(
+        r#"<Relationship Id="rId{count}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/{count}" TargetMode="External"/></Relationships>"#
+    )));
 }
 
 /// Blocks that would pass the part limit are refused within about what parsing their text

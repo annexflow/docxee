@@ -225,19 +225,20 @@ impl Document {
         let (id, range) = self.locate(address, &after)?;
 
         let (relationships_name, directory) = relationships::part_of(&self.main);
-        let relationships = self.relationships(&relationships_name)?;
+        let relationships = self.batch_relationships(&relationships_name, journal)?;
         let types = self.content_types()?;
-        let (media, target) = self.media_name(&directory, header.format, &relationships, &types);
-        let relationship = self.new_relationship_id(&relationships)?;
+        let (media, target) = self.media_name(&directory, header.format, relationships, &types);
+        let relationship = self.new_relationship_id(relationships)?;
         let vocabulary = Vocabulary::of(self.index.word);
         let drawing = Drawing {
             vocabulary,
-            id: self.next_drawing_id(&relationships, &directory)?,
+            id: self.next_drawing_id(relationships, &directory)?,
             name: target.rsplit('/').next().unwrap_or(&target),
             description: &picture.description,
             relationship: &relationship,
             extent,
         };
+        let creates_relationships = !relationships.exists();
         self.edit_paragraph(address, id, journal, |tree, text, visibility| {
             if let Some(boundary) = tree.hidden_between(text, range.clone(), visibility) {
                 return Err(EditError::CutsBoundary {
@@ -254,10 +255,16 @@ impl Document {
         })?;
 
         self.set_part(&media, picture.bytes.clone(), journal)?;
-        let added = relationships.with_relationship(&relationship, vocabulary.image, &target);
-        self.set_part(&relationships_name, added, journal)?;
+        let added = [(relationship, target)];
+        self.add_relationships(
+            &relationships_name,
+            vocabulary.image,
+            &added,
+            false,
+            journal,
+        )?;
         let mut typed = vec![(media.as_str(), header.format.content_type())];
-        if !relationships.exists() {
+        if creates_relationships {
             typed.push((relationships_name.as_str(), relationships::CONTENT_TYPE));
         }
         if let Some(bytes) = types.ensured(&typed) {

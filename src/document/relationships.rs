@@ -1,9 +1,14 @@
 //! The relationships of a part: read, added to and retargeted by splicing the
-//! relationships part, so that the relationships already there keep their bytes.
+//! relationships part, so that the relationships already there keep their bytes. A batch
+//! reads the part once and splices each later addition into the bytes the document holds,
+//! so that it copies the part once rather than once for each edit.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
+use std::mem;
 use std::ops::Range;
 
+use super::edit::Journal;
 use super::part_xml::PartXml;
 use super::{Document, resolve_target};
 use crate::xml::escape_attribute;
@@ -53,6 +58,7 @@ fn source_directory(name: &str) -> Option<&str> {
 }
 
 /// One relationship of a part.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) struct Relationship {
     pub(super) id: String,
     pub(super) kind: String,
@@ -63,22 +69,24 @@ pub(super) struct Relationship {
     target_at: Option<Range<usize>>,
 }
 
-/// The relationships part of one part: its bytes and the relationships they hold. A part
-/// without relationships has none, and adding one creates the part.
+/// The relationships part of one part, read: the relationships it holds and where a new
+/// one goes. The bytes stay with the caller, and a method that writes them takes them. A
+/// part without relationships has none, and adding one creates the part.
 pub(super) struct Relationships {
-    bytes: Vec<u8>,
-    /// The part read, or `None` when the package lacks it.
+    /// The part's root and where a new relationship goes, or `None` when the document
+    /// lacks the part. Its children are in `list`.
     xml: Option<PartXml>,
     list: Vec<Relationship>,
+    /// The number `n` of the largest id `rId<n>`, ignoring ASCII case, or zero.
+    largest: u64,
 }
 
 impl Relationships {
     /// Reads a relationships part, refusing it as [`PartXml::read`] does.
-    pub(super) fn read(bytes: Vec<u8>, limits: &Limits) -> Result<Self, String> {
-        let xml = PartXml::read(&bytes, NAMESPACE, "Relationships", limits)?;
-        let list = xml
-            .children
-            .iter()
+    pub(super) fn read(bytes: &[u8], limits: &Limits) -> Result<Self, String> {
+        let mut xml = PartXml::read(bytes, NAMESPACE, "Relationships", limits)?;
+        let list: Vec<Relationship> = mem::take(&mut xml.children)
+            .into_iter()
             .filter(|child| child.local == "Relationship")
             .map(|child| {
                 let value = |name| child.attribute(name).unwrap_or_default().to_owned();
@@ -92,10 +100,19 @@ impl Relationships {
             })
             .collect();
         Ok(Self {
-            bytes,
+            largest: largest_number(&list),
             xml: Some(xml),
             list,
         })
+    }
+
+    /// The relationships of a part the document lacks: none.
+    fn missing() -> Self {
+        Self {
+            xml: None,
+            list: Vec::new(),
+            largest: 0,
+        }
     }
 
     /// Whether the package has the part.
@@ -127,42 +144,93 @@ impl Relationships {
             .find(|id| !used.contains(&id.to_ascii_lowercase()))
     }
 
-    /// The part's bytes with a new internal relationship added after the others, or a new
-    /// part holding only that relationship.
-    pub(super) fn with_relationship(&self, id: &str, kind: &str, target: &str) -> Vec<u8> {
-        let name = self.element_name();
-        self.appended(&relationship(&name, id, kind, target))
-    }
-
-    /// The part's bytes with external relationships of type `kind` added after the others,
-    /// one for each id and target, or a new part holding only them.
-    #[cfg_attr(not(feature = "markdown"), expect(dead_code))]
-    pub(super) fn with_external(&self, kind: &str, targets: &[(String, String)]) -> Vec<u8> {
-        let name = self.element_name();
-        let elements: String = targets
-            .iter()
-            .map(|(id, target)| {
-                let element = relationship(&name, id, kind, target);
-                let open = element.len() - "/>".len();
-                format!(r#"{} TargetMode="External"/>"#, &element[..open])
-            })
-            .collect();
-        self.appended(&elements)
+    /// `bytes`, the part this was read from, with a new internal relationship added after
+    /// the others, or a new part holding only that relationship.
+    pub(super) fn with_relationship(
+        &self,
+        bytes: &[u8],
+        id: &str,
+        kind: &str,
+        target: &str,
+    ) -> Vec<u8> {
+        let (element, _) = element(&self.element_name(), id, kind, target, false);
+        match &self.xml {
+            Some(xml) => xml.appended(bytes, &element),
+            None => new_part(&element).into_bytes(),
+        }
     }
 
     /// The number `n` of the largest id `rId<n>` of the part, ignoring ASCII case, or zero.
     #[cfg_attr(not(feature = "markdown"), expect(dead_code))]
     pub(super) fn largest_number(&self) -> u64 {
-        self.list
-            .iter()
-            .filter_map(|relationship| {
-                let (prefix, number) = relationship.id.split_at_checked(3)?;
-                prefix
-                    .eq_ignore_ascii_case("rId")
-                    .then(|| number.parse().ok())?
-            })
-            .max()
-            .unwrap_or(0)
+        self.largest
+    }
+
+    /// New relationships of type `kind`, one for each id and target, outside the package
+    /// when `external`, written as elements of the part.
+    pub(super) fn elements(
+        &self,
+        kind: &str,
+        targets: &[(String, String)],
+        external: bool,
+    ) -> Added {
+        let name = self.element_name();
+        let mut added = Added {
+            markup: String::new(),
+            list: Vec::with_capacity(targets.len()),
+        };
+        for (id, target) in targets {
+            let (element, value) = element(&name, id, kind, target, external);
+            let at = added.markup.len();
+            added.markup.push_str(&element);
+            added.list.push(Relationship {
+                id: id.clone(),
+                kind: kind.to_owned(),
+                target: target.clone(),
+                external,
+                target_at: Some(at + value.start..at + value.end),
+            });
+        }
+        added
+    }
+
+    /// What reading the part would refuse it with under `limits` once `added` is added to
+    /// it, as [`Relationships::read`] refuses a part.
+    pub(super) fn refusal(&self, added: &Added, limits: &Limits) -> Option<String> {
+        match &self.xml {
+            Some(xml) => xml.refusal(NAMESPACE, &added.markup, limits),
+            None => Self::read(new_part(&added.markup).as_bytes(), limits).err(),
+        }
+    }
+
+    /// The size of the part's bytes, now `size`, once `added` is added to them.
+    pub(super) fn size_with(&self, size: usize, added: &Added) -> usize {
+        match &self.xml {
+            Some(xml) => size + xml.growth(&added.markup),
+            None => new_part(&added.markup).len(),
+        }
+    }
+
+    /// Adds `added`, written for this part, after the last relationship: its elements are
+    /// spliced into `bytes`, the part as this read it or as earlier additions left it, and
+    /// its relationships join the list. When the document lacks the part, `bytes` becomes
+    /// a new part holding only them.
+    pub(super) fn add(&mut self, bytes: &mut Vec<u8>, added: Added) {
+        let xml = self.xml.get_or_insert_with(|| {
+            *bytes = new_part("").into_bytes();
+            PartXml::read(bytes, NAMESPACE, "Relationships", &Limits::default())
+                .expect("a new relationships part reads")
+        });
+        let at = xml.append(bytes, &added.markup);
+        self.largest = self.largest.max(largest_number(&added.list));
+        self.list.extend(added.list.into_iter().map(|relationship| {
+            Relationship {
+                target_at: relationship
+                    .target_at
+                    .map(|range| at + range.start..at + range.end),
+                ..relationship
+            }
+        }));
     }
 
     /// The name a `Relationship` element of the part takes, with the prefix the part
@@ -174,41 +242,73 @@ impl Relationships {
         )
     }
 
-    /// The part's bytes with `elements` after its last relationship, or a new part holding
-    /// only them.
-    fn appended(&self, elements: &str) -> Vec<u8> {
-        let Some(xml) = &self.xml else {
-            return format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<Relationships xmlns=\"{NAMESPACE}\">{elements}</Relationships>"
-            )
-            .into_bytes();
-        };
-        xml.appended(&self.bytes, elements)
-    }
-
-    /// The part's bytes with the relationship `id` pointing at `target`, or `None` when it
-    /// has no such relationship or its target cannot be located.
-    pub(super) fn retargeted(&self, id: &str, target: &str) -> Option<Vec<u8>> {
+    /// `bytes`, the part this was read from, with the relationship `id` pointing at
+    /// `target`, or `None` when it has no such relationship or its target cannot be
+    /// located.
+    pub(super) fn retargeted(&self, bytes: &[u8], id: &str, target: &str) -> Option<Vec<u8>> {
         let range = self.get(id)?.target_at.clone()?;
         Some(
             [
-                &self.bytes[..range.start],
+                &bytes[..range.start],
                 quoted(target).as_bytes(),
-                &self.bytes[range.end..],
+                &bytes[range.end..],
             ]
             .concat(),
         )
     }
 }
 
-/// A `Relationship` element named `name`.
-fn relationship(name: &str, id: &str, kind: &str, target: &str) -> String {
+/// Relationships written as elements of a part, to add to it with
+/// [`Relationships::add`].
+pub(super) struct Added {
+    markup: String,
+    /// The relationships, with where each target is written in `markup`.
+    list: Vec<Relationship>,
+}
+
+/// A new relationships part holding `elements`.
+fn new_part(elements: &str) -> String {
     format!(
-        r#"<{name} Id="{}" Type="{}" Target="{}"/>"#,
-        quoted(id),
-        quoted(kind),
-        quoted(target)
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<Relationships xmlns=\"{NAMESPACE}\">{elements}</Relationships>"
     )
+}
+
+/// The number `n` of the largest id `rId<n>` in `list`, ignoring ASCII case, or zero.
+fn largest_number(list: &[Relationship]) -> u64 {
+    list.iter()
+        .filter_map(|relationship| {
+            let (prefix, number) = relationship.id.split_at_checked(3)?;
+            prefix
+                .eq_ignore_ascii_case("rId")
+                .then(|| number.parse().ok())?
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// A `Relationship` element named `name`, outside the package when `external`, and where
+/// the value of its `Target` is written in it.
+fn element(
+    name: &str,
+    id: &str,
+    kind: &str,
+    target: &str,
+    external: bool,
+) -> (String, Range<usize>) {
+    let mut element = format!(
+        r#"<{name} Id="{}" Type="{}" Target=""#,
+        quoted(id),
+        quoted(kind)
+    );
+    let start = element.len();
+    element.push_str(&quoted(target));
+    let value = start..element.len();
+    element.push_str(if external {
+        r#"" TargetMode="External"/>"#
+    } else {
+        r#""/>"#
+    });
+    (element, value)
 }
 
 /// An attribute value escaped for either quote.
@@ -218,21 +318,171 @@ fn quoted(value: &str) -> String {
     escaped.replace('\'', "&apos;")
 }
 
-impl Document {
-    /// The relationships in part `name`; none when the document lacks the part.
-    pub(super) fn relationships(&self, name: &str) -> Result<Relationships, EditError> {
-        if !self.has_part(name) {
-            return Ok(Relationships {
-                bytes: Vec::new(),
-                xml: None,
-                list: Vec::new(),
-            });
+/// A relationships part as the edits of one batch left it, read once for the batch and
+/// kept in its journal: see [`Document::add_relationships`].
+pub(super) struct Cached {
+    /// The name the document keeps the part under.
+    name: String,
+    relationships: Relationships,
+    /// The part's bytes, decompressed from the package to read it, while the document
+    /// does not hold them, so that the first addition need not decompress them again: it
+    /// gives them to the document. A batch that reads the part and adds nothing keeps them
+    /// to its end.
+    read: Option<Vec<u8>>,
+    /// Whether the batch has added relationships to the part, recording in its journal
+    /// the bytes the part had before. Later additions are spliced into the bytes the
+    /// document holds, and record nothing: undoing the batch restores those bytes.
+    written: bool,
+    /// What reading the part would refuse it with, once an addition made it break the
+    /// limits on XML: the next edit that reads it here is refused with it, as one reading
+    /// the bytes is.
+    refused: Option<String>,
+}
+
+impl Cached {
+    /// The relationships kept, unless reading the part, here named `name` as the caller
+    /// names it, would refuse it.
+    fn relationships(&self, name: &str) -> Result<&Relationships, EditError> {
+        match &self.refused {
+            Some(message) => Err(EditError::UnusablePart {
+                name: name.to_owned(),
+                message: message.clone(),
+            }),
+            None => Ok(&self.relationships),
         }
-        let bytes = self.part(name)?.into_owned();
-        Relationships::read(bytes, &self.limits).map_err(|message| EditError::UnusablePart {
-            name: name.to_owned(),
-            message,
-        })
+    }
+}
+
+impl Journal {
+    /// Drops the relationships kept for the batch when an edit writes or removes their
+    /// part whole, part `name`.
+    pub(super) fn forget(&mut self, name: &str) {
+        if self
+            .relationships
+            .as_ref()
+            .is_some_and(|cached| cached.name.eq_ignore_ascii_case(name))
+        {
+            self.relationships = None;
+        }
+    }
+}
+
+impl Document {
+    /// The relationships in part `name` as edits left them, none when the document lacks
+    /// the part, and the part's bytes when they were decompressed from the package rather
+    /// than held by the document, for a caller that writes them.
+    pub(super) fn relationships(
+        &self,
+        name: &str,
+    ) -> Result<(Relationships, Option<Vec<u8>>), EditError> {
+        if !self.has_part(name) {
+            return Ok((Relationships::missing(), None));
+        }
+        let bytes = self.part(name)?;
+        let relationships = Relationships::read(&bytes, &self.limits).map_err(|message| {
+            EditError::UnusablePart {
+                name: name.to_owned(),
+                message,
+            }
+        })?;
+        let read = match bytes {
+            Cow::Owned(bytes) => Some(bytes),
+            Cow::Borrowed(_) => None,
+        };
+        Ok((relationships, read))
+    }
+
+    /// The relationships in part `name` as the edits of the batch that `journal` records
+    /// left them, read on the first call of the batch and kept in `journal`, so that a
+    /// batch reads the part once however many edits add to it. A read is refused as
+    /// [`Document::relationships`] refuses one, the additions of the batch included.
+    pub(super) fn batch_relationships<'a>(
+        &self,
+        name: &str,
+        journal: &'a mut Journal,
+    ) -> Result<&'a Relationships, EditError> {
+        let kept = self.kept_name(name);
+        let cached = match journal.relationships.take() {
+            Some(cached) if cached.name.eq_ignore_ascii_case(kept) => cached,
+            _ => {
+                let (relationships, read) = self.relationships(name)?;
+                Cached {
+                    name: kept.to_owned(),
+                    relationships,
+                    read,
+                    written: false,
+                    refused: None,
+                }
+            }
+        };
+        journal.relationships.insert(cached).relationships(name)
+    }
+
+    /// Adds relationships of type `kind` to part `name`, one for each id and target,
+    /// outside the package when `external`, after the others, recording in `journal` what
+    /// the addition overwrote. The part is created when the document lacks it, and
+    /// refused as [`Document::set_part`] refuses bytes.
+    ///
+    /// The first addition of a batch writes the part whole, recording its bytes. Later ones
+    /// splice their elements into the bytes the document holds and record nothing, since
+    /// undoing the first restores the part ([`Document::batch_relationships`] reads it
+    /// once). A batch of many additions so copies the part once, not once for each, though
+    /// every addition moves the bytes after the root's end tag.
+    pub(super) fn add_relationships(
+        &mut self,
+        name: &str,
+        kind: &str,
+        targets: &[(String, String)],
+        external: bool,
+        journal: &mut Journal,
+    ) -> Result<(), EditError> {
+        self.batch_relationships(name, journal)?;
+        let name = self.kept_name(name).to_owned();
+        let Cached {
+            mut relationships,
+            read,
+            written,
+            ..
+        } = journal
+            .relationships
+            .take()
+            .expect("the read above keeps the part's relationships");
+        let added = relationships.elements(kind, targets, external);
+        let refused = relationships.refusal(&added, &self.limits);
+        let held = match self.parts.get(&name) {
+            Some(Some(bytes)) if written => Some(bytes.len()),
+            _ => None,
+        };
+        if let Some(size) = held {
+            let size = relationships.size_with(size, &added) as u64;
+            self.check_size(
+                &name,
+                size,
+                self.total_size(self.main_size, Some((&name, size))),
+            )?;
+            let bytes = self
+                .parts
+                .get_mut(&name)
+                .and_then(Option::as_mut)
+                .expect("the part is held, as checked above");
+            relationships.add(bytes, added);
+        } else {
+            let mut bytes = match read {
+                Some(bytes) => bytes,
+                None if relationships.exists() => self.part(&name)?.into_owned(),
+                None => Vec::new(),
+            };
+            relationships.add(&mut bytes, added);
+            self.set_part(&name, bytes, journal)?;
+        }
+        journal.relationships = Some(Cached {
+            name,
+            relationships,
+            read: None,
+            written: true,
+            refused,
+        });
+        Ok(())
     }
 
     /// An `Id` for a new relationship of the main part, which `relationships` holds: one
@@ -261,8 +511,7 @@ impl Document {
             let Some(directory) = source_directory(part) else {
                 continue;
             };
-            let bytes = self.part(part)?.into_owned();
-            let Ok(relationships) = Relationships::read(bytes, &self.limits) else {
+            let Ok(relationships) = Relationships::read(&self.part(part)?, &self.limits) else {
                 count += 1;
                 continue;
             };
@@ -280,6 +529,8 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const REPORT: &[u8] = include_bytes!("../../tests/fixtures/textutil/report-en.docx");
 
     #[test]
     fn relationships_parts_are_found_by_name() {
@@ -319,18 +570,174 @@ mod tests {
             "<Relationship Id='RID1' Type='urn:t' Target='a.png'/>",
             "<Relationship Id='rId3' Type='urn:t' Target='b.png'/></Relationships>"
         );
-        let relationships =
-            Relationships::read(xml.as_bytes().to_vec(), &Limits::default()).expect("reads");
+        let relationships = Relationships::read(xml.as_bytes(), &Limits::default()).expect("reads");
         assert_eq!(relationships.unused_id(0).as_deref(), Some("rId2"));
         assert_eq!(relationships.unused_id(2).as_deref(), Some("rId4"));
         assert_eq!(relationships.unused_id(u64::MAX), None);
         let retargeted = relationships
-            .retargeted("rId3", "media/c'd.png")
+            .retargeted(xml.as_bytes(), "rId3", "media/c'd.png")
             .expect("found");
         assert_eq!(
             String::from_utf8(retargeted).expect("UTF-8"),
             xml.replace("'b.png'", "'media/c&apos;d.png'")
         );
-        assert!(relationships.retargeted("rId9", "x").is_none());
+        assert!(
+            relationships
+                .retargeted(xml.as_bytes(), "rId9", "x")
+                .is_none()
+        );
+    }
+
+    /// Relationships added in place read as the part they make, read anew: the same
+    /// relationships with their targets where they are written, and the same largest id,
+    /// whether the part has relationships behind a prefix, an empty root, or is missing.
+    #[test]
+    fn relationships_added_in_place_read_as_the_part_they_make() {
+        let parts = [
+            Some(concat!(
+                "<r:Relationships xmlns:r='http://schemas.openxmlformats.org/package/2006/relationships'>",
+                "<r:Relationship Id='rId9' Type='urn:t' Target='a.png'/><!-- c -->\n</r:Relationships>"
+            )),
+            Some(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships" />"#,
+            ),
+            None,
+        ];
+        for xml in parts {
+            let (mut relationships, mut bytes) = match xml {
+                Some(xml) => (
+                    Relationships::read(xml.as_bytes(), &Limits::default()).expect("reads"),
+                    xml.as_bytes().to_vec(),
+                ),
+                None => (Relationships::missing(), Vec::new()),
+            };
+            for (round, external) in [false, true, true].into_iter().enumerate() {
+                let targets: Vec<(String, String)> = (0..2)
+                    .map(|k| {
+                        let id = format!("RID{}", 10 + 2 * round + k);
+                        (id, format!("t{round}{k}&\"'<\t>.png"))
+                    })
+                    .collect();
+                let added = relationships.elements("urn:k&", &targets, external);
+                let size = relationships.size_with(bytes.len(), &added);
+                relationships.add(&mut bytes, added);
+                assert_eq!(bytes.len(), size, "{xml:?}");
+                let read = Relationships::read(&bytes, &Limits::default()).expect("reads");
+                assert_eq!(read.list, relationships.list, "{xml:?}");
+                assert_eq!(read.largest, relationships.largest, "{xml:?}");
+            }
+            assert_eq!(relationships.largest, 15, "{xml:?}");
+        }
+        let mut relationships = Relationships::missing();
+        let mut bytes = Vec::new();
+        let added = relationships.elements("urn:k", &[("rId1".into(), "a".into())], false);
+        relationships.add(&mut bytes, added);
+        assert_eq!(
+            String::from_utf8(bytes).expect("UTF-8"),
+            concat!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n",
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+                r#"<Relationship Id="rId1" Type="urn:k" Target="a"/></Relationships>"#
+            )
+        );
+    }
+
+    /// An addition is refused with what reading the part with it is refused with, under
+    /// limits the part as it is reads within: too many attributes, too deep, or nothing.
+    #[test]
+    fn an_addition_is_refused_as_reading_the_part_with_it_is() {
+        let parts = [
+            Some(concat!(
+                "<r:Relationships xmlns:r='http://schemas.openxmlformats.org/package/2006/relationships'>",
+                "<r:Relationship Id='rId9' Type='urn:t' Target='a.png'/><!-- c -->\n</r:Relationships>"
+            )),
+            Some(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships" />"#,
+            ),
+            None,
+        ];
+        let mut refusals = Vec::new();
+        for limits in [
+            Limits::default(),
+            Limits::default().with_max_attributes(3),
+            Limits::default().with_max_attributes(2),
+            Limits::default().with_max_xml_depth(1),
+        ] {
+            for xml in parts {
+                if xml.is_some_and(|xml| Relationships::read(xml.as_bytes(), &limits).is_err()) {
+                    continue;
+                }
+                for external in [false, true] {
+                    let (mut relationships, mut bytes) = match xml {
+                        Some(xml) => (
+                            Relationships::read(xml.as_bytes(), &Limits::default()).expect("reads"),
+                            xml.as_bytes().to_vec(),
+                        ),
+                        None => (Relationships::missing(), Vec::new()),
+                    };
+                    let target = [("rId20".to_owned(), "b.png".to_owned())];
+                    let added = relationships.elements("urn:k", &target, external);
+                    let refusal = relationships.refusal(&added, &limits);
+                    relationships.add(&mut bytes, added);
+                    let read = Relationships::read(&bytes, &limits).err();
+                    assert_eq!(refusal, read, "{xml:?} {limits:?} {external}");
+                    refusals.extend(refusal);
+                }
+            }
+        }
+        refusals.sort();
+        refusals.dedup();
+        assert_eq!(
+            refusals,
+            [
+                "XML nests elements deeper than the limit of 1",
+                "an XML element has more attributes than the limit of 2",
+                "an XML element has more attributes than the limit of 3",
+            ]
+        );
+    }
+
+    /// Reading the part during a batch sees the relationships the batch added in place,
+    /// and an addition after an edit wrote the part whole reads it as that edit left it,
+    /// not as the batch kept it. Undoing the batch restores the part.
+    #[test]
+    fn a_batch_reads_its_additions_and_a_part_written_whole_again() {
+        let mut document = Document::open(REPORT).expect("opens");
+        let (name, _) = part_of(document.main_part_name());
+        let original = document.part(&name).expect("reads").into_owned();
+        let mut journal = Journal::new();
+        let link = |id: &str| [(id.to_owned(), format!("https://example.com/{id}"))];
+        for id in ["rId90", "rId91"] {
+            document
+                .add_relationships(&name, "urn:link", &link(id), true, &mut journal)
+                .expect("adds");
+        }
+        let ids: Vec<String> = document
+            .relationships(&name)
+            .expect("reads")
+            .0
+            .iter()
+            .map(|relationship| relationship.id.clone())
+            .collect();
+        assert!(
+            ids.ends_with(&["rId90".to_owned(), "rId91".to_owned()]),
+            "{ids:?}"
+        );
+
+        document
+            .set_part(&name, original.clone(), &mut journal)
+            .expect("writes");
+        document
+            .add_relationships(&name, "urn:link", &link("rId92"), true, &mut journal)
+            .expect("adds");
+        let mut expected = original.clone();
+        let mut read = Relationships::read(&original, &Limits::default()).expect("reads");
+        let added = read.elements("urn:link", &link("rId92"), true);
+        read.add(&mut expected, added);
+        assert_eq!(*document.part(&name).expect("reads"), expected);
+
+        document.undo(journal);
+        assert!(!document.is_edited());
+        assert_eq!(*document.part(&name).expect("reads"), original);
     }
 }

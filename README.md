@@ -215,11 +215,12 @@ The same suite holds a large document to the size of its main part, and, with th
 limit, or with tables the parser would pad past its length, is refused before it is
 parsed, the writer stops at the part limit, and no table, link or nesting makes the
 output grow more than in proportion to the text, or the XML deeper. Inserting the
-longest text the limits allow, and a batch of five thousand insertions, stay within the
-same kind of cap and deadline. Extracting text refuses every hostile package with the
-error opening gives, writes a large document, a row of a hundred thousand cells and
-tables nested 64 deep under a cap of half a mebibyte, and writes no more than seven
-times the markup of the shortest tables that ask for empty cells.
+longest text the limits allow, a batch of five thousand insertions and one of three
+thousand links stay within the same kind of cap and deadline. Extracting text refuses
+every hostile package with the error opening gives, writes a large document, a row of a
+hundred thousand cells and tables nested 64 deep under a cap of half a mebibyte, and
+writes no more than seven times the markup of the shortest tables that ask for empty
+cells.
 
 ## Development
 
