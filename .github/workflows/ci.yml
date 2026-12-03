@@ -3,7 +3,8 @@
 # - Actions are pinned by commit SHA with the version in a comment; Dependabot updates them
 #   (`.github/dependabot.yml`).
 # - The compiler and its components come from `rust-toolchain.toml`; every cargo command
-#   runs with `--locked`. The `msrv` job builds with the `rust-version` of `Cargo.toml`.
+#   runs with `--locked`. The `msrv` job builds with the `rust-version` of `Cargo.toml`,
+#   and the `fuzz` job with nightly, which fuzzing needs.
 # - Tests run on Linux, macOS and Windows; the other jobs on Linux.
 # - Tools come from `taiki-e/install-action` at pinned versions, without a fallback to
 #   `cargo-binstall`.
@@ -43,6 +44,8 @@ jobs:
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install --no-self-update
       - run: cargo fmt --all -- --check
+      # The fuzz targets are a crate of their own (`fuzz/Cargo.toml`).
+      - run: cargo fmt --manifest-path fuzz/Cargo.toml -- --check
 
   clippy:
     if: github.event_name != 'schedule'
@@ -132,6 +135,34 @@ jobs:
           echo "RUSTUP_TOOLCHAIN=$msrv" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo check --all-targets --all-features --locked
+
+  fuzz:
+    # Builds the fuzz targets and runs each for a minute from corpora seeded with the
+    # fixtures, so that the targets keep compiling. Longer runs are local: `fuzz/README.md`.
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # As in the `msrv` job, `RUSTUP_TOOLCHAIN` overrides `rust-toolchain.toml`.
+      - name: Install nightly Rust
+        run: |
+          rustup toolchain install nightly --profile minimal --no-self-update
+          echo "RUSTUP_TOOLCHAIN=nightly" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+      # `taiki-e/install-action` does not ship cargo-fuzz: built from crates.io.
+      - run: cargo install --locked cargo-fuzz@0.13.2
+      - run: cargo fuzz build
+      - name: Run each target for a minute
+        run: |
+          fuzz/seed.sh
+          for target in $(cargo fuzz list); do
+            cargo fuzz run "$target" -- -max_total_time=60 -rss_limit_mb=2048 -timeout=10
+          done
 
   deny:
     # The only job that also runs on schedule.
