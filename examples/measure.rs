@@ -10,14 +10,15 @@
 //! phase started, and the heap the phase leaves held. Synthetic documents carry a
 //! 16 MiB incompressible image part next to the main part, as scanned contracts do. With
 //! the `markdown` feature it also writes new documents from Markdown as long as the
-//! default limit allows, and inserts the same texts into a document.
+//! default limit allows, inserts the same texts into a document, and applies batches of
+//! insertions that each add a link.
 
 use std::io::{Cursor, Write};
 use std::time::Instant;
 
-#[cfg(feature = "markdown")]
-use docxee::Position;
 use docxee::{BlockKind, Document, Limits};
+#[cfg(feature = "markdown")]
+use docxee::{Edit, Position};
 use peak_alloc::PeakAlloc;
 use zip::write::SimpleFileOptions;
 
@@ -109,7 +110,8 @@ fn measure(name: &str, bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>>
 /// Writes new documents from Markdown up to the default limit on its length, and inserts
 /// the same texts after the first paragraph of a short document: prose, as a model writes
 /// a contract, text that is markup in nearly every character, the parser's worst case, and
-/// the most paragraphs a text can make.
+/// the most paragraphs a text can make. Then applies batches of insertions of one link
+/// each, which add to the relationships part.
 #[cfg(feature = "markdown")]
 fn markdown() -> Result<(), Box<dyn std::error::Error>> {
     let limit = usize::try_from(Limits::DEFAULT_MAX_MARKDOWN_BYTES)?;
@@ -151,6 +153,20 @@ fn markdown() -> Result<(), Box<dyn std::error::Error>> {
         })?;
         let saved = phase("save", || document.save())?;
         println!("  main part {:.1} MiB", main_part_size(&saved) as f64 / MIB);
+    }
+    for count in [1_000, 10_000] {
+        let edits: Vec<Edit> = (1..=count)
+            .map(|index| {
+                let link = format!("[{index}](https://example.com/{index})");
+                Edit::insert_markdown(first.clone(), Position::After, link)
+            })
+            .collect();
+        println!("\nA batch of {count} insertions of a link each");
+        header();
+        let mut document = Document::open(short.as_slice())?;
+        let base = document.revision();
+        phase("apply", || document.apply(base, &edits))?;
+        phase("save", || document.save())?;
     }
     Ok(())
 }

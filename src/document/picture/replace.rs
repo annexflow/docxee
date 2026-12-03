@@ -98,7 +98,7 @@ impl Document {
             ));
         }
         let (relationships_name, directory) = relationships::part_of(&self.main);
-        let relationships = self.relationships(&relationships_name)?;
+        let (relationships, read) = self.relationships(&relationships_name)?;
         let named: Vec<_> = relationships
             .iter()
             .filter(|candidate| candidate.id == relationship)
@@ -170,11 +170,17 @@ impl Document {
             return self.set_part(&old, bytes.into_owned(), journal);
         }
         let (media, target) = self.media_name(&directory, header.format, &relationships, &types);
-        let relationships_bytes = match &own {
-            Some(own) => relationships.with_relationship(own, &named.kind, &target),
-            None => relationships
-                .retargeted(&relationship, &target)
-                .ok_or_else(|| refused("its relationship's target cannot be located"))?,
+        let relationships_bytes = {
+            let held = match read {
+                Some(bytes) => Cow::Owned(bytes),
+                None => self.part(&relationships_name)?,
+            };
+            match &own {
+                Some(own) => relationships.with_relationship(&held, own, &named.kind, &target),
+                None => relationships
+                    .retargeted(&held, &relationship, &target)
+                    .ok_or_else(|| refused("its relationship's target cannot be located"))?,
+            }
         };
         self.set_part(&media, bytes.into_owned(), journal)?;
         self.set_part(&relationships_name, relationships_bytes, journal)?;
