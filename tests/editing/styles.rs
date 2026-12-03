@@ -2,13 +2,16 @@
 //! set on every paragraph of a block, and refused where the result would be unclear or
 //! would hide or show text.
 
-use docxee::{Address, BatchError, Document, Edit, EditError, Limits, ParagraphStyle};
+use docxee::{Address, BatchError, Boundary, Document, Edit, EditError, Limits, ParagraphStyle};
 
 use crate::compare::{self, Status};
 use crate::fixture;
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const W_STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+
+/// A tracked change of a paragraph's properties, which had none before it.
+const CHANGED: &str = r#"<w:pPrChange w:id="1" w:author="Reviewer" w:date="2026-12-01T10:00:00Z"><w:pPr/></w:pPrChange>"#;
 
 fn heading(level: u8) -> ParagraphStyle {
     ParagraphStyle::heading(level).expect("a heading level")
@@ -444,6 +447,58 @@ fn refusals_say_why_and_leave_the_document_as_it_was() {
             "malformed_block",
         ),
         (
+            // Rejecting the change puts back the properties it recorded, which name no
+            // style, and the style set here would go with them.
+            "a paragraph whose properties are a tracked change",
+            fixture::with_body(
+                &format!(
+                    r#"<w:p><w:pPr><w:jc w:val="center"/>{CHANGED}</w:pPr><w:r><w:t>Text</w:t></w:r></w:p>"#
+                ),
+                Some(normal),
+                "styles.xml",
+            ),
+            "p1",
+            ParagraphStyle::Quote,
+            "cuts_tracked_change",
+        ),
+        (
+            "a paragraph whose properties are a tracked change under another prefix",
+            fixture::with_body(
+                &format!(
+                    concat!(
+                        r#"<w:p xmlns:v="{W}"><w:pPr><v:pStyle v:val="Normal"/><v:pPrChange v:id="1" v:author="Reviewer">"#,
+                        r#"<v:pPr/></v:pPrChange></w:pPr><w:r><w:t>Text</w:t></w:r></w:p>"#
+                    ),
+                    W = W
+                ),
+                Some(normal),
+                "styles.xml",
+            ),
+            "p1",
+            ParagraphStyle::Quote,
+            "cuts_tracked_change",
+        ),
+        (
+            // The first paragraph takes the style, which is added for it, before the
+            // second refuses: both are undone.
+            "a content control whose second paragraph's properties are a tracked change",
+            fixture::with_body(
+                &format!(
+                    concat!(
+                        r#"<w:sdt><w:sdtContent><w:p><w:r><w:t>First</w:t></w:r></w:p>"#,
+                        r#"<w:p><w:pPr>{CHANGED}</w:pPr><w:r><w:t>Second</w:t></w:r></w:p>"#,
+                        r#"</w:sdtContent></w:sdt>"#
+                    ),
+                    CHANGED = CHANGED
+                ),
+                Some(normal),
+                "styles.xml",
+            ),
+            "sdt1",
+            heading(1),
+            "cuts_tracked_change",
+        ),
+        (
             "a styles relationship to the main part",
             fixture::with_body(text, None, "document.xml"),
             "p1",
@@ -678,6 +733,77 @@ fn a_block_refused_on_a_later_paragraph_leaves_nothing_behind() {
         .expect_err("refused");
     assert_eq!(error.code(), "malformed_block", "{error}");
     assert_unchanged(&document);
+}
+
+/// A batch that reaches a paragraph whose properties are a tracked change is refused
+/// there, and the replacement and the style added before it are undone: the document
+/// saves byte for byte as it was opened.
+#[test]
+fn a_batch_refused_on_tracked_paragraph_properties_leaves_the_bytes_as_they_were() {
+    let body = format!(
+        concat!(
+            r#"<w:p><w:r><w:t>First</w:t></w:r></w:p>"#,
+            r#"<w:p><w:pPr><w:jc w:val="center"/>{CHANGED}</w:pPr><w:r><w:t>Second</w:t></w:r></w:p>"#
+        ),
+        CHANGED = CHANGED
+    );
+    let bytes = fixture::with_body(&body, Some(""), "styles.xml");
+    let mut document = Document::open(bytes.as_slice()).expect("opens");
+    let base = document.revision();
+    let error = document
+        .apply(
+            base,
+            &[
+                Edit::replace_text(parse("p1"), "First", "One"),
+                Edit::set_paragraph_style(parse("p1"), heading(1)),
+                Edit::set_paragraph_style(parse("p2"), heading(1)),
+            ],
+        )
+        .expect_err("refused");
+    assert!(
+        matches!(
+            error,
+            BatchError::Refused {
+                index: 2,
+                error: EditError::CutsBoundary {
+                    boundary: Boundary::TrackedChange,
+                    ..
+                },
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(error.code(), "cuts_tracked_change");
+    assert_eq!(document.revision(), base);
+    assert_unchanged(&document);
+    assert_eq!(document.save().expect("saves"), bytes);
+}
+
+/// Only a change of the paragraph's own properties refuses a style. A tracked change of
+/// the paragraph mark's formatting (`w:rPrChange` in the paragraph's `w:rPr`) keeps no
+/// style, and an element of another namespace that shares the local name is not a
+/// tracked change.
+#[test]
+fn other_tracked_formatting_in_the_properties_does_not_refuse_a_style() {
+    let styles = r#"<w:style w:type="paragraph" w:styleId="Q"><w:name w:val="Quote"/></w:style>"#;
+    let properties = concat!(
+        r#"<w:jc w:val="center"/><w:rPr><w:b/><w:rPrChange w:id="2" w:author="Reviewer"><w:rPr/></w:rPrChange></w:rPr>"#,
+        r#"<x:pPrChange><w:pPr/></x:pPrChange>"#
+    );
+    let body = format!(r#"<w:p><w:pPr>{properties}</w:pPr><w:r><w:t>Text</w:t></w:r></w:p>"#);
+    let mut document =
+        Document::open(fixture::with_body(&body, Some(styles), "styles.xml")).expect("opens");
+    document
+        .set_paragraph_style(&parse("p1"), ParagraphStyle::Quote)
+        .expect("sets");
+    let main = part(&document.save().expect("saves"), "word/document.xml");
+    assert!(
+        main.contains(&format!(
+            r#"<w:p><w:pPr><w:pStyle w:val="Q"/>{properties}</w:pPr>"#
+        )),
+        "{main}"
+    );
 }
 
 /// A styles part may bind the WordprocessingML namespace to any prefix, to the default
