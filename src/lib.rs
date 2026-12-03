@@ -42,11 +42,9 @@ mod markdown;
 mod package;
 mod xml;
 
-#[cfg(feature = "markdown")]
-pub use document::Position;
 pub use document::{
     Address, Block, BlockKind, Blocks, Document, Edit, Extracted, Format, GridPlace, Match,
-    Matches, ParagraphStyle, ParseAddressError, Picture, Revision, extract_text,
+    Matches, ParagraphStyle, ParseAddressError, Picture, Position, Revision, extract_text,
     extract_text_to_string,
 };
 pub use error::{

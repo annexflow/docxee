@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::cell::OnceCell;
 use std::io::{Cursor, Write};
 use std::sync::OnceLock;
 
@@ -290,9 +291,10 @@ impl Session {
 
 /// Opens `bytes`, and when they open, reads the document, saves it, checks that the saved
 /// document reads the same, and edits it as a caller would: formats and replaces the whole
-/// text of each of its first paragraphs, fills its first empty paragraphs and cells, the
-/// first alone and the others in one batch, inserts Markdown after the first block and
-/// deletes it, each edit checked as [`Session::edit`] checks it.
+/// text of each of its first paragraphs, inserts a row after the first row and deletes that
+/// row, fills its first empty paragraphs and cells, the first alone and the others in one
+/// batch, inserts Markdown after the first block and deletes it, each edit checked as
+/// [`Session::edit`] checks it.
 pub fn open_and_edit(bytes: &[u8]) {
     let Ok(document) = Document::open_with_limits(bytes, &limits()) else {
         return;
@@ -327,6 +329,37 @@ pub fn open_and_edit(bytes: &[u8]) {
                     "{address} reads as replaced"
                 );
             },
+        );
+    }
+    let row = session
+        .reading()
+        .blocks
+        .iter()
+        .find(|seen| seen.kind == BlockKind::Row)
+        .map(|seen| seen.address.clone());
+    if let Some(row) = row {
+        let inserted = OnceCell::new();
+        session.edit(
+            true,
+            |document| {
+                let applied = document.insert_row(&row, Position::After);
+                applied.map(|address| inserted.set(address)).is_ok()
+            },
+            |_, after| {
+                let address = inserted.get().expect("an insertion that applied returns");
+                let seen = after.blocks.iter().find(|seen| seen.address == *address);
+                assert!(
+                    seen.is_some_and(
+                        |seen| seen.kind == BlockKind::Row && seen.text.trim().is_empty()
+                    ),
+                    "the new row {address} is an empty row of the outline"
+                );
+            },
+        );
+        session.edit(
+            true,
+            |document| document.delete_block(&row).is_ok(),
+            |_, _| {},
         );
     }
     fill_empty_blocks(&mut session);

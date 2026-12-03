@@ -10,8 +10,7 @@ use super::address::Address;
 use super::builtin_styles::ParagraphStyle;
 use super::edit::Journal;
 use super::format::Format;
-#[cfg(feature = "markdown")]
-use super::insert::Position;
+use super::inserted::Position;
 use super::picture::Picture;
 use crate::{BatchError, EditError};
 
@@ -116,6 +115,15 @@ pub enum Edit {
         /// The block to delete.
         address: Address,
     },
+    /// Insert a row with empty cells next to the row at `address`, as
+    /// [`Document::insert_row`] does. Made with [`Edit::insert_row`].
+    #[non_exhaustive]
+    InsertRow {
+        /// The row the new one goes next to, and copies.
+        address: Address,
+        /// Whether it goes before it or after it.
+        position: Position,
+    },
     /// Write `markdown` as blocks and insert them next to the block at `address`, as
     /// [`Document::insert_markdown`] does. Made with [`Edit::insert_markdown`].
     #[cfg(feature = "markdown")]
@@ -191,6 +199,11 @@ impl Edit {
         Self::DeleteBlock { address }
     }
 
+    /// An edit that inserts a row before or after the row at `address`.
+    pub fn insert_row(address: Address, position: Position) -> Self {
+        Self::InsertRow { address, position }
+    }
+
     /// An edit that writes `markdown` as blocks and inserts them before or after the block
     /// at `address`.
     #[cfg(feature = "markdown")]
@@ -215,7 +228,8 @@ impl Edit {
             | Self::SetParagraphStyle { address, .. }
             | Self::InsertPicture { address, .. }
             | Self::ReplacePicture { address, .. }
-            | Self::DeleteBlock { address } => address,
+            | Self::DeleteBlock { address }
+            | Self::InsertRow { address, .. } => address,
             #[cfg(feature = "markdown")]
             Self::InsertMarkdown { address, .. } => address,
         }
@@ -224,7 +238,7 @@ impl Edit {
     /// Whether the edit renumbers blocks after the one it applies to.
     fn renumbers(&self) -> bool {
         match self {
-            Self::DeleteBlock { .. } => true,
+            Self::DeleteBlock { .. } | Self::InsertRow { .. } => true,
             #[cfg(feature = "markdown")]
             Self::InsertMarkdown { .. } => true,
             _ => false,
@@ -248,11 +262,11 @@ impl Document {
     ///
     /// Every address names a block of `base`, as the caller read it: deleting or
     /// inserting blocks does not renumber the blocks that later edits of the batch name,
-    /// and an error names the address the edit was given. An edit of a block that an
-    /// earlier edit deleted, or that lies inside one, is refused as
-    /// [`EditError::NoSuchBlock`]. Blocks the batch inserts have no address in `base`, so
-    /// no later edit of the batch names them; blocks it inserts after one block follow
-    /// each other in the batch's order.
+    /// and an error names the address the edit was given; rows and cells alike. An edit of
+    /// a block that an earlier edit deleted, or that lies inside one, is refused as
+    /// [`EditError::NoSuchBlock`]. Blocks and rows the batch inserts have no address in
+    /// `base`, so no later edit of the batch names them; blocks or rows it inserts after
+    /// one block or row follow each other in the batch's order.
     ///
     /// ```
     /// # fn run(document: &mut docxee::Document) -> Result<(), Box<dyn std::error::Error>> {
@@ -358,6 +372,9 @@ impl Document {
                 self.replace_picture_recorded(address, *index, Cow::Borrowed(bytes), journal)
             }
             Edit::DeleteBlock { .. } => self.delete_recorded(address, journal),
+            Edit::InsertRow { position, .. } => self
+                .insert_row_recorded(address, *position, journal)
+                .map(drop),
             #[cfg(feature = "markdown")]
             Edit::InsertMarkdown {
                 position, markdown, ..

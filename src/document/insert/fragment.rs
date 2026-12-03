@@ -10,7 +10,8 @@ use crate::document::address::Address;
 use crate::document::builtin_styles::ParagraphStyle;
 use crate::document::edit::Journal;
 use crate::document::index::{
-    BlockNode, CellNode, Container, Index, IndexError, InsertedTable, Paragraph, Row, Table,
+    BlockNode, CellNode, Container, Index, IndexError, InsertedRow, InsertedTable, Paragraph, Row,
+    Table,
 };
 use crate::document::names::FieldState;
 use crate::document::paragraph::{ParagraphTree, Visibility};
@@ -127,7 +128,7 @@ impl Document {
             paragraphs: Vec::with_capacity(fragment.paragraphs.len()),
             xml: Vec::with_capacity(fragment.paragraphs.len()),
             top: Vec::new(),
-            tables: 0,
+            serials: 0,
             length: 0,
         };
         let blocks = fragment
@@ -141,7 +142,7 @@ impl Document {
             mut paragraphs,
             xml: paragraph_xml,
             top,
-            tables,
+            serials,
             length,
             ..
         } = builder;
@@ -175,7 +176,7 @@ impl Document {
         if !declared.is_empty() {
             self.index.add_scope(place.scope, declared);
         }
-        self.serials += tables;
+        self.serials += serials;
         self.main_size = main_size;
         Ok(blocks)
     }
@@ -247,7 +248,7 @@ struct Builder<'a> {
     inner_scope: usize,
     /// The declarations a block written right in the place carries.
     declarations: String,
-    /// The id the first paragraph takes, and the serial the first table.
+    /// The id the first paragraph takes, and the serial the first table or row.
     first_id: usize,
     first_serial: u64,
     paragraphs: Vec<Paragraph>,
@@ -255,7 +256,8 @@ struct Builder<'a> {
     xml: Vec<String>,
     /// Positions in `paragraphs` of those written right in the place.
     top: Vec<usize>,
-    tables: u64,
+    /// Serials the tables and rows took.
+    serials: u64,
     /// Bytes of the blocks as saving writes them.
     length: usize,
 }
@@ -297,46 +299,23 @@ impl Builder<'_> {
                 ))
             }
             BlockNode::Table(table) => {
-                let paragraphs = &self.fragment.paragraphs;
-                let mut pieces: Vec<Box<str>> = Vec::new();
-                let mut from = table.range.start;
+                let (Some(first), Some(last)) = (table.rows.first(), table.rows.last()) else {
+                    return Err("a table holds no row".to_owned());
+                };
+                let mut head = self.wrapped[table.range.start..first.range.start].to_owned();
+                if top {
+                    declare(&mut head, "<w:tbl", &self.declarations)?;
+                }
+                let tail = &self.wrapped[last.range.end..table.range.end];
+                self.length += head.len() + tail.len();
+                let serial = self.serial();
+                // What lies between two rows is written with the second.
+                let mut from = first.range.start;
                 let mut rows = Vec::with_capacity(table.rows.len());
                 for row in &table.rows {
-                    let mut cells = Vec::with_capacity(row.cells.len());
-                    for cell in &row.cells {
-                        let blocks = &cell.content.blocks;
-                        let (Some(first), Some(last)) = (blocks.first(), blocks.last()) else {
-                            return Err("a cell holds no block".to_owned());
-                        };
-                        pieces.push(self.wrapped[from..first.range(paragraphs).start].into());
-                        from = last.range(paragraphs).end;
-                        let blocks = blocks
-                            .iter()
-                            .map(|block| self.block(block, false))
-                            .collect::<Result<_, _>>()?;
-                        cells.push(CellNode {
-                            content: Container { blocks },
-                            grid: cell.grid,
-                            markup: cell.markup,
-                        });
-                    }
-                    // The rows sit in the table, inside the declarations it carries.
-                    rows.push(Row {
-                        range: at..at,
-                        scope: self.inner_scope,
-                        wrapped: row.wrapped,
-                        cells,
-                    });
+                    rows.push(self.row(row, from)?);
+                    from = row.range.end;
                 }
-                pieces.push(self.wrapped[from..table.range.end].into());
-                if top {
-                    let mut first = pieces[0].to_string();
-                    declare(&mut first, "<w:tbl", &self.declarations)?;
-                    pieces[0] = first.into_boxed_str();
-                }
-                self.length += pieces.iter().map(|piece| piece.len()).sum::<usize>();
-                let serial = self.first_serial + self.tables;
-                self.tables += 1;
                 Ok(BlockNode::Table(Box::new(Table {
                     range: at..at,
                     scope,
@@ -344,12 +323,63 @@ impl Builder<'_> {
                     hiding: table.hiding,
                     inserted: Some(Box::new(InsertedTable {
                         serial,
-                        pieces: pieces.into_boxed_slice(),
+                        head: head.into_boxed_str(),
+                        tail: tail.into(),
                     })),
                 })))
             }
             BlockNode::ContentControl(_) => Err("a content control was written".to_owned()),
         }
+    }
+}
+
+impl Builder<'_> {
+    /// The inserted row for `row` of a table of the fragment, written from `from`.
+    fn row(&mut self, row: &Row, from: usize) -> Result<Row, String> {
+        let at = self.place.offset;
+        let paragraphs = &self.fragment.paragraphs;
+        let mut from = from;
+        let mut pieces: Vec<Box<str>> = Vec::with_capacity(row.cells.len() + 1);
+        let mut cells = Vec::with_capacity(row.cells.len());
+        for cell in &row.cells {
+            let blocks = &cell.content.blocks;
+            let (Some(first), Some(last)) = (blocks.first(), blocks.last()) else {
+                return Err("a cell holds no block".to_owned());
+            };
+            pieces.push(self.wrapped[from..first.range(paragraphs).start].into());
+            from = last.range(paragraphs).end;
+            let blocks = blocks
+                .iter()
+                .map(|block| self.block(block, false))
+                .collect::<Result<_, _>>()?;
+            cells.push(CellNode {
+                content: Container { blocks },
+                grid: cell.grid,
+                markup: cell.markup,
+                continues: cell.continues,
+            });
+        }
+        pieces.push(self.wrapped[from..row.range.end].into());
+        self.length += pieces.iter().map(|piece| piece.len()).sum::<usize>();
+        // The rows sit in the table, inside the declarations it carries.
+        Ok(Row {
+            range: at..at,
+            scope: self.inner_scope,
+            wrapped: row.wrapped,
+            header: row.header,
+            inserted: Some(Box::new(InsertedRow {
+                serial: self.serial(),
+                after: None,
+                pieces: pieces.into_boxed_slice(),
+            })),
+            cells,
+        })
+    }
+
+    /// The serial the next inserted table or row takes.
+    fn serial(&mut self) -> u64 {
+        self.serials += 1;
+        self.first_serial + self.serials - 1
     }
 }
 

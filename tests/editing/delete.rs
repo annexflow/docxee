@@ -435,10 +435,9 @@ fn a_container_keeps_the_paragraph_it_must_end_with() {
 }
 
 #[test]
-fn rows_cells_and_missing_blocks_are_not_deleted() {
+fn cells_and_missing_blocks_are_not_deleted() {
     let mut document = Document::open(fixture::word_like()).expect("opens");
     for (address, code) in [
-        ("t1.r1", "row_block"),
         ("t1.r1.c1", "cell_block"),
         ("t1.r9", "no_such_block"),
         ("t1.r9.c1", "no_such_block"),

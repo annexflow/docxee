@@ -90,6 +90,16 @@ impl GridPlace {
     pub(super) fn extend_down(&mut self) {
         self.rows = self.rows.saturating_add(1);
     }
+
+    /// One row less for the cell at the top of a merge, whose last row left it.
+    pub(super) fn shrink(&mut self) {
+        self.rows = self.rows.saturating_sub(1);
+    }
+
+    /// The place of a cell that continues the cell above it.
+    pub(super) fn joined(self) -> Self {
+        Self { rows: 0, ..self }
+    }
 }
 
 /// A 32-bit count as a `usize`, which holds it on every target the crate builds for.
@@ -284,9 +294,9 @@ impl GridReader {
         self.cells.set(property);
     }
 
-    /// The cell being read ends: where it sits, and for a continuation the cell at the top
-    /// of its merge, which covers one row more.
-    pub(super) fn end_cell(&mut self) -> (GridPlace, Option<(usize, usize)>) {
+    /// The cell being read ends: where it sits, whether its `w:vMerge` continues a merge,
+    /// and for a continuation the cell at the top of its merge, which covers one row more.
+    pub(super) fn end_cell(&mut self) -> (GridPlace, bool, Option<(usize, usize)>) {
         let continues = self.cells.continues();
         let (column, span) = self.cells.end_cell();
         while self
@@ -306,7 +316,7 @@ impl GridReader {
         };
         self.current.push(Spot { column, top });
         let place = GridPlace { column, span, rows };
-        (place, (rows == 0).then_some(top))
+        (place, continues, (rows == 0).then_some(top))
     }
 
     /// The row being read ends; it is the row above for the next one.

@@ -13,17 +13,9 @@ use super::address::{Address, Step};
 use super::blocks::Counts;
 use super::edit::{Journal, Overwritten};
 use super::index::BlockNode;
+use super::inserted::{Fresh, Position};
 use crate::markdown::{self, Refusal};
 use crate::{Boundary, EditError};
-
-/// Where an insertion puts its blocks: next to the block it names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Position {
-    /// Right before the block.
-    Before,
-    /// Right after the block.
-    After,
-}
 
 impl Document {
     /// Writes `markdown` as blocks and inserts them before or after the block at
@@ -51,7 +43,8 @@ impl Document {
     ///
     /// - there is no block at `address`, or it is a table row or cell
     ///   ([`EditError::RowBlock`], [`EditError::CellBlock`]): a block goes before or after
-    ///   a table, or a block of a cell;
+    ///   a table, or a block of a cell, and a row next to a row with
+    ///   [`insert_row`](Document::insert_row);
     /// - the text is too long or its tables too sparse to parse within the document's
     ///   [`Limits`](crate::Limits) ([`EditError::MarkdownTooLarge`],
     ///   [`EditError::MarkdownTablesTooSparse`]), or writes no block
@@ -290,44 +283,6 @@ struct Place {
     hiding: Option<bool>,
 }
 
-/// The blocks a batch has inserted so far: the paragraphs and tables inserted since its
-/// first insertion.
-#[derive(Debug, Clone, Copy)]
-struct Fresh {
-    paragraphs: usize,
-    serials: u64,
-}
-
-impl Fresh {
-    /// The blocks the batch that `journal` records has inserted.
-    fn of(document: &Document, journal: &Journal) -> Self {
-        journal
-            .iter()
-            .find_map(|overwritten| match overwritten {
-                Overwritten::Inserted(inserted) => Some(Self {
-                    paragraphs: inserted.paragraphs,
-                    serials: inserted.serials,
-                }),
-                _ => None,
-            })
-            .unwrap_or(Self {
-                paragraphs: document.index.paragraphs.len(),
-                serials: document.serials,
-            })
-    }
-
-    fn holds(self, block: &BlockNode) -> bool {
-        match block {
-            BlockNode::Paragraph(id) => *id >= self.paragraphs,
-            BlockNode::Table(table) => table
-                .inserted
-                .as_ref()
-                .is_some_and(|inserted| inserted.serial >= self.serials),
-            BlockNode::ContentControl(_) => false,
-        }
-    }
-}
-
 /// What an insertion added, kept so that a refused batch can take it out.
 pub(super) struct Inserted {
     /// The container the blocks went into.
@@ -343,4 +298,14 @@ pub(super) struct Inserted {
     point: Option<usize>,
     /// The size of the main part before.
     main_size: u64,
+}
+
+impl Inserted {
+    /// What the batch had inserted before these blocks.
+    pub(super) fn fresh(&self) -> Fresh {
+        Fresh {
+            paragraphs: self.paragraphs,
+            serials: self.serials,
+        }
+    }
 }

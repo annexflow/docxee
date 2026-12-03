@@ -67,11 +67,27 @@ The first release, 0.1.0.
   `cell_block`. Every address of a batch still names a block of its base revision.
 - Rows of tables have addresses such as `t1.r2` and are listed in the outline as
   `BlockKind::Row`, before their cells, with the text of their cells. Edits of text and
-  paragraphs take a row's paragraphs as they take a cell's; `delete_block` and
-  `insert_markdown` refuse a row with the code `row_block`.
+  paragraphs take a row's paragraphs as they take a cell's; `insert_markdown` refuses a
+  row with the code `row_block`.
 - `Block::grid` gives a cell's place in its table's grid as a `GridPlace`: its grid
   column, how many columns and rows it spans, and whether it continues a vertical merge
   from the cell above.
+- `insert_row` and `Edit::insert_row` insert a row before or after a row, at a `Position`,
+  and return its address: a copy of the row's and its cells' properties with one empty
+  paragraph in each cell, without ids, tracked changes, section breaks or the conditional
+  formats recorded for the row's place, written right where the row ends or starts. A
+  namespace the row binds for its cells is declared once on the new row. A cell continues a
+  vertical merge only where the merge runs through the place, and the row repeats as a
+  header only among the table's leading header rows. `delete_block` deletes a row whole. Row
+  edits are refused with the codes `not_a_row`, `wrapped_row` for a row held by a row-level
+  content control or custom XML, `vertical_merge` for an edit that would cut, end or join a
+  merge and `required_block` for the only row of a table, and otherwise as blocks are: a
+  `cuts_*` code or `section_break` for a deletion. An insertion is also refused with
+  `inside_boundary` inside a complex field, `malformed_block` for a row with no cell, with
+  markup compatibility's attributes on its row, cell or paragraph elements or on custom XML
+  or a content control around its cells or their first paragraphs, or whose copy would
+  declare more bytes of namespaces than the row holds, and `unusable_part` for a new row
+  past the document's limits. Every address of a batch names a row of its base revision.
 - `extract_text` writes the text of a document to an `io::Write` in one streaming pass,
   without opening a `Document` or copying the archive, and `extract_text_to_string` appends
   it to a `String`. Paragraphs read as `Document::text` reads them, tables as Markdown rows

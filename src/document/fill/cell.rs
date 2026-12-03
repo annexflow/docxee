@@ -1,11 +1,10 @@
 //! The cells a fill writes into or inside: whether one continues a merge or is a tracked
 //! change, and what a cell to fill holds besides its paragraphs. The outline knows a cell's
 //! place in the grid and its paragraphs, tables and content controls; the rest of the
-//! cell's own markup, and its row's properties, are read while indexing, into the four
+//! cell's own markup, and its row's properties, are read while indexing, into the two
 //! bytes of [`CellMarkup`] that every cell keeps.
 
 use std::borrow::Cow;
-use std::mem;
 
 use crate::document::address::{Address, Step};
 use crate::document::index::{CellNode, Container, Name};
@@ -20,7 +19,7 @@ use crate::{Boundary, EditError, GridPlace};
 pub(super) fn check(address: &Address, cells: &[&CellNode]) -> Result<(), EditError> {
     if cells
         .iter()
-        .any(|cell| cell.grid.continues_above() || cell.markup.continues)
+        .any(|cell| cell.grid.continues_above() || cell.markup.has(CONTINUES))
     {
         return Err(EditError::MergedCell {
             address: address.clone(),
@@ -28,7 +27,7 @@ pub(super) fn check(address: &Address, cells: &[&CellNode]) -> Result<(), EditEr
     }
     let tracked = cells
         .iter()
-        .any(|cell| cell.markup.tracked)
+        .any(|cell| cell.markup.has(TRACKED))
         .then_some(Boundary::TrackedChange);
     let filled = matches!(address.steps().last(), Some(Step::Cell { .. }));
     let own = cells
@@ -46,35 +45,43 @@ pub(super) fn check(address: &Address, cells: &[&CellNode]) -> Result<(), EditEr
 
 /// What a fill needs to know of a table cell's own markup, its blocks aside, and of its
 /// row's properties, read while indexing. It fits in the padding of the cell's index entry
-/// on a 64-bit target, so recording it for every cell costs no memory there.
+/// on a 64-bit target, next to what row edits keep there, so recording it for every cell
+/// costs no memory there.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(in crate::document) struct CellMarkup {
-    /// Whether the cell's properties hold a `w:hMerge` whose value is not `restart`: the
-    /// cell continues the one before it, as the standard reads a `w:hMerge` without a
-    /// value.
-    continues: bool,
-    /// Whether the cell is a tracked change whose acceptance or rejection would remove text
-    /// written into it, or decide whether Word shows it: its properties record its
-    /// insertion (`w:cellIns`), its deletion (`w:cellDel`) or a change of its vertical
-    /// merge (`w:cellMerge`), or its row's record the row's insertion or deletion (`w:ins`,
-    /// `w:del`).
-    tracked: bool,
+    /// [`CONTINUES`], [`TRACKED`] and [`STARTED`], each a bit, so that the cell's entry
+    /// keeps them in one byte.
+    flags: u8,
     /// The first child of the cell that a fill would leave next to its text while the
     /// block's text does not show it.
     boundary: Option<Boundary>,
-    /// Whether the cell has had a child element yet: its properties count only as the
-    /// first.
-    started: bool,
 }
+
+/// Whether the cell's properties hold a `w:hMerge` whose value is not `restart`: the cell
+/// continues the one before it, as the standard reads a `w:hMerge` without a value.
+const CONTINUES: u8 = 1;
+/// Whether the cell is a tracked change whose acceptance or rejection would remove text
+/// written into it, or decide whether Word shows it: its properties record its insertion
+/// (`w:cellIns`), its deletion (`w:cellDel`) or a change of its vertical merge
+/// (`w:cellMerge`), or its row's record the row's insertion or deletion (`w:ins`,
+/// `w:del`).
+const TRACKED: u8 = 1 << 1;
+/// Whether the cell has had a child element yet: its properties count only as the first.
+const STARTED: u8 = 1 << 2;
 
 impl CellMarkup {
     /// What a cell of a row starts with: a tracked change when the row's properties record
     /// its insertion or deletion.
     pub(in crate::document) fn in_row(row_tracked: bool) -> Self {
         Self {
-            tracked: row_tracked,
-            ..Self::default()
+            flags: if row_tracked { TRACKED } else { 0 },
+            boundary: None,
         }
+    }
+
+    /// Whether `flag` is set.
+    fn has(self, flag: u8) -> bool {
+        self.flags & flag != 0
     }
 
     /// Whether a child of a row's properties (`w:trPr`), by its local name in the
@@ -93,7 +100,8 @@ impl CellMarkup {
         name: Name,
         local: &str,
     ) {
-        let first = !mem::replace(&mut self.started, true);
+        let first = !self.has(STARTED);
+        self.flags |= STARTED;
         if self.boundary.is_some() || (first && in_word && name == Name::TcPr) {
             return;
         }
@@ -109,15 +117,20 @@ impl CellMarkup {
         value: impl FnOnce() -> Option<Cow<'a, str>>,
     ) {
         match local {
-            "hMerge" => self.continues |= value().as_deref() != Some("restart"),
-            "cellIns" | "cellDel" | "cellMerge" => self.tracked = true,
+            "hMerge" => {
+                if value().as_deref() != Some("restart") {
+                    self.flags |= CONTINUES;
+                }
+            }
+            "cellIns" | "cellDel" | "cellMerge" => self.flags |= TRACKED,
             _ => {}
         }
     }
 }
 
-// What a fill records of a cell takes the padding of the cell's index entry on a 64-bit
-// target: the entry is as large as its blocks and its place in the grid make it alone.
+// What a fill records of a cell, and what row edits do, take the padding of the cell's
+// index entry on a 64-bit target: the entry is as large as its blocks and its place in the
+// grid make it alone.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(
     size_of::<CellNode>()

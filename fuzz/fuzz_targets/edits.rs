@@ -136,6 +136,10 @@ enum Action {
     DeleteBlock {
         place: Place,
     },
+    InsertRow {
+        place: Place,
+        after: bool,
+    },
     InsertMarkdown {
         place: Place,
         after: bool,
@@ -195,17 +199,15 @@ impl Action {
                 Edit::set_paragraph_style(place.address(reading)?, style.paragraph_style())
             }
             Self::DeleteBlock { place } => Edit::delete_block(place.address(reading)?),
+            Self::InsertRow { place, after } => {
+                Edit::insert_row(place.address(reading)?, position(*after))
+            }
             Self::InsertMarkdown {
                 place,
                 after,
                 markdown,
             } => {
-                let position = if *after {
-                    Position::After
-                } else {
-                    Position::Before
-                };
-                Edit::insert_markdown(place.address(reading)?, position, markdown.as_str())
+                Edit::insert_markdown(place.address(reading)?, position(*after), markdown.as_str())
             }
             Self::InsertPicture {
                 place,
@@ -226,6 +228,15 @@ impl Action {
             }
         };
         Some(edit)
+    }
+}
+
+/// Where an insertion goes: after its block or row, or before it.
+fn position(after: bool) -> Position {
+    if after {
+        Position::After
+    } else {
+        Position::Before
     }
 }
 
@@ -420,6 +431,18 @@ fn apply_alone(document: &mut Document, edit: Edit) -> Result<(), EditError> {
             ..
         } => document.replace_picture(&address, index, bytes),
         Edit::DeleteBlock { address, .. } => document.delete_block(&address),
+        Edit::InsertRow {
+            address, position, ..
+        } => {
+            let row = document.insert_row(&address, position)?;
+            assert!(
+                document
+                    .block_text(&row)
+                    .is_some_and(|text| text.trim().is_empty()),
+                "the new row {row} is in the outline, empty"
+            );
+            Ok(())
+        }
         Edit::InsertMarkdown {
             address,
             position,
