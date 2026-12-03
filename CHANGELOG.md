@@ -46,5 +46,11 @@ The first release, 0.1.0.
   `Limits::max_markdown_bytes` bounds the text before it is parsed; a longer one is
   refused with the code `markdown_too_large`, and one whose tables the parser could pad
   with more empty cells than the text has bytes with `markdown_tables_too_sparse`.
+- With the `markdown` feature, `insert_markdown` and `Edit::insert_markdown` write
+  Markdown as blocks before or after a block, at a `Position`, in the document's own
+  styles, and return the addresses of the new blocks. An insertion is refused with the
+  codes `empty_markdown`, `markdown_insert_too_large`,
+  `markdown_insert_tables_too_sparse`, `inside_boundary`, `changes_hidden_text` and
+  `cell_block`. Every address of a batch still names a block of its base revision.
 - Every error a call returns has a stable `code()` and a message that is complete on its
   own.

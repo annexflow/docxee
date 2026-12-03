@@ -119,6 +119,8 @@ impl Document {
                     };
                 }
                 Overwritten::Block(deleted) => self.restore(deleted),
+                #[cfg(feature = "markdown")]
+                Overwritten::Inserted(inserted) => self.uninsert(inserted),
             }
         }
     }
@@ -183,6 +185,9 @@ pub(super) enum Overwritten {
     },
     /// A block of the main part, deleted.
     Block(Deleted),
+    /// Blocks inserted into the main part.
+    #[cfg(feature = "markdown")]
+    Inserted(super::insert::Inserted),
 }
 
 /// Reads and drops exactly `count` bytes.

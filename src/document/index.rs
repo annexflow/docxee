@@ -39,6 +39,12 @@ pub(super) struct Index {
     /// there is none. A new relationship takes a larger one, so that a reference that
     /// names no relationship never comes to name it.
     pub(super) relationship_ids: u64,
+    /// Paragraphs the part had: the first ones of [`Index::paragraphs`], in document
+    /// order. Paragraphs inserted later follow them in the order of their insertion.
+    pub(super) opened: usize,
+    /// Index into [`Index::field_states`]: the complex fields open at the end of the part.
+    #[cfg_attr(not(feature = "markdown"), expect(dead_code))]
+    pub(super) end_fields: u32,
 }
 
 /// The body, a table cell or the content of a block-level content control.
@@ -57,6 +63,12 @@ pub(super) enum BlockNode {
 }
 
 impl BlockNode {
+    /// Whether an edit inserted the block. An inserted block has an empty range at the
+    /// offset of the original main part where it is written, and none of its own bytes.
+    pub(super) fn is_inserted(&self, paragraphs: &[Paragraph]) -> bool {
+        self.range(paragraphs).is_empty()
+    }
+
     /// Byte range of the block's element in the original main part.
     pub(super) fn range<'a>(&'a self, paragraphs: &'a [Paragraph]) -> &'a Range<usize> {
         match self {
@@ -83,6 +95,21 @@ pub(super) struct Table {
     /// Index into [`Index::scopes`]: the scope the element sits in.
     pub(super) scope: usize,
     pub(super) rows: Vec<Row>,
+    /// What the table's style sets about hiding text, which its paragraphs take.
+    pub(super) hiding: Option<bool>,
+    /// The table's own markup, when an edit inserted it.
+    pub(super) inserted: Option<Box<InsertedTable>>,
+}
+
+/// The markup of an inserted table around its cells' blocks.
+pub(super) struct InsertedTable {
+    /// A number no other inserted table of the document has, which names the table while
+    /// its address changes.
+    pub(super) serial: u64,
+    /// The table's XML up to the first block of its first cell, between the last block of
+    /// each cell and the first of the next, in row order, and after the last block of the
+    /// last cell: one piece more than the table has cells.
+    pub(super) pieces: Box<[Box<str>]>,
 }
 
 /// A block-level content control (`w:sdt`) and the blocks of its content.
@@ -150,6 +177,34 @@ impl Index {
     /// The complex fields open where paragraph `id` starts.
     pub(super) fn fields(&self, id: usize) -> &[bool] {
         &self.field_states[self.paragraphs[id].fields as usize]
+    }
+
+    /// The complex fields open at `offset` of the original main part, between blocks:
+    /// those open where the first paragraph at or after it starts, since only paragraphs
+    /// hold field characters, or at the end of the part.
+    #[cfg_attr(not(feature = "markdown"), expect(dead_code))]
+    pub(super) fn fields_at(&self, offset: usize) -> &[bool] {
+        let opened = &self.paragraphs[..self.opened];
+        let next = opened.partition_point(|paragraph| paragraph.range.start < offset);
+        match opened.get(next) {
+            Some(paragraph) => &self.field_states[paragraph.fields as usize],
+            None => &self.field_states[self.end_fields as usize],
+        }
+    }
+
+    /// A new scope inside `parent` that declares `declared`, as an inserted block declares
+    /// the namespaces its scope lacks.
+    #[cfg_attr(not(feature = "markdown"), expect(dead_code))]
+    pub(super) fn add_scope(
+        &mut self,
+        parent: usize,
+        declared: Vec<(Box<str>, Box<str>)>,
+    ) -> usize {
+        self.scopes.push(Scope {
+            parent: Some(parent),
+            declared,
+        });
+        self.scopes.len() - 1
     }
 }
 
@@ -402,11 +457,14 @@ impl<R: BufRead> Builder<'_, R> {
         }
         let length = self.position() as u64;
         let word = self.word.and_then(Space::word_uri);
+        let end_fields = self.field_state();
         // The vector doubled while growing; the index lives as long as the document.
         self.paragraphs.shrink_to_fit();
         match (self.body, word) {
             (Some(body), Some(word)) => Ok(Index {
                 body,
+                opened: self.paragraphs.len(),
+                end_fields,
                 paragraphs: self.paragraphs,
                 scopes: self.scopes,
                 field_states: self.field_states,
@@ -535,10 +593,11 @@ impl<R: BufRead> Builder<'_, R> {
                 }
             }
             Completes::Table => {
-                self.tables.pop();
+                let hiding = self.tables.pop().flatten();
                 if let Some(Partial::Table(mut table)) = self.partials.pop() {
                     table.range = range;
                     table.scope = scope;
+                    table.hiding = hiding;
                     self.container()
                         .blocks
                         .push(BlockNode::Table(Box::new(table)));

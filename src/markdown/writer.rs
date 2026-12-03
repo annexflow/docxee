@@ -11,7 +11,7 @@ use pulldown_cmark::{Event, HeadingLevel, Tag, TagEnd};
 
 use super::run::{Look, Runs};
 use super::table::Table;
-use crate::ParagraphStyle;
+use crate::xml::escape_attribute;
 
 /// The indentation of one level of quote or list item, in twentieths of a point: a
 /// quarter of an inch.
@@ -25,8 +25,9 @@ const MAX_INDENT_LEVEL: u32 = 8;
 const MAX_LINK_BYTES: usize = 2048;
 /// What a relationship adds to the relationships part besides its address, at most.
 const RELATIONSHIP_BYTES: usize = 160;
-/// The number of the first link's relationship id: the styles part takes `rId1`.
-pub(super) const FIRST_LINK: usize = 2;
+/// The number of the first link's relationship id in a new document: the styles part
+/// takes `rId1`.
+pub(super) const FIRST_LINK: u64 = 2;
 /// The bar left of a quoted paragraph: grey, as GitHub draws it. Indentation alone made a
 /// quote look like the rest of a list item.
 const QUOTE_BAR: &str = r#"<w:left w:val="single" w:sz="18" w:space="8" w:color="A6A6A6"/>"#;
@@ -36,18 +37,75 @@ const RULE_LINE: &str = r#"<w:bottom w:val="single" w:sz="6" w:space="1" w:color
 /// What the writer leaves: the main part's XML, the link addresses in the order of their
 /// relationship ids, and the heading levels the text uses.
 #[derive(Debug)]
-pub(super) struct Written {
-    pub(super) xml: String,
-    pub(super) links: Vec<String>,
-    pub(super) headings: [bool; 6],
+pub(crate) struct Written {
+    pub(crate) xml: String,
+    pub(crate) links: Vec<String>,
+    pub(crate) headings: [bool; 6],
 }
 
-/// The writer of a body, fed one event at a time.
+/// What the document written into decides about the markup.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Layout {
+    /// Whether the document is of strict conformance, which names the sides of an indent,
+    /// of a table's borders and of an alignment start and end where transitional names
+    /// them left and right.
+    pub(crate) strict: bool,
+    /// Whether a table spans what holds it, as one inserted into a document whose page
+    /// width is unknown does, rather than the text width of a new page.
+    pub(crate) relative_tables: bool,
+}
+
+impl Layout {
+    /// The name of a side, `left` or `right`, as the conformance names it.
+    pub(super) fn side(self, side: &'static str) -> &'static str {
+        match (self.strict, side) {
+            (true, "left") => "start",
+            (true, "right") => "end",
+            _ => side,
+        }
+    }
+}
+
+/// What the writer asks of the document it writes into.
+pub(crate) struct Settings<'a> {
+    pub(crate) layout: Layout,
+    /// The number `n` of the first link's relationship id, `rId<n>`; the next links take
+    /// the numbers after it.
+    pub(crate) first_link: u64,
+    /// The style id of a heading of a level from 1 to 6, asked once for each level the
+    /// text uses.
+    pub(crate) heading: &'a mut dyn FnMut(u8) -> String,
+}
+
+/// The style ids of the heading levels used so far.
+struct Headings<'a> {
+    ids: [Option<String>; 6],
+    resolve: &'a mut dyn FnMut(u8) -> String,
+}
+
+impl Headings<'_> {
+    fn id(&mut self, level: u8) -> &str {
+        let index = usize::from(level) - 1;
+        let resolve = &mut self.resolve;
+        self.ids[index].get_or_insert_with(|| resolve(level))
+    }
+}
+
+impl std::fmt::Debug for Headings<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Headings")
+            .field("ids", &self.ids)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The writer of blocks, fed one event at a time.
 #[derive(Debug)]
-pub(super) struct Writer {
+pub(crate) struct Writer<'a> {
     out: String,
-    /// The length of what `out` held before the first block.
-    start: usize,
+    layout: Layout,
+    first_link: u64,
+    headings: Headings<'a>,
     containers: Vec<Container>,
     /// Quotes and list items open around the current block.
     level: u32,
@@ -60,15 +118,19 @@ pub(super) struct Writer {
     in_link: bool,
     table: Option<Table>,
     links: Links,
-    headings: [bool; 6],
 }
 
-impl Writer {
-    /// A writer whose output starts with `start`: the part's text before its first block.
-    pub(super) fn new(start: &str) -> Self {
+impl<'a> Writer<'a> {
+    /// A writer whose output starts with `start`, the part's text before its first block.
+    pub(crate) fn new(start: &str, settings: Settings<'a>) -> Self {
         Self {
             out: start.to_owned(),
-            start: start.len(),
+            layout: settings.layout,
+            first_link: settings.first_link,
+            headings: Headings {
+                ids: Default::default(),
+                resolve: settings.heading,
+            },
             containers: Vec::new(),
             level: 0,
             quotes: 0,
@@ -77,21 +139,20 @@ impl Writer {
             in_link: false,
             table: None,
             links: Links::default(),
-            headings: [false; 6],
         }
     }
 
     /// Bytes of XML written so far.
-    pub(super) fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.out.len()
     }
 
     /// Bytes the relationships of the links take, at most.
-    pub(super) fn links_len(&self) -> usize {
+    pub(crate) fn links_len(&self) -> usize {
         self.links.bytes
     }
 
-    pub(super) fn event(&mut self, event: Event<'_>) {
+    pub(crate) fn event(&mut self, event: Event<'_>) {
         match event {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
@@ -113,24 +174,20 @@ impl Writer {
                 self.out.push_str(RULE_LINE);
                 self.out.push_str("</w:pBdr>");
                 let indent = self.indent();
-                push_indent(&mut self.out, indent);
+                push_indent(&mut self.out, indent, self.layout);
                 self.out.push_str("</w:pPr></w:p>");
             }
             _ => {}
         }
     }
 
-    /// Closes what is open and returns what was written. A body that is empty or ends with
-    /// a table gets an empty paragraph, which Word expects there.
-    pub(super) fn finish(mut self) -> Written {
+    /// Closes what is open and returns what was written.
+    pub(crate) fn finish(mut self) -> Written {
         self.close_paragraph();
-        if self.out.len() == self.start || self.out.ends_with("</w:tbl>") {
-            self.out.push_str("<w:p/>");
-        }
         Written {
             xml: self.out,
             links: self.links.addresses,
-            headings: self.headings,
+            headings: self.headings.ids.each_ref().map(Option::is_some),
         }
     }
 
@@ -146,7 +203,7 @@ impl Writer {
                 self.start_block();
                 let mut paragraph = self.new_paragraph();
                 paragraph.look.mono = true;
-                paragraph.write_start(&mut self.out, &mut self.headings);
+                paragraph.write_start(&mut self.out, &mut self.headings, self.layout);
                 self.paragraph = Some(paragraph);
             }
             Tag::List(start) => {
@@ -174,7 +231,12 @@ impl Writer {
                     self.out.push_str("<w:p/>");
                 }
                 let indent = self.indent();
-                self.table = Some(Table::start(&mut self.out, &alignments, indent));
+                self.table = Some(Table::start(
+                    &mut self.out,
+                    &alignments,
+                    indent,
+                    self.layout,
+                ));
             }
             Tag::TableHead | Tag::TableRow => {
                 if let Some(table) = &mut self.table {
@@ -251,7 +313,7 @@ impl Writer {
     fn written_paragraph(&mut self) -> (&mut String, &mut Paragraph) {
         self.paragraph();
         let paragraph = self.paragraph.as_mut().expect("a paragraph was just begun");
-        paragraph.write_start(&mut self.out, &mut self.headings);
+        paragraph.write_start(&mut self.out, &mut self.headings, self.layout);
         (&mut self.out, paragraph)
     }
 
@@ -261,7 +323,7 @@ impl Writer {
         let mut paragraph = self.new_paragraph();
         paragraph.heading = heading;
         if let Some(marker) = self.take_marker() {
-            paragraph.write_start(&mut self.out, &mut self.headings);
+            paragraph.write_start(&mut self.out, &mut self.headings, self.layout);
             let text = match marker {
                 Marker::Bullet => "\u{2022} ".to_owned(),
                 Marker::Number(number) => format!("{number}. "),
@@ -352,7 +414,7 @@ impl Writer {
         paragraph.align = align;
         paragraph.look.bold = header;
         // A cell holds a paragraph even when it is empty.
-        paragraph.write_start(&mut self.out, &mut self.headings);
+        paragraph.write_start(&mut self.out, &mut self.headings, self.layout);
         self.paragraph = Some(paragraph);
     }
 
@@ -380,10 +442,11 @@ impl Writer {
         }
         self.in_link = true;
         let index = self.links.index(url);
+        let number = self.first_link + index as u64;
         let (out, paragraph) = self.written_paragraph();
         paragraph.runs.close(out);
         out.push_str(r#"<w:hyperlink r:id="rId"#);
-        out.push_str(&(index + FIRST_LINK).to_string());
+        out.push_str(&number.to_string());
         out.push_str(r#"" w:history="1">"#);
         let from = out.len();
         let mut look = self.look();
@@ -465,26 +528,21 @@ impl Paragraph {
         }
     }
 
-    /// Writes `<w:p>` and the paragraph's properties unless they are written, and records
-    /// the heading level used.
-    fn write_start(&mut self, out: &mut String, headings: &mut [bool; 6]) {
+    /// Writes `<w:p>` and the paragraph's properties unless they are written, asking
+    /// `headings` for the style of a heading.
+    fn write_start(&mut self, out: &mut String, headings: &mut Headings<'_>, layout: Layout) {
         if self.written {
             return;
         }
         self.written = true;
         out.push_str("<w:p>");
-        let style = self
-            .heading
-            .and_then(ParagraphStyle::heading)
-            .map(ParagraphStyle::usual_id);
-        if style.is_none() && !self.quoted && self.indent == 0 && self.align.is_none() {
+        if self.heading.is_none() && !self.quoted && self.indent == 0 && self.align.is_none() {
             return;
         }
         out.push_str("<w:pPr>");
-        if let (Some(id), Some(level)) = (style, self.heading) {
-            headings[usize::from(level) - 1] = true;
+        if let Some(level) = self.heading {
             out.push_str(r#"<w:pStyle w:val=""#);
-            out.push_str(id);
+            escape_attribute(headings.id(level), out);
             out.push_str(r#""/>"#);
         }
         if self.quoted {
@@ -492,7 +550,7 @@ impl Paragraph {
             out.push_str(QUOTE_BAR);
             out.push_str("</w:pBdr>");
         }
-        push_indent(out, self.indent);
+        push_indent(out, self.indent, layout);
         if let Some(align) = self.align {
             out.push_str(r#"<w:jc w:val=""#);
             out.push_str(align);
@@ -540,9 +598,11 @@ impl Links {
     }
 }
 
-fn push_indent(out: &mut String, indent: u32) {
+fn push_indent(out: &mut String, indent: u32, layout: Layout) {
     if indent > 0 {
-        out.push_str(r#"<w:ind w:left=""#);
+        out.push_str(r#"<w:ind w:"#);
+        out.push_str(layout.side("left"));
+        out.push_str(r#"=""#);
         out.push_str(&indent.to_string());
         out.push_str(r#""/>"#);
     }

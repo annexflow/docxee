@@ -85,26 +85,32 @@ impl Document {
         }
         let block = &blocks[position];
         let range = block.range(&self.index.paragraphs).clone();
-        let scope = block.scope(&self.index.paragraphs);
-        self.check_markup(address, &range, scope)?;
-
-        // Edits and deletions inside the block go with it, so that no two ranges the save
-        // splices overlap.
-        let paragraphs = &self.index.paragraphs;
-        let first = paragraphs.partition_point(|paragraph| paragraph.range.start < range.start);
-        let end = paragraphs.partition_point(|paragraph| paragraph.range.start < range.end);
-        let mut edits = self.edits.split_off(&first);
-        self.edits.append(&mut edits.split_off(&end));
-        let mut removed = self.removed.split_off(&range.start);
-        self.removed.append(&mut removed.split_off(&range.end));
-        let kept: usize = range.len()
-            - removed
-                .iter()
-                .map(|(start, end)| end - start)
-                .sum::<usize>();
-        let edited: usize = edits.values().map(String::len).sum();
-        let replaced: usize = edits.keys().map(|&id| paragraphs[id].range.len()).sum();
-        let written = (kept + edited - replaced) as u64;
+        let (edits, removed, written) = if block.is_inserted(&self.index.paragraphs) {
+            // An inserted block holds what docxee wrote, and edits of it: its paragraphs
+            // keep their XML, and saving no longer finds them.
+            let written = self.inserted_length(block);
+            (BTreeMap::new(), BTreeMap::new(), written)
+        } else {
+            self.check_markup(address, &range, block.scope(&self.index.paragraphs))?;
+            let inserted = self.inserted_within(block);
+            // Edits and deletions inside the block go with it, so that no two ranges the
+            // save splices overlap.
+            let paragraphs = &self.index.paragraphs[..self.index.opened];
+            let first = paragraphs.partition_point(|paragraph| paragraph.range.start < range.start);
+            let end = paragraphs.partition_point(|paragraph| paragraph.range.start < range.end);
+            let mut edits = self.edits.split_off(&first);
+            self.edits.append(&mut edits.split_off(&end));
+            let mut removed = self.removed.split_off(&range.start);
+            self.removed.append(&mut removed.split_off(&range.end));
+            let kept: usize = range.len()
+                - removed
+                    .iter()
+                    .map(|(start, end)| end - start)
+                    .sum::<usize>();
+            let edited: usize = edits.values().map(String::len).sum();
+            let replaced: usize = edits.keys().map(|&id| paragraphs[id].range.len()).sum();
+            (edits, removed, kept + edited - replaced + inserted)
+        };
 
         let node = self
             .index
@@ -113,7 +119,9 @@ impl Document {
             .expect("the container was found above")
             .blocks
             .remove(position);
-        self.removed.insert(range.start, range.end);
+        if !range.is_empty() {
+            self.removed.insert(range.start, range.end);
+        }
         journal.push(Overwritten::Block(Deleted {
             parent,
             position,
@@ -123,14 +131,14 @@ impl Document {
             removed,
             main_size: self.main_size,
         }));
-        self.main_size -= written;
+        self.main_size -= written as u64;
         Ok(())
     }
 
     /// Whether the container at `address` must end with a paragraph, as Word puts one after
     /// a table that would end the body or a cell. The content of a content control must
     /// when the control ends a container that must.
-    fn ends_with_paragraph(&self, address: &Address) -> bool {
+    pub(super) fn ends_with_paragraph(&self, address: &Address) -> bool {
         let Some((outer, step)) = address.split_last() else {
             return true;
         };
@@ -166,7 +174,9 @@ impl Document {
             .expect("undone latest first, a deletion finds its container as it left it")
             .blocks
             .insert(position, node);
-        self.removed.remove(&range.start);
+        if !range.is_empty() {
+            self.removed.remove(&range.start);
+        }
         self.edits.append(&mut edits);
         self.removed.append(&mut removed);
         self.main_size = main_size;
@@ -219,7 +229,8 @@ pub(super) struct Deleted {
     /// The block's position in the container's blocks.
     position: usize,
     node: BlockNode,
-    /// Byte range of the block's element in the original main part.
+    /// Byte range of the block's element in the original main part, empty for an inserted
+    /// block.
     range: Range<usize>,
     /// Edits of paragraphs inside the block, dropped with it.
     edits: BTreeMap<usize, String>,

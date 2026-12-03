@@ -10,11 +10,13 @@
 //! phase started, and the heap the phase leaves held. Synthetic documents carry a
 //! 16 MiB incompressible image part next to the main part, as scanned contracts do. With
 //! the `markdown` feature it also writes new documents from Markdown as long as the
-//! default limit allows.
+//! default limit allows, and inserts the same texts into a document.
 
 use std::io::{Cursor, Write};
 use std::time::Instant;
 
+#[cfg(feature = "markdown")]
+use docxee::Position;
 use docxee::{BlockKind, Document, Limits};
 use peak_alloc::PeakAlloc;
 use zip::write::SimpleFileOptions;
@@ -104,9 +106,10 @@ fn measure(name: &str, bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>>
     Ok(())
 }
 
-/// Writes new documents from Markdown up to the default limit on its length: prose, as a
-/// model writes a contract, and text that is markup in nearly every character, the
-/// parser's worst case.
+/// Writes new documents from Markdown up to the default limit on its length, and inserts
+/// the same texts after the first paragraph of a short document: prose, as a model writes
+/// a contract, text that is markup in nearly every character, the parser's worst case, and
+/// the most paragraphs a text can make.
 #[cfg(feature = "markdown")]
 fn markdown() -> Result<(), Box<dyn std::error::Error>> {
     let limit = usize::try_from(Limits::DEFAULT_MAX_MARKDOWN_BYTES)?;
@@ -128,13 +131,24 @@ fn markdown() -> Result<(), Box<dyn std::error::Error>> {
         prose.push_str(&next);
     }
     let markup = "*a* ".repeat(limit / 4);
+    let paragraphs = "a\n\n".repeat(limit / 3);
+    let short = Document::from_markdown("# Lease\n\nThe term is thirty days.")?.save()?;
+    let first = "p1".parse()?;
     for (name, text) in [
         ("Markdown prose", prose),
         ("Markdown, markup in every character", markup),
+        ("Markdown, a paragraph in every three bytes", paragraphs),
     ] {
         println!("\n{name}: {:.1} MiB", text.len() as f64 / MIB);
         header();
         let document = phase("write", || Document::from_markdown(&text))?;
+        let saved = phase("save", || document.save())?;
+        println!("  main part {:.1} MiB", main_part_size(&saved) as f64 / MIB);
+        drop((document, saved));
+        let mut document = Document::open(short.as_slice())?;
+        phase("insert", || {
+            document.insert_markdown(&first, Position::After, &text)
+        })?;
         let saved = phase("save", || document.save())?;
         println!("  main part {:.1} MiB", main_part_size(&saved) as f64 / MIB);
     }
