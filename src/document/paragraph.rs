@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use xot::{NameId, NamespaceId, Node, PrefixId, Xot};
 
-use super::names::{self, NO_BREAK_HYPHEN, Names};
+use super::names::{FieldState, NO_BREAK_HYPHEN, Names};
 use super::styles::{Hiding, RunFormat};
 use crate::xml::{escape_attribute, write_node};
 
@@ -25,8 +25,8 @@ pub(super) struct Visibility<'h> {
     pub(super) hiding: &'h Hiding,
     /// What the style of the surrounding table sets.
     pub(super) table: Option<bool>,
-    /// Complex fields open where the paragraph starts, as [`names::step_field`] keeps them.
-    pub(super) fields: &'h [bool],
+    /// Complex fields open where the paragraph starts.
+    pub(super) fields: FieldState<'h>,
 }
 
 /// Text of the paragraph and the elements it comes from.
@@ -121,10 +121,10 @@ impl ParagraphTree {
         let mut items = Vec::new();
         let mut hidden_text = false;
         let mut run_hidden: Option<(Node, bool)> = None;
-        let mut fields = visibility.fields.to_vec();
+        let mut fields = visibility.fields.open();
         for node in self.walk(|name| names.hides_text(name)) {
             if let Some(kind) = self.field_char(node) {
-                names::step_field(&mut fields, kind);
+                fields.step(kind);
                 continue;
             }
             let Some(run) = self.text_run(node) else {
@@ -139,7 +139,7 @@ impl ParagraphTree {
                     hidden
                 }
             };
-            if hidden || names::in_field_code(&fields) {
+            if hidden || fields.in_code() {
                 hidden_text |= self.has_text(node);
                 continue;
             }

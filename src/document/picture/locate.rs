@@ -10,7 +10,7 @@ use crate::EditError;
 use crate::document::Document;
 use crate::document::address::Address;
 use crate::document::edit::skip;
-use crate::document::names::{self, FALLBACK};
+use crate::document::names::FALLBACK;
 use crate::document::paragraph::{ParagraphTree, Visibility};
 use crate::xml::MC;
 
@@ -231,7 +231,7 @@ impl ParagraphTree {
     fn pictures(&self, picture: &PictureNames, visibility: Visibility<'_>) -> Vec<(Node, Kind)> {
         let names = &self.names;
         let paragraph_style = self.paragraph_style(visibility.hiding);
-        let mut fields = visibility.fields.to_vec();
+        let mut fields = visibility.fields.open();
         let mut found = Vec::new();
         for node in self.walk(|name| names.hides_text(name)) {
             let name = self.name(node).expect("the walk lists elements");
@@ -240,10 +240,7 @@ impl ParagraphTree {
                 .parent(node)
                 .is_some_and(|parent| self.name(parent) == Some(names.r));
             if name == names.fld_char && in_run {
-                names::step_field(
-                    &mut fields,
-                    self.xot.get_attribute(node, names.fld_char_type),
-                );
+                fields.step(self.xot.get_attribute(node, names.fld_char_type));
                 continue;
             }
             if !picture.holders.contains(&name) {
@@ -255,7 +252,7 @@ impl ParagraphTree {
             let Some(run) = run else {
                 continue;
             };
-            if names::in_field_code(&fields) || self.run_hidden(run, visibility, paragraph_style) {
+            if fields.in_code() || self.run_hidden(run, visibility, paragraph_style) {
                 continue;
             }
             self.collect_pictures(node, picture, &mut found);

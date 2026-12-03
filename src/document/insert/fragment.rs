@@ -12,6 +12,7 @@ use crate::document::edit::Journal;
 use crate::document::index::{
     BlockNode, Container, Index, IndexError, InsertedTable, Paragraph, Row, Table,
 };
+use crate::document::names::FieldState;
 use crate::document::paragraph::{ParagraphTree, Visibility};
 use crate::document::relationships;
 use crate::markdown::{self, Layout, Settings, Writer, Written};
@@ -149,7 +150,7 @@ impl Document {
                 let text = tree.text(Visibility {
                     hiding: &self.hiding,
                     table: place.hiding,
-                    fields: &[],
+                    fields: FieldState::none(),
                 });
                 paragraphs[at].text = text.text.into_boxed_str();
                 paragraphs[at].hidden = text.hidden;
