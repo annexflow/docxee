@@ -597,7 +597,7 @@ mod tests {
         }
         xml.push_str("</w:styles>");
         let styles = StylesPart::read(xml.as_bytes(), &Limits::default()).expect("reads");
-        let (hiding, _) = Hiding::read(xml.as_bytes(), &Limits::default()).expect("reads");
+        let hiding = Hiding::read_bytes(xml.as_bytes(), &Limits::default()).expect("reads");
         for (index, style) in all.iter().enumerate() {
             let id = format!("S{index}");
             assert_eq!(
