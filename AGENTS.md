@@ -41,7 +41,7 @@ Load the skill before the matching action:
 | `src/document/part_xml.rs`, `relationships.rs`, `content_types.rs` | the relationships and content types parts, read for their children and changed by splicing one element in or one value over; a batch reads the main part's relationships once, keeps them in its journal and splices each later addition into the bytes the document holds ([ADR 0011](docs/adr/0011-relationships-added-in-place.md)) |
 | `src/document/picture.rs`, `src/document/picture/` | pictures: `Picture`, insertion after a fragment (`drawing.rs`: the run split and the drawing), finding a block's pictures as a reader sees them (`locate.rs`), replacing a picture's file (`replace.rs`); drawing ids and media names |
 | `src/document/image_size.rs` | the size of a PNG, JPEG or GIF file read from its header, in EMU |
-| `src/document/index.rs` | the one streaming pass: block structure, byte ranges and scopes of blocks and table rows, paragraph text; the classification of elements and the paragraph reader that extraction shares |
+| `src/document/index.rs` | the one streaming pass: block structure, byte ranges and scopes of blocks and table rows, paragraph text and the style id each paragraph names; the classification of elements and the paragraph reader that extraction shares |
 | `src/document/grid.rs` | where a cell sits in its table's grid: `GridPlace`, the values of `w:gridBefore`, `w:gridSpan`, `w:vMerge` and `w:gridAfter`, which properties count and where each cell starts (`RowReader`, shared with extraction), and vertical merges counted in the streaming pass ([ADR 0008](docs/adr/0008-table-structure.md)) |
 | `src/document/extract.rs`, `extract/lines.rs` | text extraction without opening a document: the package checked as opening checks it and the main part walked once with the index's classification, paragraph reader and row reader (`extract.rs`), and the text written as it is read, tables as Markdown rows cell by cell (`lines.rs`) ([ADR 0009](docs/adr/0009-streaming-text-extraction.md)) |
 | `src/document/names.rs` | interned element and attribute names, and the rules both readings of a paragraph share: what hides text, how a field character moves between code and result; the fields open where each paragraph starts, stored as a tree |
@@ -49,7 +49,8 @@ Load the skill before the matching action:
 | `src/document/blocks.rs` | the lazy outline with rows before their cells, what an address points at, the container an edit changes, the refusal of rows and cells as whole blocks, block text, search |
 | `src/document/search.rs` | how a fragment is matched, the same for `find`, `replace_text` and `format_text`: the only occurrence in a block, overlapping occurrences, a carriage return as a line feed |
 | `src/document/batch.rs`, `batch/anchor.rs` | revisions and atomic batches of edits; a block of the base revision found again after a deletion or an insertion |
-| `src/document/styles.rs` | which styles hide text, read from `styles.xml`, and the rule for a run that both readers share; only a style that answers otherwise than an id naming no style is kept, with its `w:basedOn` chain resolved when the part ends, and the part is read again, up to the last of them, for styles that set nothing when the default style of their kind sets something; a part naming more ids than fit in 32 bits is refused as too large |
+| `src/document/styles.rs` | which styles hide text, read from `styles.xml`, and the rule for a run that both readers share; only a style that answers otherwise than an id naming no style is kept, with its `w:basedOn` chain resolved when the part ends, and the part is read again, up to the last of them, for styles that set nothing when the default style of their kind sets something; a part naming more ids than fit in 32 bits is refused as too large; once the main part is indexed, the names of the paragraph styles that paragraphs name and of the default (`read_names`) |
+| `src/document/block_style.rs` | the style each paragraph of the outline reports: `BlockStyle`, the ids paragraphs name, stored once and kept by each paragraph in two bytes (`StyleIds`), with a main part naming more than fit in 32 bits refused as too large and an edit that would name one more refused, and the names of the paragraph styles that paragraphs name and of the default, learned too from the edits that name another (`StyleNames`) ([ADR 0014](docs/adr/0014-styles-in-the-outline.md)) |
 | `src/document/paragraph.rs` | one paragraph as a tree: parse with inherited namespaces, text items, write back |
 | `src/document/replace.rs` | text replacement and its refusals: what may lie between a fragment's ends |
 | `src/document/format.rs` | formatting of a fragment and its refusals: what may lie between its ends, runs split at its ends, run properties in schema order |
@@ -57,8 +58,8 @@ Load the skill before the matching action:
 | `src/document/builtin_styles.rs` | the catalogue of Word's built-in paragraph styles: names, usual ids and docxee's own definitions, for setting a style and for writing new documents |
 | `src/markdown.rs`, `src/markdown/` | new documents from Markdown, behind the `markdown` feature: `Document::from_markdown` and the length limit; the writer that streams parser events into the main part (`writer.rs`), runs and their look (`run.rs`), tables row by row (`table.rs`), and the parts around the main part (`package.rs`) ([ADR 0005](docs/adr/0005-markdown-written-as-it-is-parsed.md)) |
 | `src/error.rs`, `src/limits.rs` | public error types with their codes, and limits |
-| `tests/editing/` | round trips, replacement, formatting (`format.rs`), paragraph styles (`styles.rs`), block structure, hidden text, content between a fragment's ends (`inline.rs`), pictures (`pictures.rs`, and what a picture edit must leave alone in `picture_edges.rs`), deleted blocks (`delete.rs`), new documents from Markdown (`markdown.rs`), inserted blocks (`insert.rs`), rows and the grid of cells (`tables.rs`), extracted text (`extract.rs`, held to what opening reads by `extract/expected.rs` over fixtures, the corpus and `extract/generated.rs`); `compare.rs` compares packages part by part |
-| `tests/hostile/` | under an allocation cap: ZIP bombs, deep nesting, DTDs, a large document, a large deleted block, a long vertical merge and a million styles (`main.rs`), archives (`container.rs`), markup (`markup.rs`) and relationships (`relationships.rs`) that two readers could read differently, pictures that declare vast sizes or hide in large blocks (`pictures.rs`), Markdown that would outgrow its text, written or inserted (`markdown.rs`), and extraction refusing what opening refuses and writing large documents, rows and nesting in constant memory (`extract.rs`) |
+| `tests/editing/` | round trips, replacement, formatting (`format.rs`), paragraph styles (`styles.rs`) and the style the outline reports (`block_styles.rs`, held to an independent reading of the fixtures and the corpus), block structure, hidden text, content between a fragment's ends (`inline.rs`), pictures (`pictures.rs`, and what a picture edit must leave alone in `picture_edges.rs`), deleted blocks (`delete.rs`), new documents from Markdown (`markdown.rs`), inserted blocks (`insert.rs`), rows and the grid of cells (`tables.rs`), extracted text (`extract.rs`, held to what opening reads by `extract/expected.rs` over fixtures, the corpus and `extract/generated.rs`); `compare.rs` compares packages part by part |
+| `tests/hostile/` | under an allocation cap: ZIP bombs, deep nesting, DTDs, a large document, a large deleted block, a long vertical merge, a million styles and the names of those in use (`main.rs`), archives (`container.rs`), markup (`markup.rs`) and relationships (`relationships.rs`) that two readers could read differently, pictures that declare vast sizes or hide in large blocks (`pictures.rs`), Markdown that would outgrow its text, written or inserted (`markdown.rs`), and extraction refusing what opening refuses and writing large documents, rows and nesting in constant memory (`extract.rs`) |
 | `fuzz/` | fuzz targets for cargo-fuzz, a crate and workspace of its own that the package leaves out: arbitrary bytes opened and their first paragraphs edited (`open_bytes`), the same for an arbitrary main part in a valid package (`open_main_part`), edits and batches of the fixtures (`edits`) and Markdown (`markdown`); the checks they share, of a reading, a save and an edit (`src/lib.rs`) and corpora seeded from the fixtures (`seed.sh`) ([README](fuzz/README.md)) |
 | `examples/measure.rs` | time and heap of each operation, extraction included, and of writing and inserting Markdown with the feature on ([docs/performance.md](docs/performance.md)) |
 | `tests/fixtures/` | fixtures and how they were made ([README](tests/fixtures/README.md)); they ship in the package with the tests and examples |
@@ -82,9 +83,16 @@ Load the skill before the matching action:
    an edit changes (styles, relationships, content types, media) are held whole. A tree takes about
    fifteen times the XML it holds; the large-document test in `tests/hostile` caps memory
    at the size of the part and fails if either comes back.
-4. **The streamed text and the tree text read a paragraph the same way.** Fragments are
-   found in the index and cut in the tree; both follow `names::hides_text`, and a unit
-   test in `index.rs` compares them on the fixture.
+4. **The streamed text and the tree text read a paragraph the same way, and so its
+   style.** Fragments are found in the index and cut in the tree; both follow
+   `names::hides_text`, and a unit test in `index.rs` compares them on the fixture. The
+   `w:pStyle` that counts is the first of a `w:pPr` that is the paragraph's first child,
+   by namespace, in `ParagraphReader` and `ParagraphTree::style_id` alike: it decides
+   what the paragraph's style hides and which style the outline reports. Every
+   paragraph edit reads it again from the tree (`Document::edit_paragraph`) and its
+   journal entry restores it, so an edit that writes `w:pPr` shows in the outline. A
+   second unit test in `index.rs` compares the two readings where markup puts
+   `w:pStyle` elsewhere ([ADR 0014](docs/adr/0014-styles-in-the-outline.md)).
 5. **Limits run before the work they guard.** Sizes are read from the archive directory
    before decompression, the entry count from the end records before the ZIP reader
    parses the directory, reading stops one byte past the declared size, and the scanner
@@ -140,7 +148,12 @@ Load the skill before the matching action:
     hides what an unknown id hid while indexing. Otherwise the index, which
     read the styles on open, and a reader of the saved file would see different text
     ([ADR 0004](docs/adr/0004-one-editing-core.md)); `tests/editing/styles.rs` holds the
-    cases.
+    cases. The outline reports a style's first `w:name` as written, and its
+    `ParagraphStyle` only for the exact name, ignoring ASCII case, that this lookup takes
+    (`ParagraphStyle::from_name`); the outline read on open only the names of the
+    styles that paragraphs named, so the style found by its name, or the definition
+    docxee adds, is recorded with its name (`StyleNames::learn`)
+    ([ADR 0014](docs/adr/0014-styles-in-the-outline.md)).
 13. **A picture edit changes that picture and nothing else.** A relationship that other
     content of the main part uses is never pointed elsewhere, a new relationship's id is
     one that no reference of the main part names, even a broken one, a media part that
@@ -196,29 +209,32 @@ Load the skill before the matching action:
     the pass shares the index's classification, paragraph reader and `RowReader`, so
     hidden text, field codes, deleted text and the properties that place a cell are read
     the same way, and a change to what the index reads as a block, a row or a cell is
-    made in both loops. The package goes through the same
-    `Directory::read`, relationships, styles and length check, and is refused with the
-    same `OpenError`. Of the main part the pass holds the paragraph and the XML event
-    being read, never a row; the styles part and the main part's relationships cost it
-    what they cost opening. The styles part costs what its styles say about hiding, not
-    how many there are: while it is read, the ids of the styles that set `w:vanish` or
-    name a base and of the bases they name, and for the whole pass, each style whose
-    answer differs from what an id naming no style gets. A style that sets nothing and
-    names no base costs nothing, unless the default style of its kind sets something:
-    then every such style of that kind is kept, and the part is read a second time, up
-    to the last of them. A million styles that say nothing are opened and extracted
-    under a quarter of a mebibyte in `tests/hostile/main.rs`, where keeping every style
-    took 203 MiB, and fifty thousand are read once or twice within its deadline
+    made in both loops. The package goes through the same `Directory::read`,
+    relationships, styles and length check, and is refused with the same `OpenError`,
+    but for a main part whose paragraphs name more distinct style ids than fit in 32
+    bits: only opening numbers them, so only opening refuses it. Of the main part the
+    pass holds the paragraph and the XML event being read, never a row; the styles part
+    and the main part's relationships cost it what they cost
+    opening, but for the names of the styles in use, which only opening reads. The
+    styles part costs what its styles say about hiding, not how many there are: while it
+    is read, the ids of the styles that set `w:vanish` or name a base and of the bases
+    they name, and for the whole pass, each style whose answer differs from what an id
+    naming no style gets. A style that sets nothing and names no base costs nothing,
+    unless the default style of its kind sets something: then every such style of that
+    kind is kept, and the part is read a second time, up to the last of them. A million
+    styles that say nothing are opened and extracted under a quarter of a mebibyte in
+    `tests/hostile/main.rs`, where keeping every style took 203 MiB, and fifty thousand
+    are read once or twice within its deadline
     ([docs/performance.md](docs/performance.md)). A row writes at most 63 empty cells,
     only before a cell they keep in its column or to make the first row as wide as
     `w:tblGrid`, so the text is at most seven times the main part; a new way of writing
     empty cells needs its shortest form in the hostile test. The text of a cell that a
     vertical merge covers is left out and flagged as hidden
     ([ADR 0009](docs/adr/0009-streaming-text-extraction.md)). `tests/editing/extract.rs`
-    holds the text to the one built from the opened document (`extract/expected.rs`) over
-    the fixtures, the corpus and generated documents (`extract/generated.rs`), broken
-    ones included; `tests/hostile/extract.rs` holds the refusals, the memory cap and the
-    output bound.
+    holds the text to the one built from the opened document (`extract/expected.rs`)
+    over the fixtures, the corpus and generated documents (`extract/generated.rs`),
+    broken ones included; `tests/hostile/extract.rs` holds the refusals, the memory cap
+    and the output bound.
 
 ## Rules for changes
 

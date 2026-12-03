@@ -7,9 +7,9 @@
 //!
 //! - [`Package`] opens the ZIP container within [`Limits`] and saves it back.
 //! - [`Document`] indexes the main document part in one streaming pass, lists its blocks
-//!   with their [`Address`]es and text, replaces text inside a block with
-//!   [`Document::replace_text`], formats a fragment of it with [`Document::format_text`]
-//!   and gives a block a built-in [`ParagraphStyle`] with
+//!   with their [`Address`]es, text and paragraph [`BlockStyle`]s, replaces text inside a
+//!   block with [`Document::replace_text`], formats a fragment of it with
+//!   [`Document::format_text`] and gives a block a built-in [`ParagraphStyle`] with
 //!   [`Document::set_paragraph_style`], parsing only the paragraphs it changes.
 //! - [`Document::insert_picture`] puts a [`Picture`] after a fragment of text, and
 //!   [`Document::replace_picture`] swaps the file behind a picture.
@@ -44,8 +44,8 @@ mod xml;
 #[cfg(feature = "markdown")]
 pub use document::Position;
 pub use document::{
-    Address, Block, BlockKind, Blocks, Document, Edit, Extracted, Format, GridPlace, Match,
-    Matches, ParagraphStyle, ParseAddressError, Picture, Revision, extract_text,
+    Address, Block, BlockKind, BlockStyle, Blocks, Document, Edit, Extracted, Format, GridPlace,
+    Match, Matches, ParagraphStyle, ParseAddressError, Picture, Revision, extract_text,
     extract_text_to_string,
 };
 pub use error::{

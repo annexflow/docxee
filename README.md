@@ -21,12 +21,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-**Status:** early. The API is `0.x` and will change. It reads the block structure and text,
-searches it, replaces and formats text inside blocks, sets paragraph styles, inserts and
-replaces pictures and deletes blocks, one edit at a time or in atomic batches checked
-against a revision. It also extracts the text of a document, tables as Markdown, in one
-streaming pass without opening it. With the `markdown` feature it also writes a new document
-from Markdown, and inserts blocks written from Markdown into an opened one.
+**Status:** early. The API is `0.x` and will change. It reads the block structure, text and
+paragraph styles, searches the text, replaces and formats text inside blocks, sets paragraph
+styles, inserts and replaces pictures and deletes blocks, one edit at a time or in atomic
+batches checked against a revision. It also extracts the text of a document, tables as
+Markdown, in one streaming pass without opening it. With the `markdown` feature it also
+writes a new document from Markdown, and inserts blocks written from Markdown into an
+opened one.
 
 ## How it differs
 
@@ -84,6 +85,14 @@ text. See [docs/performance.md](docs/performance.md).
   feed, `w:noBreakHyphen` as a non-breaking hyphen (U+2011), only the text of `w:t`
   elements: no field codes (Word shows a field's result), no tracked deletions, no text
   boxes.
+- **Tell headings from body text.** `Block::style` gives the style of a paragraph: its id,
+  its name as the styles part writes it (`heading 2`, `Body Text`, or a custom name),
+  and the `ParagraphStyle` of that name when docxee's catalogue has one, which
+  `set_paragraph_style` takes. A paragraph that names no style, or a style the document
+  lacks, has the default paragraph style, as in Word. A paragraph keeps its style in two
+  bytes, not as a string, and the document keeps the names of the default paragraph
+  style and of the styles its paragraphs name or its edits set, no others. See
+  [ADR 0014](docs/adr/0014-styles-in-the-outline.md).
 - **Leave hidden text out, and say so.** Text that Word does not show (`w:vanish` or
   `w:specVanish` on the run, its character, paragraph or table style, the document
   defaults) is not part of the text and cannot be searched or edited, and an edit may not
@@ -192,6 +201,7 @@ text. See [docs/performance.md](docs/performance.md).
 - Track its own edits as revisions. Replacements are applied directly; text inside existing
   tracked changes can be replaced only when the fragment stays within one change.
 - Read or edit headers, footers, footnotes, endnotes, comments or text boxes yet.
+- Tell list items from other paragraphs: numbering (`w:numPr`) is not read yet.
 - Create documents from scratch, other than from Markdown.
 - Open encrypted documents, or XML parts that are not UTF-8.
 - Validate a document against the OOXML schemas.

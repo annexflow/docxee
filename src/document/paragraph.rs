@@ -226,18 +226,22 @@ impl ParagraphTree {
             .all(|child| self.xot.text_str(child).is_some())
     }
 
-    /// What the paragraph's style sets: the `w:pStyle` of a `w:pPr` that is the paragraph's
-    /// first child, or else the default paragraph style.
+    /// What the paragraph's style sets: that of [`ParagraphTree::style_id`], or else the
+    /// default paragraph style.
     pub(super) fn paragraph_style(&self, hiding: &Hiding) -> Option<bool> {
+        hiding.paragraph_style(self.style_id())
+    }
+
+    /// The id the paragraph's style is named by: the `w:val` of the first `w:pStyle` of a
+    /// `w:pPr` that is the paragraph's first child. `None` without one, or when that
+    /// `w:pStyle` has no `w:val`.
+    pub(super) fn style_id(&self) -> Option<&str> {
         let names = &self.names;
         let style = self
             .first_child(self.paragraph)
             .filter(|&first| self.name(first) == Some(names.p_pr))
-            .and_then(|properties| self.child(properties, names.p_style));
-        match style {
-            Some(style) => hiding.paragraph_style(self.xot.get_attribute(style, names.val)),
-            None => hiding.paragraph_style(None),
-        }
+            .and_then(|properties| self.child(properties, names.p_style))?;
+        self.xot.get_attribute(style, names.val)
     }
 
     /// Whether a run is hidden: by the properties of a `w:rPr` that is its first child, its

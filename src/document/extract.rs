@@ -136,7 +136,7 @@ pub fn extract_text(
         })
         .map_err(|error| corrupt_part(&main, error))?
         .map_err(|failure| match failure {
-            Failure::Read(error) => ExtractError::Open(index_failure(&main, error)),
+            Failure::Read(error) => ExtractError::Open(index_failure(archive, &main, error)),
             Failure::Write(error) => ExtractError::Write(error),
         })?;
     check_length(archive, &main, length)?;

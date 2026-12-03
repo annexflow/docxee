@@ -437,6 +437,109 @@ fn styles_are_read_once_or_twice_within_the_deadline() {
     }
 }
 
+/// The outline keeps the names of the paragraph styles that paragraphs name and of the
+/// default paragraph style, not of every style. Twenty thousand named paragraph styles, a
+/// styles part of 2 MB, are opened within a quarter of a mebibyte, and the document holds
+/// under 64 KiB besides its archive, with the names of three styles; extraction reads no
+/// names. Keeping every name held 1.3 MiB.
+///
+/// A name kept costs its length, however long: two hundred paragraphs that each name a
+/// style of a name of 10,000 bytes are opened within those 2 MB and a quarter of a
+/// mebibyte, and hold them and under 64 KiB more, while extraction still takes a quarter of
+/// a mebibyte.
+#[test]
+fn only_the_names_of_the_styles_in_use_are_kept() {
+    let _alone = alone();
+    let mut styles = String::from(
+        r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#,
+    );
+    for index in 0..20_000 {
+        write!(
+            styles,
+            r#"<w:style w:type="paragraph" w:styleId="s{index}"><w:name w:val="Style {index}"/></w:style>"#
+        )
+        .expect("a string accepts writes");
+    }
+    let bytes = styled_docx(
+        concat!(
+            r#"<w:p><w:pPr><w:pStyle w:val="s7"/></w:pPr><w:r><w:t>a</w:t></w:r></w:p>"#,
+            r#"<w:p><w:pPr><w:pStyle w:val="s19999"/></w:pPr><w:r><w:t>b</w:t></w:r></w:p>"#,
+            r#"<w:p><w:pPr><w:pStyle w:val="Missing"/></w:pPr><w:r><w:t>c</w:t></w:r></w:p>"#,
+            r#"<w:p><w:r><w:t>d</w:t></w:r></w:p>"#,
+        ),
+        &styles,
+    );
+    drop(styles);
+    let budget = 256 << 10;
+
+    let mut text = Vec::with_capacity(64);
+    capped(budget, || {
+        extract_text(&bytes, &Limits::default(), &mut text)
+    })
+    .expect("extracts");
+    assert_eq!(text, b"a\nb\nc\nd");
+    let before = ALLOCATOR.allocated();
+    let document = capped(budget, move || Document::open(bytes)).expect("opens");
+    let held = ALLOCATOR.allocated() - before;
+    assert!(
+        held < 64 << 10,
+        "the document holds {held} bytes besides its archive"
+    );
+    let names: Vec<_> = document
+        .blocks()
+        .map(|block| block.style().and_then(|style| style.name()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            Some("Style 7"),
+            Some("Style 19999"),
+            Some("Normal"),
+            Some("Normal")
+        ]
+    );
+    drop(document);
+
+    let (count, length) = (200, 10_000);
+    let (mut styles, mut body) = (String::new(), String::new());
+    for index in 0..count {
+        let name = format!("{index:0length$}");
+        write!(
+            styles,
+            r#"<w:style w:type="paragraph" w:styleId="L{index}"><w:name w:val="{name}"/></w:style>"#
+        )
+        .expect("a string accepts writes");
+        write!(
+            body,
+            r#"<w:p><w:pPr><w:pStyle w:val="L{index}"/></w:pPr><w:r><w:t>p</w:t></w:r></w:p>"#
+        )
+        .expect("a string accepts writes");
+    }
+    let bytes = styled_docx(&body, &styles);
+    drop((styles, body));
+    let names = count * length;
+
+    let mut text = Vec::with_capacity(2 * count);
+    capped(budget, || {
+        extract_text(&bytes, &Limits::default(), &mut text)
+    })
+    .expect("extracts");
+    assert_eq!(text.len(), 2 * count - 1);
+    let before = ALLOCATOR.allocated();
+    let document = capped(names + budget, move || Document::open(bytes)).expect("opens");
+    let held = ALLOCATOR.allocated() - before;
+    assert!(
+        (names..names + (64 << 10)).contains(&held),
+        "the document holds {held} bytes besides its archive"
+    );
+    let last = document
+        .blocks()
+        .last()
+        .and_then(|block| block.style())
+        .and_then(|style| style.name().map(str::len));
+    assert_eq!(last, Some(length));
+}
+
 /// Namespace scopes store their own declarations and share equal ones: rows that each
 /// declare a namespace do not each copy the bindings in scope, which for a hundred thousand
 /// rows under forty declarations took most of a gigabyte.

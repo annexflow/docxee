@@ -7,6 +7,7 @@ use std::ops::Range;
 
 use super::Document;
 use super::address::{Address, Step};
+use super::block_style::BlockStyle;
 use super::grid::GridPlace;
 use super::index::{BlockNode, CellNode, Container, Row, Table};
 use super::search;
@@ -53,6 +54,30 @@ impl<'a> Block<'a> {
         match self.target {
             Target::Paragraph(id) => Cow::Borrowed(&self.document.index.paragraphs[id].text),
             target => Cow::Owned(self.document.lines(&target.paragraphs())),
+        }
+    }
+
+    /// The paragraph style of the block, if it is a paragraph: the style its `w:pStyle`
+    /// names, or the document's default paragraph style when it names none or one the
+    /// styles part lacks, as Word shows it. `None` for every other block, and for a
+    /// paragraph of a document without a styles part, or whose styles part has neither
+    /// the style named nor a default paragraph style.
+    ///
+    /// The style follows the edits that change it, such as
+    /// [`Document::set_paragraph_style`]. A language model is best told the style's name:
+    ///
+    /// ```
+    /// # fn run(document: &docxee::Document) {
+    /// for block in document.blocks().take(50) {
+    ///     let style = block.style().and_then(|style| style.name()).unwrap_or("");
+    ///     println!("{} [{style}] {}", block.address(), block.text());
+    /// }
+    /// # }
+    /// ```
+    pub fn style(&self) -> Option<BlockStyle<'a>> {
+        match self.target {
+            Target::Paragraph(id) => self.document.applied_style(id),
+            _ => None,
         }
     }
 

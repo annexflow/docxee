@@ -61,7 +61,8 @@ impl Document {
     /// - a heading's style cannot be found or added ([`EditError::NoStylesPart`],
     ///   [`EditError::StyleConflict`]), or text of the blocks would be hidden by the
     ///   document's styles ([`EditError::ChangesHiddenText`]);
-    /// - the main part would grow past the document's limits ([`EditError::UnusablePart`]).
+    /// - the main part would grow past the document's limits, or its paragraphs would name
+    ///   more distinct style ids than fit in 32 bits ([`EditError::UnusablePart`]).
     ///
     /// ```
     /// # fn run(document: &mut docxee::Document) -> Result<(), Box<dyn std::error::Error>> {

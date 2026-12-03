@@ -6,7 +6,7 @@
 use std::io::{Cursor, Write};
 use std::sync::OnceLock;
 
-use docxee::{Address, BlockKind, Document, Format, Limits, Position};
+use docxee::{Address, BlockKind, Document, Format, Limits, ParagraphStyle, Position};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -124,13 +124,26 @@ pub struct Seen {
     pub hidden: bool,
     /// [`Block::text`](docxee::Block::text).
     pub text: String,
+    /// [`Block::style`](docxee::Block::style).
+    pub style: Option<SeenStyle>,
+}
+
+/// The paragraph style of a block as a reader sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeenStyle {
+    /// [`BlockStyle::id`](docxee::BlockStyle::id).
+    pub id: String,
+    /// [`BlockStyle::name`](docxee::BlockStyle::name).
+    pub name: Option<String>,
+    /// [`BlockStyle::builtin`](docxee::BlockStyle::builtin).
+    pub builtin: Option<ParagraphStyle>,
 }
 
 impl Reading {
     /// Reads `document` through every reading method, and checks that they agree: an
-    /// address prints and parses back to itself and finds the text its block has, the
-    /// paragraphs of the outline make up the text and the hidden text of the body, and a
-    /// search for the start of a paragraph finds it there.
+    /// address prints and parses back to itself and finds the text its block has, only a
+    /// paragraph has a style, the paragraphs of the outline make up the text and the
+    /// hidden text of the body, and a search for the start of a paragraph finds it there.
     pub fn of(document: &Document) -> Self {
         let mut blocks = Vec::new();
         for block in document.blocks() {
@@ -147,11 +160,20 @@ impl Reading {
                 Some(text.as_str()),
                 "{printed} finds the text of its block"
             );
+            let style = block.style().map(|style| SeenStyle {
+                id: style.id().to_owned(),
+                name: style.name().map(str::to_owned),
+                builtin: style.builtin(),
+            });
+            if style.is_some() {
+                assert_eq!(block.kind(), BlockKind::Paragraph, "{printed} has a style");
+            }
             blocks.push(Seen {
                 address,
                 kind: block.kind(),
                 hidden: block.has_hidden_text(),
                 text,
+                style,
             });
         }
         let paragraphs = || {

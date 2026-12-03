@@ -2,14 +2,16 @@
 //! naming a block of the outline and, mostly, a fragment cut from that block's text.
 //!
 //! After an edit or batch that applies, the revision moves by one, and the saved document
-//! opens again and reads as the edited one: the same outline, block texts and text. After
-//! one that is refused, the revision stays, the document reads as before, and it saves to
-//! the same bytes as before.
+//! opens again and reads as the edited one: the same outline, block texts, styles and
+//! text. After one that is refused, the revision stays, the document reads as before, and
+//! it saves to the same bytes as before.
 
 #![no_main]
 
 use arbitrary::Arbitrary;
-use docxee::{Address, Document, Edit, EditError, Format, ParagraphStyle, Picture, Position};
+use docxee::{
+    Address, BlockKind, Document, Edit, EditError, Format, ParagraphStyle, Picture, Position,
+};
 use docxee_fuzz::{CONTRACT_RU, PNG, REPORT_EN, Reading, Session, limits, word_like};
 use libfuzzer_sys::fuzz_target;
 
@@ -264,8 +266,14 @@ fn block_text<'a>(reading: &'a Reading, address: &Address) -> Option<&'a str> {
 enum Expected {
     /// Nothing more: the edits add, remove or rewrite text.
     Anything,
-    /// What it read as before: formatting, a paragraph style and pictures change no text.
+    /// What it read as before: formatting and pictures change no text.
     Unchanged,
+    /// What it read as before but for paragraph styles: a paragraph style changes no
+    /// text. The paragraphs of the block at `address`, when one edit set `style` on it,
+    /// report that style.
+    Restyled {
+        set: Option<(Address, ParagraphStyle)>,
+    },
     /// The same blocks, the one at `address` reading as `text`: a replacement.
     Replaced { address: Address, text: String },
 }
@@ -282,7 +290,17 @@ impl Expected {
             )
         };
         if edits.iter().all(keeps_text) {
-            return Self::Unchanged;
+            if !edits
+                .iter()
+                .any(|edit| matches!(edit, Edit::SetParagraphStyle { .. }))
+            {
+                return Self::Unchanged;
+            }
+            let set = match edits {
+                [Edit::SetParagraphStyle { address, style, .. }] => Some((address.clone(), *style)),
+                _ => None,
+            };
+            return Self::Restyled { set };
         }
         let [
             Edit::ReplaceText {
@@ -309,6 +327,34 @@ impl Expected {
         match self {
             Self::Anything => {}
             Self::Unchanged => assert_eq!(after, before, "the edits change no text"),
+            Self::Restyled { set } => {
+                let unstyled = |reading: &Reading| {
+                    let mut reading = reading.clone();
+                    for seen in &mut reading.blocks {
+                        seen.style = None;
+                    }
+                    reading
+                };
+                assert_eq!(
+                    unstyled(after),
+                    unstyled(before),
+                    "a paragraph style changes no text"
+                );
+                let Some((address, style)) = set else {
+                    return;
+                };
+                let printed = address.to_string();
+                let inside = format!("{printed}.");
+                for seen in &after.blocks {
+                    let at = seen.address.to_string();
+                    if seen.kind == BlockKind::Paragraph
+                        && (at == printed || at.starts_with(&inside))
+                    {
+                        let builtin = seen.style.as_ref().and_then(|seen| seen.builtin);
+                        assert_eq!(builtin, Some(*style), "{at} has the style set");
+                    }
+                }
+            }
             Self::Replaced { address, text } => {
                 let blocks = |reading: &Reading| {
                     let blocks = reading.blocks.iter();

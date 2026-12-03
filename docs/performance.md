@@ -9,12 +9,19 @@ what keeps it that way.
   untouched entries straight out of them. Handing over a `Vec<u8>` avoids a copy.
 - **The index.** One streaming pass over the main part records the block structure, the
   byte range and namespace scope of every block and table row, where each cell sits in
-  its table's grid, and the text of every paragraph. The text is most of the index.
+  its table's grid, and the text of every paragraph. The text is most of the index. Each
+  paragraph keeps the style it names in two bytes, as the position of the id in a list
+  that holds each id the document names once.
 - **What the styles hide.** Of the styles part the document keeps the styles whose
   answer about hiding differs from what an id naming no style gets, usually none. A
   style that says nothing about hiding costs nothing, however many there are, unless
   the default style of its kind says something, which makes every such style of that
   kind answer otherwise (the numbers are under [Text extraction](#text-extraction)).
+- **The names of the styles in use.** The name of each paragraph style that a paragraph
+  names, and of the default paragraph style, which the outline reports, read in a reading of
+  the styles part of their own once the main part is indexed. A name kept costs its length,
+  up to the styles part, as names are kept whole, however long; a style that no paragraph
+  names costs nothing ([ADR 0014](adr/0014-styles-in-the-outline.md)).
 - **Nothing else.** The main part is never in memory whole: the index pass reads it
   through a 64 KiB buffer straight from the decompressor. An edit streams out the one
   paragraph it changes and parses it as a tree; saving streams the main part again,
@@ -52,7 +59,12 @@ resolves the namespace of the attributes it reads. Measured back to back against
 version without it, opening the 50,000-paragraph document went from 96 ms to 101 ms.
 Leaving field codes out of the text and the edit rules of
 [ADR 0003](adr/0003-edits-refuse-what-they-would-move.md), measured the same way, changed
-nothing measurable.
+nothing measurable. Keeping the style each paragraph names, and reading the names of the
+styles in use after the main part, changed nothing measurable either, measured on the
+same day the same way, on these documents and on a copy whose paragraphs each name one of
+six styles; asking every block of that copy for its style takes 5.6 ms, against 2.9 ms
+for the walk alone. What many distinct ids or many named styles cost is in
+[ADR 0014](adr/0014-styles-in-the-outline.md).
 
 Opening reads about 380 MiB of XML per second. On the 50,000-paragraph document the
 time splits roughly into:

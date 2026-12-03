@@ -27,9 +27,11 @@ pub enum OpenError {
     },
     /// One part declares more bytes than [`Limits::max_part_bytes`](crate::Limits::max_part_bytes).
     ///
-    /// A styles part that names more distinct style ids than fit in 32 bits is refused the
-    /// same way, with the bytes read before the refusal as the limit. That takes a part of
-    /// tens of gigabytes, which only a limit far above the default lets through.
+    /// A styles part that names more distinct style ids than fit in 32 bits, or a main part
+    /// whose paragraphs do, is refused the same way, with the bytes read before the refusal
+    /// as the limit. That takes a part of tens of gigabytes, which only a limit far above
+    /// the default lets through. Extraction keeps no ids of the main part, so it reads such
+    /// a main part.
     #[error("part {name} declares {size} bytes, more than the limit of {limit}")]
     #[non_exhaustive]
     PartTooLarge {

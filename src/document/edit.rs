@@ -7,6 +7,7 @@ use std::ops::Range;
 
 use super::Document;
 use super::address::Address;
+use super::block_style::too_many_ids;
 use super::delete::Deleted;
 use super::paragraph::{ParagraphText, ParagraphTree, Visibility};
 use super::relationships::Cached;
@@ -36,7 +37,8 @@ impl Document {
     /// The paragraph's current XML is parsed and must read as the index does. `change`
     /// edits the tree, given what the paragraph reads as, and returns the text it must
     /// read as afterwards; the paragraph is then checked against it, written and recorded
-    /// in `journal`. Nothing changes when `change` or a check refuses.
+    /// in `journal`, and its style is read again from the tree, so that an edit of its
+    /// properties shows in the outline. Nothing changes when `change` or a check refuses.
     pub(super) fn edit_paragraph(
         &mut self,
         address: &Address,
@@ -76,7 +78,10 @@ impl Document {
         let xml = tree.to_xml().map_err(malformed)?;
         let main_size = self.main_size - self.paragraph_length(id) as u64 + xml.len() as u64;
         self.check_size(&self.main, main_size, self.total_size(main_size, None))?;
+        let style = (self.index.styles.position(tree.style_id()))
+            .ok_or_else(|| too_many_ids(&self.main))?;
         self.main_size = main_size;
+        let style = self.index.set_style(id, style);
         let paragraph = &mut self.index.paragraphs[id];
         let text = mem::replace(&mut paragraph.text, after.text.into_boxed_str());
         let hidden = mem::replace(&mut paragraph.hidden, after.hidden);
@@ -85,6 +90,7 @@ impl Document {
             id,
             text,
             hidden,
+            style,
             xml,
         });
         Ok(())
@@ -98,6 +104,7 @@ impl Document {
                     id,
                     text,
                     hidden,
+                    style,
                     xml,
                 } => {
                     let length = xml
@@ -105,6 +112,7 @@ impl Document {
                         .map_or(self.index.paragraphs[id].range.len(), String::len);
                     self.main_size =
                         self.main_size + length as u64 - self.paragraph_length(id) as u64;
+                    self.index.set_style(id, style);
                     let paragraph = &mut self.index.paragraphs[id];
                     paragraph.text = text;
                     paragraph.hidden = hidden;
@@ -208,6 +216,8 @@ pub(super) enum Overwritten {
         id: usize,
         text: Box<str>,
         hidden: bool,
+        /// The position of its style's id in [`Index::styles`](super::index::Index::styles).
+        style: usize,
         /// The paragraph's edited XML, if an earlier edit had changed it.
         xml: Option<String>,
     },

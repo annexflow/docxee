@@ -13,12 +13,14 @@ directory is a crate and workspace of its own, and the published package leaves 
 
 Every document opens and is written under small limits (`limits` in `src/lib.rs`). A
 document that opens or is written must read the same through every reading method, save,
-and open again from the saved bytes with the same outline, block texts and text
-(`Reading` and `check_saved`). After an edit that applies, the revision moves by one and
-the saved document reads as the edited one; an edit that is refused leaves the revision,
-the reading and the saved bytes as they were (`Session::edit`). Formatting, a paragraph
-style and pictures leave the text as it was, and a replacement keeps the outline and its
-block reads as replaced. A panic, a failed check, a timeout and running out of memory are all findings.
+and open again from the saved bytes with the same outline, block texts, paragraph styles
+and text (`Reading` and `check_saved`), where only a paragraph has a style. After an edit
+that applies, the revision moves by one and the saved document reads as the edited one;
+an edit that is refused leaves the revision, the reading and the saved bytes as they were
+(`Session::edit`). Formatting, a paragraph style and pictures leave the text as it was, a
+style set alone is the style of every paragraph of its block, and a replacement keeps the
+outline and its block reads as replaced. A panic, a failed check, a timeout and running
+out of memory are all findings.
 
 ## Running
 
