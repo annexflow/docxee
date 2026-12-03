@@ -33,6 +33,11 @@ both stay clean; the tests and docs cover every feature.
   `include` in `Cargo.toml`, run the tests from the package as the `package` job does:
   `cargo package --locked`, unpack `target/package/docxee-*.crate` into a scratch
   directory and run `cargo test --all-features --locked` there.
+- **Fuzz targets** — when a change touches `fuzz/`, or a public signature the targets
+  call, format and build them as the `fmt` and `fuzz` jobs do:
+  `cargo fmt --manifest-path fuzz/Cargo.toml -- --check` and
+  `cargo +nightly fuzz build`. A change to parsing or editing earns a run of the targets
+  it reaches ([fuzz/README.md](../../../fuzz/README.md)).
 - **External corpus** — when a change touches parsing, serialization or saving, run the
   round-trip tests over more documents than the fixtures. `DOCXEE_CORPUS` names a directory
   of `.docx` files that stay outside the repository:

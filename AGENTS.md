@@ -58,6 +58,7 @@ Load the skill before the matching action:
 | `src/error.rs`, `src/limits.rs` | public error types with their codes, and limits |
 | `tests/editing/` | round trips, replacement, formatting (`format.rs`), paragraph styles (`styles.rs`), block structure, hidden text, content between a fragment's ends (`inline.rs`), pictures (`pictures.rs`, and what a picture edit must leave alone in `picture_edges.rs`), deleted blocks (`delete.rs`), new documents from Markdown (`markdown.rs`), inserted blocks (`insert.rs`), rows and the grid of cells (`tables.rs`); `compare.rs` compares packages part by part |
 | `tests/hostile/` | under an allocation cap: ZIP bombs, deep nesting, DTDs, a large document, a large deleted block and a long vertical merge (`main.rs`), archives (`container.rs`), markup (`markup.rs`) and relationships (`relationships.rs`) that two readers could read differently, pictures that declare vast sizes or hide in large blocks (`pictures.rs`), and Markdown that would outgrow its text, written or inserted (`markdown.rs`) |
+| `fuzz/` | fuzz targets for cargo-fuzz, a crate and workspace of its own that the package leaves out: arbitrary bytes opened and their first paragraphs edited (`open_bytes`), the same for an arbitrary main part in a valid package (`open_main_part`), edits and batches of the fixtures (`edits`) and Markdown (`markdown`); the checks they share, of a reading, a save and an edit (`src/lib.rs`) and corpora seeded from the fixtures (`seed.sh`) ([README](fuzz/README.md)) |
 | `examples/measure.rs` | time and heap of each operation, and of writing and inserting Markdown with the feature on ([docs/performance.md](docs/performance.md)) |
 | `tests/fixtures/` | fixtures and how they were made ([README](tests/fixtures/README.md)); they ship in the package with the tests and examples |
 | `CHANGELOG.md` | what each release changes for users |
@@ -208,5 +209,5 @@ Run the [`check`](.agents/skills/check/SKILL.md) skill before finishing. CI
 (`.github/workflows/ci.yml`) runs formatting, clippy with `-D warnings` with the default
 features and with all of them, tests on Linux, macOS and Windows with all features (the
 README's example among the doc tests), docs, `cargo deny`, a build with the minimum
-supported Rust version, and the tests of the crate as it would be published, unpacked
-from `cargo package`.
+supported Rust version, the tests of the crate as it would be published, unpacked
+from `cargo package`, and, on nightly, a build of the fuzz targets and a minute of each.

@@ -1,0 +1,352 @@
+//! What the fuzz targets share: the limits documents open with, the fixtures they start
+//! from, and the checks every target makes of a document it opened or edited.
+
+#![forbid(unsafe_code)]
+
+use std::io::{Cursor, Write};
+use std::sync::OnceLock;
+
+use docxee::{Address, BlockKind, Document, Format, Limits, Position};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
+
+/// The limits every target opens and writes documents with: small, so that a run spends its
+/// time on many inputs rather than a few large ones, and roomy enough for the fixtures.
+pub fn limits() -> Limits {
+    Limits::default()
+        .with_max_part_bytes(1 << 20)
+        .with_max_total_bytes(4 << 20)
+        .with_max_parts(64)
+        .with_max_xml_depth(64)
+        .with_max_attributes(128)
+        .with_max_markdown_bytes(16 << 10)
+}
+
+/// Name of the main part of the Word-style fixture.
+pub const MAIN_PART: &str = "word/document.xml";
+
+/// The parts of the Word-style fixture, `tests/fixtures/word-like`, as `tests/editing`
+/// zips them: `[Content_Types].xml` first, then by name.
+const WORD_LIKE: [(&str, &[u8]); 8] = [
+    (
+        "[Content_Types].xml",
+        include_bytes!("../../tests/fixtures/word-like/[Content_Types].xml"),
+    ),
+    (
+        "_rels/.rels",
+        include_bytes!("../../tests/fixtures/word-like/_rels/.rels"),
+    ),
+    (
+        "docProps/core.xml",
+        include_bytes!("../../tests/fixtures/word-like/docProps/core.xml"),
+    ),
+    (
+        "word/_rels/document.xml.rels",
+        include_bytes!("../../tests/fixtures/word-like/word/_rels/document.xml.rels"),
+    ),
+    (
+        "word/comments.xml",
+        include_bytes!("../../tests/fixtures/word-like/word/comments.xml"),
+    ),
+    (
+        MAIN_PART,
+        include_bytes!("../../tests/fixtures/word-like/word/document.xml"),
+    ),
+    (
+        "word/media/image1.png",
+        include_bytes!("../../tests/fixtures/word-like/word/media/image1.png"),
+    ),
+    (
+        "word/styles.xml",
+        include_bytes!("../../tests/fixtures/word-like/word/styles.xml"),
+    ),
+];
+
+/// The DOCX that macOS `textutil` writes from `tests/fixtures/textutil/contract-ru.html`.
+pub const CONTRACT_RU: &[u8] = include_bytes!("../../tests/fixtures/textutil/contract-ru.docx");
+
+/// The DOCX that macOS `textutil` writes from `tests/fixtures/textutil/report-en.html`.
+pub const REPORT_EN: &[u8] = include_bytes!("../../tests/fixtures/textutil/report-en.docx");
+
+/// A one-pixel PNG file: the picture of the Word-style fixture.
+pub const PNG: &[u8] = include_bytes!("../../tests/fixtures/word-like/word/media/image1.png");
+
+/// The Word-style fixture as a DOCX.
+pub fn word_like() -> &'static [u8] {
+    static ZIPPED: OnceLock<Vec<u8>> = OnceLock::new();
+    ZIPPED.get_or_init(|| zip_parts(WORD_LIKE.iter().copied()))
+}
+
+/// The Word-style fixture with `main` in place of its main part: every other part, the
+/// styles and relationships among them, stays valid.
+pub fn word_like_with_main(main: &[u8]) -> Vec<u8> {
+    zip_parts(WORD_LIKE.iter().map(|&(name, bytes)| {
+        let bytes = if name == MAIN_PART { main } else { bytes };
+        (name, bytes)
+    }))
+}
+
+/// Zips `parts` as stored entries, in the order given.
+fn zip_parts<'a>(parts: impl Iterator<Item = (&'a str, &'a [u8])>) -> Vec<u8> {
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    for (name, bytes) in parts {
+        writer
+            .start_file(name, options)
+            .expect("an entry starts in memory");
+        writer
+            .write_all(bytes)
+            .expect("an entry is written in memory");
+    }
+    writer
+        .finish()
+        .expect("an archive is finished in memory")
+        .into_inner()
+}
+
+/// What a reader sees of a document: every block of the outline, and the text of the body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reading {
+    /// Every block, in the order [`Document::blocks`] gives them.
+    pub blocks: Vec<Seen>,
+    /// [`Document::text`].
+    pub text: String,
+}
+
+/// One block of the outline as a reader sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seen {
+    /// [`Block::address`](docxee::Block::address).
+    pub address: Address,
+    /// [`Block::kind`](docxee::Block::kind).
+    pub kind: BlockKind,
+    /// [`Block::has_hidden_text`](docxee::Block::has_hidden_text).
+    pub hidden: bool,
+    /// [`Block::text`](docxee::Block::text).
+    pub text: String,
+}
+
+impl Reading {
+    /// Reads `document` through every reading method, and checks that they agree: an
+    /// address prints and parses back to itself and finds the text its block has, the
+    /// paragraphs of the outline make up the text and the hidden text of the body, and a
+    /// search for the start of a paragraph finds it there.
+    pub fn of(document: &Document) -> Self {
+        let mut blocks = Vec::new();
+        for block in document.blocks() {
+            let address = block.address().clone();
+            let text = block.text().into_owned();
+            let printed = address.to_string();
+            assert_eq!(
+                printed.parse::<Address>().as_ref(),
+                Ok(&address),
+                "{printed} parses back"
+            );
+            assert_eq!(
+                document.block_text(&address).as_deref(),
+                Some(text.as_str()),
+                "{printed} finds the text of its block"
+            );
+            blocks.push(Seen {
+                address,
+                kind: block.kind(),
+                hidden: block.has_hidden_text(),
+                text,
+            });
+        }
+        let paragraphs = || {
+            blocks
+                .iter()
+                .filter(|seen| seen.kind == BlockKind::Paragraph)
+        };
+        let text = document.text();
+        let lines: Vec<&str> = paragraphs().map(|seen| seen.text.as_str()).collect();
+        assert_eq!(text, lines.join("\n"), "the paragraphs make up the text");
+        assert_eq!(
+            document.has_hidden_text(),
+            paragraphs().any(|seen| seen.hidden),
+            "the paragraphs hold the hidden text"
+        );
+        if let Some(seen) = paragraphs().find(|seen| !seen.text.is_empty()) {
+            // A carriage return in the text is matched as a line feed.
+            let needle = seen.text.chars().take(3).collect::<String>();
+            check_search(document, &seen.address, &needle.replace('\r', "\n"));
+        }
+        Self { blocks, text }
+    }
+}
+
+/// Checks that every occurrence [`Document::find`] reports holds `needle` (without carriage
+/// returns), a carriage return in the text counting as a line feed, and that the one at the
+/// start of the paragraph at `address`, where `needle` was taken from, is among them.
+fn check_search(document: &Document, address: &Address, needle: &str) {
+    let mut found_at_start = false;
+    for found in document.find(needle) {
+        let text = found.paragraph().text();
+        let held = text
+            .get(found.range())
+            .unwrap_or_else(|| panic!("{:?} lies inside {}", found.range(), found.address()));
+        assert_eq!(
+            held.replace('\r', "\n"),
+            needle,
+            "what {} holds there",
+            found.address()
+        );
+        found_at_start |= found.address() == address && found.range().start == 0;
+    }
+    assert!(
+        found_at_start,
+        "{needle:?} is found at the start of {address}"
+    );
+}
+
+/// Saves `document`, opens the saved bytes with the same limits, and checks that they
+/// read as `reading`, what the document read as. Returns the saved bytes.
+pub fn check_saved(document: &Document, reading: &Reading) -> Vec<u8> {
+    let saved = document
+        .save()
+        .unwrap_or_else(|error| panic!("the document saves: {error}"));
+    let reopened = Document::open_with_limits(saved.as_slice(), &limits())
+        .unwrap_or_else(|error| panic!("the saved document opens again: {error}"));
+    assert_eq!(
+        &Reading::of(&reopened),
+        reading,
+        "the saved document reads as the document did"
+    );
+    saved
+}
+
+/// A document being edited, with what it read as and saved to after the last edit that
+/// applied.
+#[derive(Debug)]
+pub struct Session {
+    document: Document,
+    reading: Reading,
+    saved: Vec<u8>,
+}
+
+impl Session {
+    /// Starts editing `document`, which must read the same once saved and opened again.
+    pub fn new(document: Document) -> Self {
+        let reading = Reading::of(&document);
+        let saved = check_saved(&document, &reading);
+        Self {
+            document,
+            reading,
+            saved,
+        }
+    }
+
+    /// What the document reads as now.
+    pub fn reading(&self) -> &Reading {
+        &self.reading
+    }
+
+    /// Makes an edit with `edit`, which returns whether it applied, and checks the
+    /// document after it.
+    ///
+    /// When the edit applied, the revision moved by one, or stayed when `moves` is false
+    /// (an empty batch), `expect` accepts what the document reads as after the edit given
+    /// what it read as before, and the saved document opens again and reads as the edited
+    /// one. When the edit was refused, the revision, the reading and the saved bytes are as
+    /// they were.
+    pub fn edit(
+        &mut self,
+        moves: bool,
+        edit: impl FnOnce(&mut Document) -> bool,
+        expect: impl FnOnce(&Reading, &Reading),
+    ) {
+        let base = self.document.revision().number();
+        if edit(&mut self.document) {
+            let revision = base + u64::from(moves);
+            assert_eq!(
+                self.document.revision().number(),
+                revision,
+                "the revision moves"
+            );
+            let edited = Reading::of(&self.document);
+            expect(&self.reading, &edited);
+            self.saved = check_saved(&self.document, &edited);
+            self.reading = edited;
+        } else {
+            assert_eq!(
+                self.document.revision().number(),
+                base,
+                "a refused edit keeps the revision"
+            );
+            assert_eq!(
+                Reading::of(&self.document),
+                self.reading,
+                "a refused edit leaves the document as it read"
+            );
+            let saved = self
+                .document
+                .save()
+                .unwrap_or_else(|error| panic!("the document saves: {error}"));
+            assert!(saved == self.saved, "a refused edit leaves the saved bytes");
+        }
+    }
+}
+
+/// Opens `bytes`, and when they open, reads the document, saves it, checks that the saved
+/// document reads the same, and edits its first paragraphs as a caller would: formats and
+/// replaces the whole text of each, inserts Markdown after the first block and deletes it,
+/// each edit checked as [`Session::edit`] checks it.
+pub fn open_and_edit(bytes: &[u8]) {
+    let Ok(document) = Document::open_with_limits(bytes, &limits()) else {
+        return;
+    };
+    let mut session = Session::new(document);
+    let paragraphs: Vec<(Address, String)> = session
+        .reading()
+        .blocks
+        .iter()
+        .filter(|seen| seen.kind == BlockKind::Paragraph && !seen.text.is_empty())
+        .take(3)
+        .map(|seen| (seen.address.clone(), seen.text.clone()))
+        .collect();
+    let unchanged = |before: &Reading, after: &Reading| {
+        assert_eq!(after, before, "formatting changes no text");
+    };
+    for (address, text) in paragraphs {
+        let bold = Format::new().bold(true);
+        session.edit(
+            true,
+            |document| document.format_text(&address, &text, bold).is_ok(),
+            unchanged,
+        );
+        session.edit(
+            true,
+            |document| document.replace_text(&address, &text, "Z").is_ok(),
+            |_, after| {
+                let seen = after.blocks.iter().find(|seen| seen.address == address);
+                assert_eq!(
+                    seen.map(|seen| seen.text.as_str()),
+                    Some("Z"),
+                    "{address} reads as replaced"
+                );
+            },
+        );
+    }
+    let Some(first) = session
+        .reading()
+        .blocks
+        .first()
+        .map(|seen| seen.address.clone())
+    else {
+        return;
+    };
+    session.edit(
+        true,
+        |document| {
+            let inserted = document.insert_markdown(&first, Position::After, "# A\n\n*b* | c");
+            inserted.is_ok()
+        },
+        |_, _| {},
+    );
+    session.edit(
+        true,
+        |document| document.delete_block(&first).is_ok(),
+        |_, _| {},
+    );
+}
