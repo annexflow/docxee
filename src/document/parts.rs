@@ -2,7 +2,6 @@
 //! media are small enough to hold. See ADR 0004.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 
 use super::Document;
 use super::edit::{Journal, Overwritten};
@@ -88,24 +87,15 @@ impl Document {
         let size = bytes.len() as u64;
         let total = self.total_size(self.main_size, Some((&name, size)));
         self.check_size(&name, size, total)?;
-        // Whether each part edits hold is there once this one is set; every other part
-        // is there as the archive has it.
-        let mut held: BTreeMap<&str, bool> = self
-            .parts
-            .iter()
-            .map(|(part, bytes)| (part.as_str(), bytes.is_some()))
-            .collect();
-        held.insert(&name, true);
-        let original = |part: &str| self.package.declared_size(part).is_some();
-        let added = held
-            .iter()
-            .filter(|&(part, &there)| there && !original(part))
-            .count();
-        let removed = held
-            .iter()
-            .filter(|&(part, &there)| !there && original(part))
-            .count();
-        let count = self.package.entry_count() + added - removed;
+        // The count once this part is there: every part edits hold counts as they hold
+        // it, every other part as the archive has it.
+        let declared = self.package.declared_size(&name);
+        let mut held = self.held;
+        if let Some(now) = self.parts.get(&name) {
+            held.subtract(Held::of(declared, now.as_deref()));
+        }
+        held.add(Held::of(declared, Some(&bytes)));
+        let count = self.package.entry_count() + held.added - held.removed;
         if count > self.limits.max_parts() {
             return Err(EditError::UnusablePart {
                 name,
@@ -115,7 +105,7 @@ impl Document {
                 ),
             });
         }
-        let previous = self.parts.insert(name.clone(), Some(bytes));
+        let previous = self.hold(name.clone(), Some(bytes));
         journal.forget(&name);
         journal.push(Overwritten::Part {
             name,
@@ -128,18 +118,68 @@ impl Document {
     /// given, holds that many: an edited part counts at its edited size, a removed one at
     /// nothing, every other part at the size the archive declares.
     pub(super) fn total_size(&self, main_size: u64, set: Option<(&str, u64)>) -> u64 {
-        let declared = |part: &str| self.package.declared_size(part).unwrap_or(0);
-        let mut held: BTreeMap<&str, u64> = self
+        let declared = |part: &str| i128::from(self.package.declared_size(part).unwrap_or(0));
+        let mut total = i128::from(self.package.declared_total()) + self.held.growth
+            - declared(&self.main)
+            + i128::from(main_size);
+        if let Some((name, size)) = set {
+            let now = match self.parts.get(name) {
+                Some(held) => held.as_ref().map_or(0, |bytes| bytes.len() as i128),
+                None => declared(name),
+            };
+            total += i128::from(size) - now;
+        }
+        u64::try_from(total.max(0)).unwrap_or(u64::MAX)
+    }
+
+    /// Holds `held` for part `name`, its bytes or `None` for a removed part, keeping the
+    /// sums of [`Held`], and returns what was held before, as
+    /// [`BTreeMap::insert`](std::collections::BTreeMap::insert) does.
+    pub(super) fn hold(&mut self, name: String, held: Option<Vec<u8>>) -> Option<Option<Vec<u8>>> {
+        let declared = self.package.declared_size(&name);
+        self.held.add(Held::of(declared, held.as_deref()));
+        if declared.is_none() && !self.parts.contains_key(&name) {
+            self.added_names
+                .insert(name.to_ascii_lowercase(), name.clone());
+        }
+        let previous = self.parts.insert(name, held);
+        if let Some(previous) = &previous {
+            self.held.subtract(Held::of(declared, previous.as_deref()));
+        }
+        previous
+    }
+
+    /// Holds nothing for part `name` any more, which then counts as the archive has it,
+    /// keeping the sums of [`Held`], and returns what was held, as
+    /// [`BTreeMap::remove`](std::collections::BTreeMap::remove) does.
+    pub(super) fn unhold(&mut self, name: &str) -> Option<Option<Vec<u8>>> {
+        let previous = self.parts.remove(name);
+        if let Some(previous) = &previous {
+            let declared = self.package.declared_size(name);
+            self.held.subtract(Held::of(declared, previous.as_deref()));
+            if declared.is_none() {
+                self.added_names.remove(&name.to_ascii_lowercase());
+            }
+        }
+        previous
+    }
+
+    /// Splices into the bytes held for part `name` with `splice`, keeping the sums of
+    /// [`Held`]. The part must be held.
+    pub(super) fn splice_held<T>(
+        &mut self,
+        name: &str,
+        splice: impl FnOnce(&mut Vec<u8>) -> T,
+    ) -> T {
+        let bytes = self
             .parts
-            .iter()
-            .map(|(part, bytes)| (part.as_str(), bytes.as_ref().map_or(0, |b| b.len() as u64)))
-            .collect();
-        held.extend(set);
-        held.insert(&self.main, main_size);
-        held.iter()
-            .fold(self.package.declared_total(), |total, (part, size)| {
-                total.saturating_sub(declared(part)).saturating_add(*size)
-            })
+            .get_mut(name)
+            .and_then(Option::as_mut)
+            .expect("a part spliced into is held");
+        let before = bytes.len();
+        let result = splice(bytes);
+        self.held.growth += bytes.len() as i128 - before as i128;
+        result
     }
 
     /// Refuses an edit that would leave part `name` with `size` bytes and the package with
@@ -182,7 +222,7 @@ impl Document {
                 message: "the document has no such part to remove".to_owned(),
             });
         }
-        let previous = self.parts.insert(name.clone(), None);
+        let previous = self.hold(name.clone(), None);
         journal.forget(&name);
         journal.push(Overwritten::Part {
             name,
@@ -210,11 +250,47 @@ impl Document {
     pub(super) fn kept_name<'a>(&'a self, name: &'a str) -> &'a str {
         let name = name.trim_start_matches('/');
         self.package.canonical_name(name).unwrap_or_else(|| {
-            self.parts
-                .keys()
-                .find(|added| added.eq_ignore_ascii_case(name))
+            self.added_names
+                .get(&name.to_ascii_lowercase())
                 .map_or(name, String::as_str)
         })
+    }
+}
+
+/// What the parts that edits hold change of the archive's totals, summed as they change, so
+/// that an edit checks the limits without going over every part held.
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct Held {
+    /// The bytes held, a removed part holding none, less what the archive declares for
+    /// the parts it has among them.
+    growth: i128,
+    /// Parts held that the archive lacks.
+    added: usize,
+    /// Parts of the archive that edits removed.
+    removed: usize,
+}
+
+impl Held {
+    /// What one part adds to the sums: one the archive declares `declared` bytes for, or
+    /// lacks, held as `held`, its bytes or `None` when it is removed.
+    fn of(declared: Option<u64>, held: Option<&[u8]>) -> Self {
+        Self {
+            growth: held.map_or(0, |bytes| bytes.len() as i128) - i128::from(declared.unwrap_or(0)),
+            added: usize::from(held.is_some() && declared.is_none()),
+            removed: usize::from(held.is_none() && declared.is_some()),
+        }
+    }
+
+    fn add(&mut self, part: Self) {
+        self.growth += part.growth;
+        self.added += part.added;
+        self.removed += part.removed;
+    }
+
+    fn subtract(&mut self, part: Self) {
+        self.growth -= part.growth;
+        self.added -= part.added;
+        self.removed -= part.removed;
     }
 }
 
@@ -362,6 +438,58 @@ mod tests {
             document.save().expect("saves"),
             document.package().save().expect("saves")
         );
+    }
+
+    /// The limits count parts as edits hold them however they came to be held: undoing a
+    /// batch counts a part it removed again and one it added no more, and relationships
+    /// spliced into a part count their bytes.
+    #[test]
+    fn parts_count_as_they_are_held() {
+        let limits = Limits::default().with_max_parts(8);
+        let mut document = Document::open_with_limits(REPORT, &limits).expect("opens");
+        let mut journal = Journal::new();
+        document
+            .remove_part("docProps/meta.xml", &mut journal)
+            .expect("removes");
+        document.undo(journal);
+        assert!(
+            document
+                .set_part("word/media/a.png", b"a".to_vec(), &mut Journal::new())
+                .is_err(),
+            "the removed part counts again"
+        );
+        let mut journal = Journal::new();
+        document
+            .remove_part("docProps/meta.xml", &mut journal)
+            .expect("removes");
+        document
+            .set_part("word/media/a.png", b"a".to_vec(), &mut journal)
+            .expect("an eighth part");
+        document.undo(journal);
+        let mut journal = Journal::new();
+        document
+            .remove_part("docProps/meta.xml", &mut journal)
+            .expect("removes");
+        document
+            .set_part("word/media/b.png", b"b".to_vec(), &mut journal)
+            .expect("the added part no longer counts");
+
+        // The fixture's parts hold 16,077 bytes; a link takes about a hundred.
+        let limits = Limits::default().with_max_total_bytes(16_077 + 300);
+        let mut document = Document::open_with_limits(REPORT, &limits).expect("opens");
+        let name = "word/_rels/document.xml.rels";
+        let mut journal = Journal::new();
+        let added = (90..100)
+            .take_while(|number| {
+                let link = [(format!("rId{number}"), "https://example.com/".to_owned())];
+                document
+                    .add_relationships(name, "urn:link", &link, true, &mut journal)
+                    .is_ok()
+            })
+            .count();
+        assert!((2..10).contains(&added), "{added} links added");
+        let saved = document.save().expect("saves");
+        Document::open_with_limits(saved, &limits).expect("opens again within the limits");
     }
 
     /// The fixture has eight parts of 16,077 bytes, the largest 9,111. Part edits keep

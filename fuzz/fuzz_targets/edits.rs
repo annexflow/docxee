@@ -1,5 +1,6 @@
 //! Edits of a fixture, one at a time through their own methods or several as a batch, each
-//! naming a block of the outline and, mostly, a fragment cut from that block's text.
+//! naming a block of the outline, often an empty one, and, mostly, a fragment cut from that
+//! block's text.
 //!
 //! After an edit or batch that applies, the revision moves by one, and the saved document
 //! opens again and reads as the edited one: the same outline, block texts, styles and
@@ -59,6 +60,9 @@ enum Step {
 enum Place {
     /// The block at this position of the outline, counted modulo its length.
     Outline(u16),
+    /// The block at this position among those whose text is empty or holds only line
+    /// feeds, such as an empty paragraph or cell, counted modulo their number.
+    Empty(u16),
     /// An address as a caller could write it, of a block or of none.
     Written(String),
 }
@@ -115,6 +119,10 @@ enum Action {
         fragment: Fragment,
         replacement: String,
     },
+    FillText {
+        place: Place,
+        text: String,
+    },
     FormatText {
         place: Place,
         fragment: Fragment,
@@ -161,6 +169,7 @@ impl Action {
                 let fragment = fragment.text(reading, &address);
                 Edit::replace_text(address, fragment, replacement.as_str())
             }
+            Self::FillText { place, text } => Edit::fill_text(place.address(reading)?, text),
             Self::FormatText {
                 place,
                 fragment,
@@ -230,6 +239,14 @@ impl Place {
                 let at = usize::from(*position).checked_rem(blocks.len())?;
                 Some(blocks[at].address.clone())
             }
+            Self::Empty(position) => {
+                let empty = || {
+                    let blocks = reading.blocks.iter();
+                    blocks.filter(|seen| seen.text.chars().all(|c| c == '\n'))
+                };
+                let at = usize::from(*position).checked_rem(empty().count())?;
+                empty().nth(at).map(|seen| seen.address.clone())
+            }
             Self::Written(address) => address.parse().ok(),
         }
     }
@@ -274,8 +291,8 @@ enum Expected {
     Restyled {
         set: Option<(Address, ParagraphStyle)>,
     },
-    /// The same blocks, the one at `address` reading as `text`: a replacement.
-    Replaced { address: Address, text: String },
+    /// The same blocks, the one at `address` reading as `text`: a replacement or a fill.
+    Rewritten { address: Address, text: String },
 }
 
 impl Expected {
@@ -302,19 +319,25 @@ impl Expected {
             };
             return Self::Restyled { set };
         }
-        let [
-            Edit::ReplaceText {
+        let (address, text) = match edits {
+            [
+                Edit::ReplaceText {
+                    address,
+                    fragment,
+                    replacement,
+                    ..
+                },
+            ] => (
                 address,
-                fragment,
-                replacement,
-                ..
-            },
-        ] = edits
-        else {
-            return Self::Anything;
+                replaced(block_text(reading, address), fragment, replacement),
+            ),
+            [Edit::FillText { address, text, .. }] => {
+                (address, filled(block_text(reading, address), text))
+            }
+            _ => return Self::Anything,
         };
-        match replaced(block_text(reading, address), fragment, replacement) {
-            Some(text) => Self::Replaced {
+        match text {
+            Some(text) => Self::Rewritten {
                 address: address.clone(),
                 text,
             },
@@ -355,7 +378,7 @@ impl Expected {
                     }
                 }
             }
-            Self::Replaced { address, text } => {
+            Self::Rewritten { address, text } => {
                 let blocks = |reading: &Reading| {
                     let blocks = reading.blocks.iter();
                     blocks
@@ -365,12 +388,12 @@ impl Expected {
                 assert_eq!(
                     blocks(after),
                     blocks(before),
-                    "a replacement keeps the blocks"
+                    "a replacement or a fill keeps the blocks"
                 );
                 assert_eq!(
                     block_text(after, address),
                     Some(text.as_str()),
-                    "{address} reads as replaced"
+                    "{address} reads as replaced or filled"
                 );
             }
         }
@@ -397,6 +420,14 @@ fn replaced(text: Option<&str>, fragment: &str, replacement: &str) -> Option<Str
     Some([&text[..start], &feeds(replacement), &text[end..]].concat())
 }
 
+/// `text`, which a block that read as `empty` was filled with, as the block reads after
+/// the fill: a fill writes into the first of the block's paragraphs, which all read as
+/// empty, and a carriage return in `text` counts as a line feed.
+fn filled(empty: Option<&str>, text: &str) -> Option<String> {
+    let feeds = text.replace("\r\n", "\n").replace('\r', "\n");
+    Some(feeds + empty?)
+}
+
 /// Whether an edit applied; a refusal's message is formatted on the way, as a caller
 /// reporting it would.
 fn report<E: ToString>(result: Result<(), E>) -> bool {
@@ -412,6 +443,7 @@ fn apply_alone(document: &mut Document, edit: Edit) -> Result<(), EditError> {
             replacement,
             ..
         } => document.replace_text(&address, &fragment, &replacement),
+        Edit::FillText { address, text, .. } => document.fill_text(&address, &text),
         Edit::FormatText {
             address,
             fragment,

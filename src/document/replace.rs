@@ -230,7 +230,7 @@ impl ParagraphTree {
             .or_else(|| (!self.is_text_markup(name)).then_some(Boundary::InlineContent))
     }
 
-    fn marker(&self, name: NameId) -> Option<Boundary> {
+    pub(super) fn marker(&self, name: NameId) -> Option<Boundary> {
         let names = &self.names;
         let markers: [(Boundary, &[NameId]); 10] = [
             (
@@ -353,7 +353,7 @@ impl ParagraphTree {
         }
     }
 
-    fn new_piece(&mut self, piece: &Piece) -> Node {
+    pub(super) fn new_piece(&mut self, piece: &Piece) -> Node {
         match piece {
             Piece::Text(text) => {
                 let element = self.xot.new_element(self.names.t);
@@ -438,7 +438,7 @@ impl ParagraphTree {
 }
 
 /// What a replacement writes into a run.
-enum Piece {
+pub(super) enum Piece {
     Text(String),
     Tab,
     Break,
@@ -449,7 +449,7 @@ enum Piece {
 /// so that a tab or line feed there stays a character, and `replacement` in between with
 /// its tabs, line feeds and non-breaking hyphens as elements. Neighbouring text is one
 /// piece.
-fn joined(before: &str, replacement: &str, after: &str) -> Vec<Piece> {
+pub(super) fn joined(before: &str, replacement: &str, after: &str) -> Vec<Piece> {
     fn push_text(pieces: &mut Vec<Piece>, text: &str) {
         if text.is_empty() {
             return;

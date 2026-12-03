@@ -332,6 +332,7 @@ impl Builder<'_> {
                         cells.push(CellNode {
                             content: Container { blocks },
                             grid: cell.grid,
+                            markup: cell.markup,
                         });
                     }
                     // The rows sit in the table, inside the declarations it carries.

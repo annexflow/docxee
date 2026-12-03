@@ -234,6 +234,13 @@ pub(super) struct Deleted {
     main_size: u64,
 }
 
+impl Deleted {
+    /// The paragraphs whose edits the deletion dropped with the block.
+    pub(super) fn edited(&self) -> impl Iterator<Item = usize> + '_ {
+        self.edits.keys().copied()
+    }
+}
+
 /// Whether `last` may end a container, which must end with a paragraph when `paragraph`
 /// is true; `None` stands for a container left empty, which none may be. A content
 /// control ends its container with the last of its own blocks.
@@ -401,14 +408,14 @@ fn scan(
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::document) mod tests {
     use std::io::{Cursor, Write};
 
     use super::*;
     use crate::Package;
 
     /// A package whose main part has `body`, and no other part than the two that name it.
-    fn docx(body: &str) -> Vec<u8> {
+    pub(in crate::document) fn docx(body: &str) -> Vec<u8> {
         let parts = [
             (
                 "[Content_Types].xml",

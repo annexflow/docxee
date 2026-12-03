@@ -10,6 +10,7 @@ mod content_types;
 mod delete;
 mod edit;
 mod extract;
+mod fill;
 mod format;
 mod grid;
 mod image_size;
@@ -28,7 +29,7 @@ mod replace;
 mod search;
 mod styles;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
 use std::sync::OnceLock;
@@ -37,7 +38,9 @@ use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
 
 use self::block_style::StyleNames;
+use self::edit::ReadAhead;
 use self::index::{Index, IndexError};
+use self::parts::Held;
 use self::styles::{FirstReading, Hiding, StylesError};
 use crate::error::ArchiveError;
 use crate::package::{Archive, Content};
@@ -103,6 +106,10 @@ pub struct Document {
     /// for a part an edit removed, by the name the archive spells them with, or the name
     /// they were added under.
     parts: BTreeMap<String, Option<Vec<u8>>>,
+    /// What `parts` changes of the archive's totals; see `parts.rs`.
+    held: Held,
+    /// The names in `parts` of the parts the archive lacks, by their names in lower case.
+    added_names: HashMap<String, String>,
     /// Number of applied edits and batches; see [`Revision`].
     revision: u64,
     /// Which styles hide text.
@@ -120,6 +127,9 @@ pub struct Document {
     limits: Limits,
     /// Size of the main part with the edited paragraphs in place of the old ones.
     main_size: u64,
+    /// What a batch reads ahead for its fills while it is applied; empty otherwise. See
+    /// `edit/read.rs`.
+    read_ahead: ReadAhead,
 }
 
 impl Document {
@@ -165,12 +175,15 @@ impl Document {
             inserted: BTreeSet::new(),
             serials: 0,
             parts: BTreeMap::new(),
+            held: Held::default(),
+            added_names: HashMap::new(),
             revision: 0,
             hiding,
             style_names,
             styles,
             referenced_styles: OnceLock::new(),
             limits: *limits,
+            read_ahead: ReadAhead::default(),
         })
     }
 

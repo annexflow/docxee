@@ -6,7 +6,7 @@
 use std::io::{Cursor, Write};
 use std::sync::OnceLock;
 
-use docxee::{Address, BlockKind, Document, Format, Limits, ParagraphStyle, Position};
+use docxee::{Address, BlockKind, Document, Edit, Format, Limits, ParagraphStyle, Position};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -311,9 +311,10 @@ impl Session {
 }
 
 /// Opens `bytes`, and when they open, reads the document, saves it, checks that the saved
-/// document reads the same, and edits its first paragraphs as a caller would: formats and
-/// replaces the whole text of each, inserts Markdown after the first block and deletes it,
-/// each edit checked as [`Session::edit`] checks it.
+/// document reads the same, and edits it as a caller would: formats and replaces the whole
+/// text of each of its first paragraphs, fills its first empty paragraphs and cells, the
+/// first alone and the others in one batch, inserts Markdown after the first block and
+/// deletes it, each edit checked as [`Session::edit`] checks it.
 pub fn open_and_edit(bytes: &[u8]) {
     let Ok(document) = Document::open_with_limits(bytes, &limits()) else {
         return;
@@ -350,6 +351,7 @@ pub fn open_and_edit(bytes: &[u8]) {
             },
         );
     }
+    fill_empty_blocks(&mut session);
     let Some(first) = session
         .reading()
         .blocks
@@ -371,4 +373,66 @@ pub fn open_and_edit(bytes: &[u8]) {
         |document| document.delete_block(&first).is_ok(),
         |_, _| {},
     );
+}
+
+/// Fills the first four empty paragraphs and cells of the document that `session` edits,
+/// none inside another: the first alone, and the others in one batch, the last first, so
+/// that the batch reads its paragraphs ahead in an order other than the document's. A fill
+/// that applies keeps the outline, and its block reads as the text it was filled with
+/// followed by what it read before: the line feeds between its paragraphs.
+fn fill_empty_blocks(session: &mut Session) {
+    let mut fills: Vec<(Address, String)> = Vec::new();
+    for seen in &session.reading().blocks {
+        let printed = seen.address.to_string();
+        let inside = |(outer, _): &(Address, String)| printed.starts_with(&format!("{outer}."));
+        if matches!(seen.kind, BlockKind::Paragraph | BlockKind::Cell)
+            && seen.text.chars().all(|c| c == '\n')
+            && !fills.iter().any(inside)
+        {
+            let text = format!("Value\t{}", fills.len());
+            fills.push((seen.address.clone(), text + &seen.text));
+            if fills.len() == 4 {
+                break;
+            }
+        }
+    }
+    let Some((first, rest)) = fills.split_first() else {
+        return;
+    };
+    session.edit(
+        true,
+        |document| document.fill_text(&first.0, "Value\t0").is_ok(),
+        reads_filled(std::slice::from_ref(first)),
+    );
+    let edits: Vec<Edit> = (1..fills.len())
+        .rev()
+        .map(|index| Edit::fill_text(fills[index].0.clone(), format!("Value\t{index}")))
+        .collect();
+    session.edit(
+        !edits.is_empty(),
+        |document| document.apply(document.revision(), &edits).is_ok(),
+        reads_filled(rest),
+    );
+}
+
+/// Checks that a document that read as `before` reads as `after` once `fills` applied, each
+/// a block and what it reads as filled: a fill keeps the outline.
+fn reads_filled(fills: &[(Address, String)]) -> impl FnOnce(&Reading, &Reading) + '_ {
+    move |before, after| {
+        let outline = |reading: &Reading| {
+            let blocks = reading.blocks.iter();
+            blocks
+                .map(|seen| (seen.address.clone(), seen.kind))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(outline(after), outline(before), "a fill keeps the outline");
+        for (address, expected) in fills {
+            let seen = after.blocks.iter().find(|seen| seen.address == *address);
+            assert_eq!(
+                seen.map(|seen| seen.text.as_str()),
+                Some(expected.as_str()),
+                "{address} reads as filled"
+            );
+        }
+    }
 }
