@@ -227,6 +227,9 @@ DOCXEE_CORPUS=~/docx-corpus cargo test --test editing roundtrip
 from Markdown; `cargo run --release --example measure` measures time and memory of each
 operation.
 
+Fuzz targets for cargo-fuzz, on nightly, live in [fuzz](fuzz/README.md):
+`cargo +nightly fuzz run open_bytes` after `fuzz/seed.sh`.
+
 Why the crate is built this way, and what was tried first: [docs/adr](docs/adr/).
 
 ## License

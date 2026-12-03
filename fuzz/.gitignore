@@ -1,0 +1,6 @@
+# Built targets, corpora, crashes and coverage stay local: corpora may hold documents
+# whose licence keeps them out of the repository.
+/target/
+/corpus/
+/artifacts/
+/coverage/

@@ -1,0 +1,53 @@
+[package]
+name = "docxee-fuzz"
+version = "0.0.0"
+edition = "2024"
+description = "Fuzz targets for docxee, run with cargo-fuzz"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# A workspace of its own: the crate at the root defines none, and its package leaves this
+# directory out (`include` in the root `Cargo.toml`).
+[workspace]
+
+[dependencies]
+# Structured input for the `edits` target.
+arbitrary = { version = "1.5.0", features = ["derive"] }
+docxee = { path = "..", features = ["markdown"] }
+libfuzzer-sys = "0.4.13"
+# Stored entries only: the fixtures and the wrapped main part are zipped as they are.
+zip = { version = "9.9.0", default-features = false }
+
+[lints.rust]
+missing_debug_implementations = "warn"
+
+[[bin]]
+name = "open_bytes"
+path = "fuzz_targets/open_bytes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "open_main_part"
+path = "fuzz_targets/open_main_part.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "edits"
+path = "fuzz_targets/edits.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "markdown"
+path = "fuzz_targets/markdown.rs"
+test = false
+doc = false
+bench = false
