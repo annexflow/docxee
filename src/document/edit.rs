@@ -14,6 +14,7 @@ use super::Document;
 use super::address::Address;
 use super::block_style::too_many_ids;
 use super::delete::Deleted;
+use super::index::Flags;
 use super::inserted::Fresh;
 use super::paragraph::{ParagraphText, ParagraphTree, Visibility};
 use super::picture::PictureIds;
@@ -78,14 +79,16 @@ impl Document {
             .ok_or_else(|| too_many_ids(&self.main))?;
         self.main_size = main_size;
         let style = self.index.set_style(id, style);
+        let changes = tree.changes();
         let paragraph = &mut self.index.paragraphs[id];
         let text = mem::replace(&mut paragraph.text, after.text.into_boxed_str());
-        let hidden = mem::replace(&mut paragraph.hidden, after.hidden);
+        let flags = paragraph.flags;
+        paragraph.flags = flags.with_text(after.hidden, changes);
         let xml = self.edits.insert(id, xml);
         journal.push(Overwritten::Paragraph {
             id,
             text,
-            hidden,
+            flags,
             style,
             xml,
         });
@@ -99,7 +102,7 @@ impl Document {
                 Overwritten::Paragraph {
                     id,
                     text,
-                    hidden,
+                    flags,
                     style,
                     xml,
                 } => {
@@ -111,7 +114,7 @@ impl Document {
                     self.index.set_style(id, style);
                     let paragraph = &mut self.index.paragraphs[id];
                     paragraph.text = text;
-                    paragraph.hidden = hidden;
+                    paragraph.flags = flags;
                     match xml {
                         Some(xml) => self.edits.insert(id, xml),
                         None => self.edits.remove(&id),
@@ -197,7 +200,8 @@ pub(super) enum Overwritten {
     Paragraph {
         id: usize,
         text: Box<str>,
-        hidden: bool,
+        /// Whether it had hidden text, and its tracked changes.
+        flags: Flags,
         /// The position of its style's id in [`Index::styles`](super::index::Index::styles).
         style: usize,
         /// The paragraph's edited XML, if an earlier edit had changed it.
@@ -278,6 +282,32 @@ mod tests {
             document.block_text(&p1).as_deref(),
             Some("Quarterly report")
         );
+    }
+
+    /// An edit reads the paragraph's tracked changes again from the tree it leaves, as it
+    /// reads its hidden text, and undoing the edit restores what the index had.
+    #[test]
+    fn an_edit_updates_the_changes_and_undoing_it_restores_them() {
+        let mut document = Document::open(REPORT).expect("opens");
+        let p1: Address = "p1".parse().expect("an address");
+        let tracked = |document: &Document| {
+            let block = document.blocks().next().expect("a first block");
+            (block.has_tracked_changes(), document.has_tracked_changes())
+        };
+        assert_eq!(tracked(&document), (false, false));
+        let mut journal = Journal::new();
+        document
+            .edit_paragraph(&p1, 0, &mut journal, |tree, text, _| {
+                let insertion = tree.xot.new_element(tree.names.ins);
+                tree.xot
+                    .append(tree.paragraph, insertion)
+                    .expect("an element can be appended");
+                Ok(text.text.clone())
+            })
+            .expect("edits");
+        assert_eq!(tracked(&document), (true, true));
+        document.undo(journal);
+        assert_eq!(tracked(&document), (false, false));
     }
 
     /// A standalone edit of several steps, refused after it wrote a part and edited a

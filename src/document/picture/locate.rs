@@ -100,7 +100,7 @@ impl Document {
                 };
                 let visibility = Visibility {
                     hiding: &self.hiding,
-                    table: paragraph.table,
+                    table: paragraph.table(),
                     fields: self.index.fields(id),
                 };
                 let names = tree.picture_names();

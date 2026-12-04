@@ -11,8 +11,8 @@ use crate::document::block_style::too_many_ids;
 use crate::document::builtin_styles::ParagraphStyle;
 use crate::document::edit::Journal;
 use crate::document::index::{
-    BlockNode, CellNode, Container, Index, IndexError, InsertedRow, InsertedTable, Paragraph, Row,
-    Table,
+    BlockNode, CellNode, Container, Flags, Index, IndexError, InsertedRow, InsertedTable,
+    Paragraph, Row, Table,
 };
 use crate::document::names::FieldState;
 use crate::document::paragraph::{ParagraphTree, Visibility};
@@ -162,10 +162,12 @@ impl Document {
                     fields: FieldState::none(),
                 });
                 paragraphs[at].text = text.text.into_boxed_str();
-                paragraphs[at].hidden = text.hidden;
+                paragraphs[at].flags = paragraphs[at]
+                    .flags
+                    .with_text(text.hidden, paragraphs[at].changes());
             }
         }
-        if paragraphs.iter().any(|paragraph| paragraph.hidden) {
+        if paragraphs.iter().any(|paragraph| paragraph.hidden()) {
             return Err(EditError::ChangesHiddenText {
                 address: address.clone(),
             });
@@ -297,12 +299,15 @@ impl Builder<'_> {
                     range: at..at,
                     scope,
                     text: paragraph.text.clone(),
-                    hidden: paragraph.hidden,
-                    table: if top {
-                        self.place.hiding
-                    } else {
-                        paragraph.table
-                    },
+                    flags: Flags::new(
+                        paragraph.hidden(),
+                        if top {
+                            self.place.hiding
+                        } else {
+                            paragraph.table()
+                        },
+                        paragraph.changes(),
+                    ),
                     fields: 0,
                     // Set once the blocks are taken, in the document's list of styles.
                     style: 0,
@@ -336,6 +341,7 @@ impl Builder<'_> {
                     scope,
                     rows,
                     hiding: table.hiding,
+                    changes: table.changes,
                     inserted: Some(Box::new(InsertedTable {
                         serial,
                         head: head.into_boxed_str(),

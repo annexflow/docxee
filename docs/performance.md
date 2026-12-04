@@ -9,8 +9,9 @@ what keeps it that way.
   untouched entries straight out of them. Handing over a `Vec<u8>` avoids a copy.
 - **The index.** One streaming pass over the main part records the block structure, the
   byte range and namespace scope of every block and table row, where each cell sits in
-  its table's grid and what a fill needs to know of its markup, and the text of every
-  paragraph. The text is most of the index. Each paragraph keeps the style it names in
+  its table's grid and what a fill needs to know of its markup, the tracked changes each
+  paragraph holds, in the two bytes that say whether its text is hidden, and the text of
+  every paragraph. The text is most of the index. Each paragraph keeps the style it names in
   two bytes, as the position of the id in a list that holds each id the document names
   once.
 - **What the styles hide.** Of the styles part the document keeps the styles whose
@@ -70,7 +71,12 @@ style each paragraph names, and reading the names of the styles in use after the
 changed nothing measurable either, measured on the same day the same way, on these documents
 and on a copy whose paragraphs each name one of six styles; asking every block of that copy
 for its style takes 5.6 ms, against 2.9 ms for the walk alone. What many distinct ids or
-many named styles cost is in [ADR 0014](adr/0014-styles-in-the-outline.md).
+many named styles cost is in [ADR 0014](adr/0014-styles-in-the-outline.md). Flagging the
+tracked changes of every paragraph ([ADR 0015](adr/0015-tracked-changes.md)), measured the
+same way on 2026-12-04 in two rounds of nine runs, added 1.5 ms and 0.4 ms to the 106 ms
+of opening the 50,000-paragraph document, and nothing to its memory or to extraction. Each
+reader looks up the local name of an element once, for drawing ids and changes alike;
+with a second lookup, the flags had cost 4 ms.
 
 Opening reads about 380 MiB of XML per second. On the 50,000-paragraph document the
 time splits roughly into:
@@ -95,7 +101,8 @@ runs on different days differ by a few per cent:
 | The same, with hidden text, field codes and their checks | 102 ms | 16.6 MiB | 13.5 MiB |
 | The same, with tables and content controls boxed in the outline | 104 ms | 14.7 MiB | 11.6 MiB |
 | The same, with rows and the grid of cells, rows and cells shrunk to fit | 104 ms | 14.3 MiB | 11.1 MiB |
-| The same, with what row edits read: header rows, continued merges, inserted rows (current) | 104 ms | 14.3 MiB | 11.2 MiB |
+| The same, with what row edits read: header rows, continued merges, inserted rows | 104 ms | 14.3 MiB | 11.2 MiB |
+| The same, with the tracked changes of every paragraph flagged (current) | 106 ms | 14.3 MiB | 11.2 MiB |
 
 A tree takes about fifteen times the XML it holds, and its arena doubles as it grows.
 

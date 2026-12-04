@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use xot::{NameId, NamespaceId, Node, PrefixId, Xot};
 
+use super::changes::ChangeFlags;
 use super::names::{FieldState, NO_BREAK_HYPHEN, Names};
 use super::styles::{Hiding, RunFormat};
 use crate::xml::{escape_attribute, write_node};
@@ -244,21 +245,25 @@ impl ParagraphTree {
         self.xot.get_attribute(style, names.val)
     }
 
-    /// Whether the paragraph's mark is a tracked deletion or the source of a tracked move:
-    /// accepting the change joins the paragraph to the block after it. The mark's changes
-    /// are the `w:del` and `w:moveFrom` of the first `w:rPr` of a `w:pPr` that is the
-    /// paragraph's first child.
-    pub(super) fn mark_joins_next(&self) -> bool {
+    /// The tracked changes the paragraph holds, read as the index reads them while
+    /// streaming: every element of the document's WordprocessingML namespace under the
+    /// paragraph, in subtrees its text skips too, with the children of its mark (the first
+    /// `w:rPr` of a `w:pPr` that is the paragraph's first child) as the mark's changes.
+    pub(super) fn changes(&self) -> ChangeFlags {
         let names = &self.names;
-        self.first_child(self.paragraph)
+        let mark = self
+            .first_child(self.paragraph)
             .filter(|&first| self.name(first) == Some(names.p_pr))
-            .and_then(|properties| self.child(properties, names.r_pr))
-            .is_some_and(|mark| {
-                self.xot.children(mark).any(|child| {
-                    self.name(child)
-                        .is_some_and(|name| name == names.del || name == names.move_from)
-                })
-            })
+            .and_then(|properties| self.child(properties, names.r_pr));
+        let mut changes = ChangeFlags::default();
+        for node in self.walk(|_| false) {
+            let name = self.name(node).expect("the walk lists elements");
+            if self.xot.namespace_for_name(name) == self.w {
+                let in_mark = mark.is_some() && self.xot.parent(node) == mark;
+                changes.note(self.xot.local_name_str(name), in_mark);
+            }
+        }
+        changes
     }
 
     /// Whether a run is hidden: by the properties of a `w:rPr` that is its first child, its

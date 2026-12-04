@@ -8,8 +8,9 @@ use std::ops::Range;
 use super::Document;
 use super::address::{Address, Step};
 use super::block_style::BlockStyle;
+use super::changes::MarkChange;
 use super::grid::GridPlace;
-use super::index::{BlockNode, CellNode, Container, Row, Table};
+use super::index::{BlockNode, CellNode, Container, Paragraph, Row, Table};
 use super::search;
 use crate::EditError;
 
@@ -43,8 +44,52 @@ impl<'a> Block<'a> {
     pub fn has_hidden_text(&self) -> bool {
         let paragraphs = &self.document.index.paragraphs;
         match self.target {
-            Target::Paragraph(id) => paragraphs[id].hidden,
-            target => target.paragraphs().iter().any(|&id| paragraphs[id].hidden),
+            Target::Paragraph(id) => paragraphs[id].hidden(),
+            target => target
+                .paragraphs()
+                .iter()
+                .any(|&id| paragraphs[id].hidden()),
+        }
+    }
+
+    /// Whether the block holds tracked changes, which Word shows for review: text inserted,
+    /// deleted or moved, formatting or paragraph properties changed, or a paragraph's mark
+    /// inserted, deleted or moved. [`Block::text`] reads the text as Word's final view
+    /// shows it, with every change accepted. A table also counts the changes of its own
+    /// properties, grid, rows and cells; a row or a cell counts its insertion or deletion
+    /// and a change of its merge, and the changes of its properties count for its table.
+    pub fn has_tracked_changes(&self) -> bool {
+        let paragraphs = &self.document.index.paragraphs;
+        match self.target {
+            Target::Paragraph(id) => paragraphs[id].changes().any(),
+            Target::Table(table) => table_changes(table, paragraphs),
+            Target::Row(row) => row.cells.iter().any(|cell| cell_changes(cell, paragraphs)),
+            Target::Cell(cell) => cell_changes(cell, paragraphs),
+            Target::Container(container) => container_changes(container, paragraphs),
+        }
+    }
+
+    /// What tracked changes record of the paragraph's mark, if the block is a paragraph
+    /// whose mark carries a change: a paragraph that another one was split from, or that
+    /// was joined to the next one or deleted whole, is still a block of its own until the
+    /// change is accepted or rejected. `None` for every other block.
+    ///
+    /// ```
+    /// # fn run(document: &docxee::Document) {
+    /// for block in document.blocks() {
+    ///     if block.mark_change().is_some_and(|mark| mark.deleted()) {
+    ///         println!("{} joins the next block when accepted", block.address());
+    ///     }
+    /// }
+    /// # }
+    /// ```
+    pub fn mark_change(&self) -> Option<MarkChange> {
+        match self.target {
+            Target::Paragraph(id) => {
+                let mark = self.document.index.paragraphs[id].changes().mark();
+                (!mark.is_none()).then_some(mark)
+            }
+            _ => None,
         }
     }
 
@@ -231,7 +276,15 @@ impl Document {
         container_paragraphs(&self.index.body, &mut paragraphs);
         paragraphs
             .iter()
-            .any(|&id| self.index.paragraphs[id].hidden)
+            .any(|&id| self.index.paragraphs[id].hidden())
+    }
+
+    /// Whether the main part holds tracked changes: those of any block, see
+    /// [`Block::has_tracked_changes`], and those around blocks, such as the range markers
+    /// of a move or the section properties of the body. Changes in headers, footers, notes
+    /// and comments are not read.
+    pub fn has_tracked_changes(&self) -> bool {
+        self.index.changes || container_changes(&self.index.body, &self.index.paragraphs)
     }
 
     /// Text of the body: one line per paragraph, including paragraphs in tables and
@@ -669,6 +722,32 @@ fn table_paragraphs(table: &Table, paragraphs: &mut Vec<usize>) {
     for cell in table.cells() {
         container_paragraphs(cell, paragraphs);
     }
+}
+
+/// Whether the container holds tracked changes, in its paragraphs or tables, directly or in
+/// a content control.
+fn container_changes(container: &Container, paragraphs: &[Paragraph]) -> bool {
+    container.blocks.iter().any(|block| match block {
+        BlockNode::Paragraph(id) => paragraphs[*id].changes().any(),
+        BlockNode::Table(table) => table_changes(table, paragraphs),
+        BlockNode::ContentControl(control) => container_changes(&control.content, paragraphs),
+    })
+}
+
+/// Whether the table holds tracked changes: in its own markup, or in a cell.
+fn table_changes(table: &Table, paragraphs: &[Paragraph]) -> bool {
+    table.changes
+        || table
+            .rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .any(|cell| cell_changes(cell, paragraphs))
+}
+
+/// Whether the cell holds tracked changes: in its blocks, or in its or its row's insertion,
+/// deletion or merge.
+fn cell_changes(cell: &CellNode, paragraphs: &[Paragraph]) -> bool {
+    cell.markup.tracked() || container_changes(&cell.content, paragraphs)
 }
 
 /// Whether the container holds a table, directly or in a content control.

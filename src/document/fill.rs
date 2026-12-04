@@ -254,7 +254,9 @@ impl ParagraphTree {
             } else if index == 0 && name == names.p_pr {
                 // Accepting the mark's deletion or move would join the new text to the
                 // next paragraph.
-                self.mark_joins_next().then_some(Boundary::TrackedChange)
+                self.changes()
+                    .joins_when_accepted()
+                    .then_some(Boundary::TrackedChange)
             } else if marks.contains(&name) {
                 None
             } else {

@@ -138,7 +138,7 @@ impl Vocabulary {
 /// for any other element, or an id that is not a number; one too large for `u64` reads
 /// as `u64::MAX`.
 pub(super) fn drawing_id(element: &BytesStart<'_>) -> Option<u64> {
-    if !matches!(element.local_name().as_ref(), "docPr" | "cNvPr") {
+    if !has_drawing_id(element.local_name().as_ref()) {
         return None;
     }
     let attribute = element.try_get_attribute("id").ok()??;
@@ -149,6 +149,12 @@ pub(super) fn drawing_id(element: &BytesStart<'_>) -> Option<u64> {
         return None;
     }
     Some(digits.parse().unwrap_or(u64::MAX))
+}
+
+/// Whether an element of this local name is one whose id [`drawing_id`] reads, for a reader
+/// that has the name at hand and would rather not look it up again.
+pub(super) fn has_drawing_id(local: &str) -> bool {
+    matches!(local, "docPr" | "cNvPr")
 }
 
 impl Document {

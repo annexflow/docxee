@@ -48,6 +48,13 @@ The first release, 0.1.0.
   is refused, so the file opens again under them.
 - Hidden text and the code of fields are left out of the text and flagged by
   `has_hidden_text`.
+- `Block::has_tracked_changes` tells whether a block holds tracked changes: text inserted,
+  deleted or moved, formatting or properties changed, a paragraph's mark inserted, deleted
+  or moved, and for a table, row or cell the changes of its markup.
+  `Document::has_tracked_changes` counts those around blocks too, such as the range markers
+  of a move. `Block::mark_change` gives what they record of a paragraph's mark as a
+  `MarkChange`. The text stays what Word shows with every change accepted, and a paragraph
+  whose mark is deleted stays a block of its own.
 - `insert_picture` puts a PNG, JPEG or GIF `Picture` inline after a fragment of text, and
   `replace_picture` swaps the file behind a block's picture by its index, each with its
   media part, relationship and content type; both are also `Edit`s.

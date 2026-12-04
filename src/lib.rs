@@ -44,8 +44,8 @@ mod xml;
 
 pub use document::{
     Address, Block, BlockKind, BlockStyle, Blocks, Document, Edit, Extracted, Format, GridPlace,
-    Match, Matches, ParagraphStyle, ParseAddressError, Picture, Position, Revision, extract_text,
-    extract_text_to_string,
+    MarkChange, Match, Matches, ParagraphStyle, ParseAddressError, Picture, Position, Revision,
+    extract_text, extract_text_to_string,
 };
 pub use error::{
     ArchiveError, BatchError, Boundary, EditError, ExtractError, OpenError, ReadError, SaveError,

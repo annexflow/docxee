@@ -100,6 +100,12 @@ text. See [docs/performance.md](docs/performance.md).
   code of a field. A program that reads
   documents for someone else then sees what that person sees, not instructions hidden
   from them. See [ADR 0002](docs/adr/0002-hidden-text.md).
+- **See where changes are tracked.** The text is what Word shows with every tracked change
+  accepted. `Block::has_tracked_changes` tells whether a block holds any, insertions,
+  deletions and moves of text or changes of formatting, and `Document::has_tracked_changes`
+  whether the document's body does. `Block::mark_change` tells whether a paragraph's mark
+  was inserted, deleted or moved: a paragraph joined to the next one stays a block of its
+  own until the change is accepted. See [ADR 0015](docs/adr/0015-tracked-changes.md).
 - **Extract text for search and language models.** `extract_text` writes the text of a
   document to any `io::Write` as it reads the main part, without opening a `Document`: the
   archive is borrowed, not copied, and memory does not grow with the length of the document.

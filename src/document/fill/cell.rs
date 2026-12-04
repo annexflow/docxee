@@ -84,6 +84,11 @@ impl CellMarkup {
         self.flags & flag != 0
     }
 
+    /// Whether the cell, or its row, is a tracked change: see [`TRACKED`].
+    pub(in crate::document) fn tracked(self) -> bool {
+        self.has(TRACKED)
+    }
+
     /// Whether a child of a row's properties (`w:trPr`), by its local name in the
     /// document's WordprocessingML namespace, records the row's insertion or deletion.
     pub(in crate::document) fn tracks_row(local: &str) -> bool {
