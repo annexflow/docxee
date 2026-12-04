@@ -34,7 +34,7 @@ Load the skill before the matching action:
 | `src/xml.rs`, `src/xml/` | the streaming scanner (`scan.rs`: namespaces, depth, DTD, references) and the serializer (`serialize.rs`) |
 | `src/document.rs` | opening through the package relationships, saving by splicing edited paragraphs into the streamed main part, leaving deleted blocks out, writing inserted blocks at their offsets, and writing edited parts |
 | `src/document/edit.rs`, `edit/read.rs` | the editing core: a paragraph read or edited through its tree with the checks every kind of edit shares, and the journal a batch undoes (`edit.rs`); reading paragraphs for edits, one at a time, a cell's in one pass, and a batch's fills' ahead a window at a time, in the order of its fills (`read.rs`) |
-| `src/document/delete.rs` | deleting a block whole: what keeps a block from going (a range it cuts, a comment, a move, a section break, the paragraph a container ends with), read from the block's streamed bytes, and the block put back on undo ([ADR 0006](docs/adr/0006-blocks-deleted-whole.md)) |
+| `src/document/delete.rs` | deleting a block whole: what keeps a block from going (a range it cuts, a comment, a move, a section break, the paragraph a container ends with), read from the block's streamed bytes, and the block put back on undo ([ADR 0006](docs/adr/0006-blocks-deleted-whole.md)); the mark of the paragraph before a block deleted or inserted, streamed as far as its end ([ADR 0015](docs/adr/0015-tracked-changes.md), D23) |
 | `src/document/insert.rs`, `insert/fragment.rs` | inserting blocks written from Markdown, behind the `markdown` feature: where they go and what keeps them out (`insert.rs`), and the blocks written in the document's styles, read back by the index and turned into inserted blocks (`fragment.rs`) ([ADR 0007](docs/adr/0007-blocks-inserted-from-markdown.md)) |
 | `src/document/inserted.rs` | inserted blocks and rows in the outline: written at their offset when saving, and measured |
 | `src/document/row.rs`, `src/document/row/` | rows inserted and deleted: the template read from the row's streamed bytes (`template.rs`), the copy without what belongs to the template alone (`copy.rs`), where a new row goes and its read-back (`insert.rs`), a row taken out whole (`delete.rs`), and the vertical merges and header rows both keep (`merge.rs`) ([ADR 0012](docs/adr/0012-rows-inserted-and-deleted.md)) |
@@ -186,7 +186,10 @@ Load the skill before the matching action:
     it changes. A block that holds one end of a bookmark, a permission range or a field, a
     comment, a tracked move or a section break is refused rather than repaired, and so is
     a deletion that would leave the body, a cell or a content control empty, or the body
-    or a cell ending with a table. The block's markup is read from its streamed bytes in
+    or a cell ending with a table, or that comes right after a paragraph whose mark is a
+    tracked deletion or the source of a move, which accepting the change would join to
+    another block ([ADR 0015](docs/adr/0015-tracked-changes.md), D23). The block's
+    markup, and the mark of the paragraph before it, are read as they stream past, in
     constant memory. In a batch every address names a block of the base revision, found
     again by where its element starts in the original part
     ([ADR 0006](docs/adr/0006-blocks-deleted-whole.md)). A row goes under the same
@@ -195,10 +198,11 @@ Load the skill before the matching action:
     main part is the original with the new blocks written where they stand; the blocks
     are read back by the index's own pass before anything of them reaches the document,
     and they declare the prefixes their place does not bind. A new table never touches a
-    table or ends the body or a cell, a place inside a complex field and text the styles
-    would hide are refused, and a link's relationship id is one no reference of the main
-    part names. In a batch, blocks inserted at one place keep the batch's order and are
-    found again by their identity, not their shared offset
+    table or ends the body or a cell; a place inside a complex field or right after a
+    paragraph whose mark is a tracked deletion or the source of a move (rule 15), and text
+    the styles would hide, are refused; and a link's relationship id is one no reference
+    of the main part names. In a batch, blocks inserted at one place keep the batch's
+    order and are found again by their identity, not their shared offset
     ([ADR 0007](docs/adr/0007-blocks-inserted-from-markdown.md)).
     `tests/editing/insert.rs` holds the cases.
 17. **A cell's address counts `w:tc` elements, and its place in the grid is told beside

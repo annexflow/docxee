@@ -90,7 +90,7 @@ impl Document {
 
     /// The current XML of paragraph `id` when it needs no read of the main part: as an
     /// edit left it, or as a batch read it ahead.
-    fn at_hand(&self, id: usize) -> Option<&str> {
+    pub(in crate::document) fn at_hand(&self, id: usize) -> Option<&str> {
         self.edits
             .get(&id)
             .map(String::as_str)

@@ -244,6 +244,23 @@ impl ParagraphTree {
         self.xot.get_attribute(style, names.val)
     }
 
+    /// Whether the paragraph's mark is a tracked deletion or the source of a tracked move:
+    /// accepting the change joins the paragraph to the block after it. The mark's changes
+    /// are the `w:del` and `w:moveFrom` of the first `w:rPr` of a `w:pPr` that is the
+    /// paragraph's first child.
+    pub(super) fn mark_joins_next(&self) -> bool {
+        let names = &self.names;
+        self.first_child(self.paragraph)
+            .filter(|&first| self.name(first) == Some(names.p_pr))
+            .and_then(|properties| self.child(properties, names.r_pr))
+            .is_some_and(|mark| {
+                self.xot.children(mark).any(|child| {
+                    self.name(child)
+                        .is_some_and(|name| name == names.del || name == names.move_from)
+                })
+            })
+    }
+
     /// Whether a run is hidden: by the properties of a `w:rPr` that is its first child, its
     /// paragraph's style or its table's style, as [`Hiding::hidden`] orders them.
     pub(super) fn run_hidden(

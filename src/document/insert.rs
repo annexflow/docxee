@@ -51,6 +51,9 @@ impl Document {
     ///   ([`EditError::EmptyMarkdown`]);
     /// - the place lies inside a complex field, whose code or result the blocks would join
     ///   ([`EditError::InsideBoundary`]);
+    /// - the place comes right after a paragraph whose mark is a tracked deletion or the
+    ///   source of a tracked move ([`EditError::CutsBoundary`]): accepting the change
+    ///   would join that paragraph to the first of the blocks;
     /// - a heading's style cannot be found or added ([`EditError::NoStylesPart`],
     ///   [`EditError::StyleConflict`]), or text of the blocks would be hidden by the
     ///   document's styles ([`EditError::ChangesHiddenText`]);
@@ -105,6 +108,7 @@ impl Document {
                 boundary: Boundary::Field,
             });
         }
+        self.check_mark_before(address, &place.parent, place.index)?;
         let (paragraphs, scopes, serials, main_size) = (
             self.index.paragraphs.len(),
             self.index.scopes.len(),

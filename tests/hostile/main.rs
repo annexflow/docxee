@@ -319,6 +319,67 @@ fn deleting_a_large_block_keeps_none_of_it() {
     assert_eq!(reopened.text(), "starts\n\n");
 }
 
+/// Deleting or inserting a block reads the mark of the paragraph before it as it streams
+/// past, and no further: next to paragraphs of twenty thousand bookmarks, one whose mark is
+/// deleted and one whose mark is not, the edits are refused and made within half the size
+/// of the main part, saving included. A tree of either paragraph takes several times the
+/// whole main part.
+#[test]
+fn the_mark_before_a_block_is_read_without_its_paragraph() {
+    let _alone = alone();
+    let mut xml = String::from(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>"#,
+    );
+    for (mark, ids) in [
+        (r#"<w:del w:id="100000" w:author="A"/>"#, 0..20_000),
+        ("<w:b/>", 20_000..40_000),
+    ] {
+        write!(xml, "<w:p><w:pPr><w:rPr>{mark}</w:rPr></w:pPr>").expect("writes");
+        for index in ids {
+            write!(
+                xml,
+                r#"<w:bookmarkStart w:id="{index}" w:name="b{index}"/><w:bookmarkEnd w:id="{index}"/>"#
+            )
+            .expect("writes");
+        }
+        xml.push_str("<w:r><w:t>large</w:t></w:r></w:p><w:p><w:r><w:t>next</w:t></w:r></w:p>");
+    }
+    xml.push_str("<w:p/></w:body></w:document>");
+    let budget = xml.len() / 2;
+    let bytes = zip(&docx_parts(Entry::deflated(
+        "word/document.xml",
+        xml.as_bytes(),
+    )));
+    drop(xml);
+
+    let saved = bounded(budget, move || {
+        let mut document = Document::open(bytes).expect("opens");
+        let at = |text: &str| text.parse().expect("an address");
+        let error = document.delete_block(&at("p2")).expect_err("refused");
+        assert_eq!(error.code(), "cuts_tracked_change");
+        #[cfg(feature = "markdown")]
+        {
+            let error = document
+                .insert_markdown(&at("p1"), docxee::Position::After, "Text")
+                .expect_err("refused");
+            assert_eq!(error.code(), "cuts_tracked_change");
+        }
+        document.delete_block(&at("p4")).expect("deletes");
+        #[cfg(feature = "markdown")]
+        document
+            .insert_markdown(&at("p3"), docxee::Position::After, "Text")
+            .expect("inserts");
+        document.save().expect("saves")
+    });
+    let reopened = Document::open(saved).expect("reopens");
+    let inserted = if cfg!(feature = "markdown") {
+        "Text\n"
+    } else {
+        ""
+    };
+    assert_eq!(reopened.text(), format!("large\nnext\nlarge\n{inserted}"));
+}
+
 /// A batch of fills reads the paragraphs it fills ahead, a window of about a mebibyte at a
 /// time, and what a cell holds besides its blocks comes from the index: five thousand
 /// fills of the empty cells of a 5 MiB table, whose blanks carry paragraph properties and

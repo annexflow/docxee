@@ -687,6 +687,104 @@ fn a_place_inside_a_complex_field_is_refused() {
     }
 }
 
+/// Accepting the deletion of a paragraph's mark, or the move the mark is the source of,
+/// joins the paragraph to the block after it: no block goes right after such a paragraph.
+/// The paragraph before a place is found in reading order, in and out of content
+/// controls, but not past a table or out of a cell. A mark inserted or moved here joins
+/// nothing once accepted.
+#[test]
+fn no_block_goes_right_after_a_mark_deleted_or_moved_away() {
+    use Position::{After, Before};
+    let mark = |change: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:rPr><w:{change} w:id="1" w:author="A"/></w:rPr></w:pPr><w:r><w:t>joined</w:t></w:r></w:p>"#
+        )
+    };
+    let deleted = mark("del");
+    let control = |blocks: &str| format!("<w:sdt><w:sdtContent>{blocks}</w:sdtContent></w:sdt>");
+    let table = |blocks: &str| format!("<w:tbl><w:tr><w:tc>{blocks}</w:tc></w:tr></w:tbl>");
+    let (next, last) = (paragraph("next"), paragraph("last"));
+    for (body, refused, inserted) in [
+        (
+            format!("{deleted}{next}{last}"),
+            &[("p1", After), ("p2", Before)][..],
+            &[("p1", Before), ("p2", After)][..],
+        ),
+        (
+            format!("{}{next}{last}", mark("moveFrom")),
+            &[("p1", After), ("p2", Before)],
+            &[("p1", Before)],
+        ),
+        (
+            format!("{}{next}{last}", mark("ins")),
+            &[],
+            &[("p1", After)],
+        ),
+        (
+            format!("{}{next}{last}", mark("moveTo")),
+            &[],
+            &[("p1", After)],
+        ),
+        // Out of a content control, and into one.
+        (
+            format!("{}{next}{last}", control(&deleted)),
+            &[("sdt1.p1", After), ("sdt1", After), ("p1", Before)],
+            &[("sdt1.p1", Before), ("p1", After)],
+        ),
+        (
+            format!("{deleted}{}{last}", control(&next)),
+            &[("sdt1", Before), ("sdt1.p1", Before)],
+            &[("sdt1.p1", After)],
+        ),
+        // A table comes in between, and a cell starts anew.
+        (
+            format!("{deleted}{}{last}", table(&next)),
+            &[("p1", After), ("t1", Before)],
+            &[("t1.r1.c1.p1", Before), ("t1", After)],
+        ),
+        (
+            format!("{}{last}", table(&format!("{deleted}{next}"))),
+            &[("t1.r1.c1.p1", After), ("t1.r1.c1.p2", Before)],
+            &[("t1.r1.c1.p1", Before), ("t1", After)],
+        ),
+    ] {
+        let bytes = bare(&body);
+        for &(address, position) in refused {
+            let mut document = Document::open(bytes.as_slice()).expect("opens");
+            let error = document
+                .insert_markdown(&parse(address), position, "Text")
+                .expect_err(address);
+            assert_eq!(
+                error.code(),
+                "cuts_tracked_change",
+                "{position:?} {address} of {body}"
+            );
+            assert_eq!(error.address(), Some(&parse(address)));
+            assert!(!document.is_edited());
+        }
+        for &(address, position) in inserted {
+            let mut document = Document::open(bytes.as_slice()).expect("opens");
+            document
+                .insert_markdown(&parse(address), position, "Text")
+                .unwrap_or_else(|error| panic!("{position:?} {address} of {body}: {error}"));
+        }
+    }
+
+    // A batch is refused whole.
+    let mut document = Document::open(bare(&format!("{deleted}{next}{last}"))).expect("opens");
+    let error = document
+        .apply(
+            document.revision(),
+            &[
+                Edit::insert_markdown(parse("p2"), After, "Text"),
+                Edit::insert_markdown(parse("p1"), After, "Text"),
+            ],
+        )
+        .expect_err("refused");
+    assert_eq!(error.code(), "cuts_tracked_change");
+    assert!(!document.is_edited());
+}
+
 /// Text that the document's styles would hide is refused, as an edit that hides text is:
 /// a paragraph in a cell of a table whose style hides text, or the cells of a new table
 /// when the default table style hides them.

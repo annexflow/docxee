@@ -54,8 +54,10 @@ The first release, 0.1.0.
 - `delete_block` and `Edit::delete_block` take out a paragraph, a table or a block-level
   content control whole. A deletion is refused with the codes `cell_block`,
   `required_block` and `section_break`, and with a `cuts_*` code when the block holds one
-  end of a bookmark, a permission range or a field, a comment or a tracked move. Every
-  address of a batch names a block of the revision the batch was planned against.
+  end of a bookmark, a permission range or a field, a comment or a tracked move, or comes
+  right after a paragraph whose mark is a tracked deletion or the source of a tracked
+  move, which accepting the change would join to another block (`cuts_tracked_change`).
+  Every address of a batch names a block of the revision the batch was planned against.
 - With the `markdown` feature, `Document::from_markdown` and
   `Document::from_markdown_with_limits` write a new document from CommonMark with tables
   and strikethrough: headings in Word's built-in heading styles, hyperlinks to the web and
@@ -69,7 +71,9 @@ The first release, 0.1.0.
   styles, and return the addresses of the new blocks. An insertion is refused with the
   codes `empty_markdown`, `markdown_insert_too_large`,
   `markdown_insert_tables_too_sparse`, `inside_boundary`, `changes_hidden_text` and
-  `cell_block`. Every address of a batch still names a block of its base revision.
+  `cell_block`, and with `cuts_tracked_change` right after a paragraph whose mark is a
+  tracked deletion or the source of a tracked move. Every address of a batch still names
+  a block of its base revision.
 - Rows of tables have addresses such as `t1.r2` and are listed in the outline as
   `BlockKind::Row`, before their cells, with the text of their cells. Edits of text and
   paragraphs take a row's paragraphs as they take a cell's; `insert_markdown` refuses a

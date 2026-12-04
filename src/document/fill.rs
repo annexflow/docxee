@@ -252,7 +252,9 @@ impl ParagraphTree {
             let boundary = if name == names.r {
                 self.run_boundary(child)
             } else if index == 0 && name == names.p_pr {
-                self.mark_boundary(child)
+                // Accepting the mark's deletion or move would join the new text to the
+                // next paragraph.
+                self.mark_joins_next().then_some(Boundary::TrackedChange)
             } else if marks.contains(&name) {
                 None
             } else {
@@ -265,21 +267,6 @@ impl ParagraphTree {
         // Hidden text lies in runs, and a run with text is refused above; this holds for
         // whatever the walk lets through.
         text.hidden.then_some(Boundary::HiddenText)
-    }
-
-    /// The boundary that the paragraph mark's own revision makes, given the paragraph's
-    /// `properties`: a mark that is a tracked deletion or the source of a tracked move
-    /// joins its paragraph to the next once the change is accepted, and new text with it.
-    fn mark_boundary(&self, properties: Node) -> Option<Boundary> {
-        let names = &self.names;
-        let mark = self.child(properties, names.r_pr)?;
-        self.xot
-            .children(mark)
-            .any(|child| {
-                self.name(child)
-                    .is_some_and(|name| name == names.del || name == names.move_from)
-            })
-            .then_some(Boundary::TrackedChange)
     }
 
     /// What a run of a paragraph without text holds besides its properties, empty `w:t`
