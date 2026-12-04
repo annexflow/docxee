@@ -20,16 +20,17 @@ its source; a claim that no source confirms names the
   restrictions to each element [S7]. Word does not allow `-1` [S4]. An id shared by a move
   element and a deletion made Word report unreadable content, and renumbering fixed it
   [S10]. Whether Word renumbers ids on save, what it does with other repeated ids and how
-  large an id it accepts is question 4.
+  large an id it accepts, no source says; question 4 records why docxee does not depend
+  on it.
 - `w:author` (`ST_String`): required by the schema, while the prose says what an omitted
   author means; Word follows the schema and requires it [S2], [S6]. Word limits a
-  comment's author to 255 characters [S1]; whether revisions have the same limit is
-  question 6.
+  comment's author to 255 characters [S1]; whether revisions have the same limit no
+  source says, and question 6 records why docxee does not depend on it.
 - `w:date` (`ST_DateTime`, optional) [S6]. For comments, Word stores the user's local time
   with a trailing `Z` and reads it back as local time [S1]. Word 365 writes revisions the
   same way and adds `w16du:dateUtc` with the UTC time: `w:date="2025-05-05T19:32:00Z"
   w16du:dateUtc="2025-05-05T16:32:00Z"` [S11]. What Word shows for a date without
-  `w16du:dateUtc` is question 6.
+  `w16du:dateUtc` no source says; question 6 records why docxee writes none.
 - Move containers carry `w:name`, which pairs a source with its destination; starts and
   ends pair by `w:id`. A container without its partner, and a `w:moveTo` outside a
   destination container that has a source, make a document non-conformant [S7]. How Word
@@ -130,6 +131,10 @@ below. A document saved after each step shows the markup Word writes; a copy
 saved after accepting or rejecting shows what resolving does. Some questions need a file
 edited by hand outside Word and then opened in Word; the steps say so.
 
+Questions 4 and 6 are settled without such a document: docxee's choice there yields a file
+Word reads whatever the answer, and the answer could only widen what docxee accepts. Their
+steps stay for the day docxee needs more.
+
 ### 1. Whose paragraph properties a join keeps
 
 Eric White's article and PowerTools' code keep the following paragraph's properties,
@@ -189,13 +194,29 @@ In Word, with Track Changes on:
 4. Put the cursor at the end of a paragraph that has text and lies right before a table,
    and press Delete. Save whatever Word does, then accept all changes and save a copy.
 
-### 4. Revision ids: renumbering, repeated ids and the largest id
+### 4. Revision ids: renumbering, repeated ids and the largest id (settled)
 
 Word does not allow `-1` [S4], and an id shared by a move and a deletion made Word report
 unreadable content [S10]. No source says whether Word renumbers ids on save, what it does
 with other repeated ids, or how large an id it accepts. docxee gives a new change an id
 above every id of the document and refuses one past `i32::MAX`, as it refuses a drawing
 id (D6); it refuses a selection by an id the document repeats (D14, steps 3 and 6).
+
+Settled on 2026-12-04 without a document made in Word, since no answer makes these choices
+write a file Word refuses:
+
+- The ids docxee writes are new, unique and counted up from the largest of the document,
+  as writers count them, so they stay small unless the document already holds an id near
+  `i32::MAX`. If Word accepts larger ids, docxee refuses only such a document; if it does
+  not, docxee is right to.
+- A change is named by its `w:id`, which docxee's own edits keep (D14). If Word renumbers
+  ids on save, the file Word saved is a new document, whose changes a caller lists after
+  opening it, as every listing is of the document as opened.
+- A repeated id refuses a selection by id, so docxee never guesses which change Word
+  would mean.
+
+The steps below would let docxee accept more: ids past `i32::MAX`, or a selection by a
+repeated id.
 
 In Word:
 
@@ -222,11 +243,25 @@ In Word:
 3. Select text that starts inside A's sentence and ends in text that is not tracked, and
    delete it. Save.
 
-### 6. The longest author, and the time Word shows without `w16du:dateUtc`
+### 6. The longest author, and the time Word shows without `w16du:dateUtc` (settled)
 
 Word limits a comment's author to 255 characters [S1]; whether revisions share the limit
 no source says. docxee checks an author for at most 255 characters and writes `w:date`
 alone, as given, with a trailing `Z` (D5, step 3).
+
+Settled on 2026-12-04 without a document made in Word:
+
+- Word records comments and revisions under the same user name, so a limit for revisions
+  below the 255 characters of comments is unlikely. If revisions allow more, docxee
+  refuses only a longer author.
+- Every revision Word wrote before it added `w16du:dateUtc` has none, and its `w:date` is
+  the local time with a `Z` [S1], [S11]. A Word that read such a date otherwise would
+  shift every change of every older document; this is an inference, which no source
+  states. docxee writes the date the same way, so it shows as given. Adding
+  `w16du:dateUtc` (D5) stays possible if a caller needs a time in UTC.
+
+The steps below would confirm the time Word shows and whether a longer author survives a
+save; neither answer changes what docxee writes.
 
 In Word, open copies of a document with a tracked insertion whose `word/document.xml` was
 edited by hand outside Word: one whose `w:author` is 255 characters long, one 256, and one
