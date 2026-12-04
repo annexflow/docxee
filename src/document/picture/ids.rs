@@ -12,14 +12,10 @@ use super::drawing_id;
 use crate::document::content_types::{self, ContentTypes};
 use crate::document::edit::{Journal, Overwritten};
 use crate::document::image_size::Format;
-use crate::document::relationships::{self, Relationships};
+use crate::document::relationships::{self, Relationships, is_story};
 use crate::document::{Document, resolve_target};
 use crate::xml::{ScanError, Scanned, Scanner, skip_byte_order_mark};
 use crate::{EditError, Limits};
-
-/// Last segments of the relationship types of the parts besides the main part whose
-/// drawings share its drawing ids.
-const STORIES: [&str; 5] = ["header", "footer", "footnotes", "endnotes", "comments"];
 
 /// What a batch keeps to name its pictures. Each kind of name is read from the document the
 /// first time a picture of the batch needs it; before every later use, it follows the
@@ -82,6 +78,8 @@ impl PictureIds {
                 Overwritten::RowDeleted(deleted) => self.follow_deletion(deleted.edited()),
                 // A new row's paragraphs are followed below, as inserted blocks' are.
                 Overwritten::RowInserted(_) => {}
+                // Change ids are no names of pictures.
+                Overwritten::ChangeIds(_) => {}
                 // Inserted paragraphs are followed below.
                 #[cfg(feature = "markdown")]
                 Overwritten::Inserted(_) => {}
@@ -452,18 +450,6 @@ impl Document {
         };
         scanned.map_err(refused)
     }
-}
-
-/// Whether a relationship of type `kind` names a part whose drawings share the main part's
-/// drawing ids.
-fn is_story(kind: &str) -> bool {
-    [
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/",
-        "http://purl.oclc.org/ooxml/officeDocument/relationships/",
-    ]
-    .iter()
-    .filter_map(|base| kind.strip_prefix(base))
-    .any(|kind| STORIES.contains(&kind))
 }
 
 /// The start of the names of media parts beside the main part, whose folder is

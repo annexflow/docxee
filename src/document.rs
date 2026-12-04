@@ -30,6 +30,7 @@ mod replace;
 mod row;
 mod search;
 mod styles;
+mod tracking;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -60,6 +61,7 @@ pub use self::format::Format;
 pub use self::grid::GridPlace;
 pub use self::inserted::Position;
 pub use self::picture::Picture;
+pub use self::tracking::{Tracking, TrackingError};
 
 /// Package relationships part, where the main document is named.
 const PACKAGE_RELATIONSHIPS: &str = "_rels/.rels";
@@ -134,6 +136,15 @@ pub struct Document {
     /// What a batch reads ahead for its fills while it is applied; empty otherwise. See
     /// `edit/read.rs`.
     read_ahead: ReadAhead,
+    /// Who edits are recorded under as tracked changes, while tracking is on.
+    tracking: Option<Tracking>,
+    /// Where the ids of new tracked changes start and go on; see `tracking.rs`.
+    change_ids: tracking::ChangeIds,
+    /// Name of the settings part the main part's relationships name, as the archive spells
+    /// it.
+    settings_part: Option<String>,
+    /// What the settings part asks about tracked changes, read on the first question.
+    settings: OnceLock<tracking::Settings>,
 }
 
 impl Document {
@@ -155,6 +166,7 @@ impl Document {
         let archive = package.archive();
         let main = main_part_name(archive, limits)?;
         let (hiding, styles) = read_hiding(archive, &main, limits)?;
+        let settings_part = tracking::settings_part(archive, &main, limits)?;
         let index = archive
             .stream_part(&main, |input| {
                 let input = BufReader::with_capacity(MAIN_BUFFER, input);
@@ -189,6 +201,10 @@ impl Document {
             limits: *limits,
             row_template: None,
             read_ahead: ReadAhead::default(),
+            tracking: None,
+            change_ids: tracking::ChangeIds::default(),
+            settings_part,
+            settings: OnceLock::new(),
         })
     }
 

@@ -14,6 +14,9 @@
 //!   [`Document::set_paragraph_style`], parsing only the paragraphs it changes.
 //! - [`Document::insert_picture`] puts a [`Picture`] after a fragment of text, and
 //!   [`Document::replace_picture`] swaps the file behind a picture.
+//! - After [`Document::set_tracking`] with a [`Tracking`], a replacement is recorded as a
+//!   tracked change for a person to accept or reject, and an edit that cannot be recorded
+//!   yet is refused.
 //! - With the `markdown` feature, `Document::from_markdown` writes a new document from
 //!   Markdown.
 //! - [`extract_text`] writes the text of a document, its tables as Markdown rows, as it
@@ -45,7 +48,7 @@ mod xml;
 pub use document::{
     Address, Block, BlockKind, BlockStyle, Blocks, Document, Edit, Extracted, Format, GridPlace,
     MarkChange, Match, Matches, ParagraphStyle, ParseAddressError, Picture, Position, Revision,
-    extract_text, extract_text_to_string,
+    Tracking, TrackingError, extract_text, extract_text_to_string,
 };
 pub use error::{
     ArchiveError, BatchError, Boundary, EditError, ExtractError, OpenError, ReadError, SaveError,

@@ -549,6 +549,11 @@ pub enum EditError {
         /// The block that was to be filled.
         address: Address,
     },
+    /// Tracking is on ([`Document::set_tracking`](crate::Document::set_tracking)) and the
+    /// edit cannot be recorded as a tracked change yet. It is not applied untracked either;
+    /// turning tracking off applies it untracked.
+    #[error("the edit cannot be recorded as a tracked change yet, and tracking is on")]
+    TrackingUnsupported,
 }
 
 /// Why a batch of edits was refused. A refused batch leaves the document unchanged.
@@ -624,7 +629,8 @@ pub enum Boundary {
     /// custom XML around blocks of the cell to fill.
     Markup,
     /// Ruby (`w:ruby`): its guide text (`w:rt`) and base text (`w:rubyBase`) are edited
-    /// one at a time.
+    /// one at a time. While tracking, a replacement anywhere in ruby text is refused, until
+    /// a document made in Word shows how Word tracks it.
     Ruby,
     /// The start or end of a range where editing is permitted (`w:permStart`,
     /// `w:permEnd`).
@@ -645,7 +651,10 @@ pub enum Boundary {
     /// its text would drop it. For a fill, such content in the paragraph or the cell to
     /// fill, which the new text would stand next to: among a cell's blocks, an imported
     /// document (`w:altChunk`), an element docxee does not know, or the cell's properties
-    /// out of their place.
+    /// out of their place. For a tracked replacement, also runs of the fragment that do not
+    /// share a parent, a parent docxee does not know, or anything between the runs but runs
+    /// and empty proofing marks, such as a run inside another: its text would stay live
+    /// inside the deletion.
     InlineContent,
 }
 
@@ -797,11 +806,13 @@ impl EditError {
             Self::BlockNotEmpty { .. } => "block_not_empty",
             Self::EmptyText => "empty_text",
             Self::MergedCell { .. } => "merged_cell",
+            Self::TrackingUnsupported => "tracking_unsupported",
         }
     }
 
     /// The block the refusal is about, for every refusal but those of the fragment, the
-    /// replacement, the format or the picture themselves and those of the document's parts.
+    /// replacement, the format or the picture themselves, those of the document's parts
+    /// and that of an edit tracking cannot record.
     pub fn address(&self) -> Option<&Address> {
         match self {
             Self::NoSuchBlock { address }
@@ -835,7 +846,8 @@ impl EditError {
             | Self::EmptyMarkdown
             | Self::MarkdownTooLarge { .. }
             | Self::MarkdownTablesTooSparse { .. }
-            | Self::EmptyText => None,
+            | Self::EmptyText
+            | Self::TrackingUnsupported => None,
         }
     }
 
@@ -874,7 +886,8 @@ impl EditError {
             | Self::EmptyMarkdown
             | Self::MarkdownTooLarge { .. }
             | Self::MarkdownTablesTooSparse { .. }
-            | Self::EmptyText => {}
+            | Self::EmptyText
+            | Self::TrackingUnsupported => {}
         }
         self
     }
@@ -928,7 +941,7 @@ impl From<ArchiveError> for SaveError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ParseAddressError;
+    use crate::{ParseAddressError, Tracking, TrackingError};
 
     fn archive() -> ArchiveError {
         ArchiveError::zip(zip::result::ZipError::FileNotFound)
@@ -1141,6 +1154,7 @@ mod tests {
             EditError::BlockNotEmpty { address: address() },
             EditError::EmptyText,
             EditError::MergedCell { address: address() },
+            EditError::TrackingUnsupported,
         ]);
         for error in &all {
             match error {
@@ -1175,7 +1189,8 @@ mod tests {
                 | EditError::VerticalMerge { .. }
                 | EditError::BlockNotEmpty { .. }
                 | EditError::EmptyText
-                | EditError::MergedCell { .. } => {}
+                | EditError::MergedCell { .. }
+                | EditError::TrackingUnsupported => {}
             }
         }
         all
@@ -1213,6 +1228,7 @@ mod tests {
     #[test]
     fn codes_are_fixed_and_distinct() {
         let invalid_address = "p0".parse::<Address>().expect_err("refused");
+        let invalid_tracking = Tracking::new("").expect_err("refused");
         let all: Vec<&str> = open_errors()
             .iter()
             .map(OpenError::code)
@@ -1222,6 +1238,7 @@ mod tests {
             .chain(edit_errors().iter().map(EditError::code))
             .chain(batch_errors().iter().map(BatchError::code))
             .chain([ParseAddressError::code(&invalid_address)])
+            .chain([TrackingError::code(&invalid_tracking)])
             .collect();
         assert_eq!(
             all,
@@ -1291,8 +1308,10 @@ mod tests {
                 "block_not_empty",
                 "empty_text",
                 "merged_cell",
+                "tracking_unsupported",
                 "stale_revision",
                 "invalid_address",
+                "invalid_tracking",
             ]
         );
         let mut distinct = all.clone();

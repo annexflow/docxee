@@ -56,6 +56,23 @@ fn source_directory(name: &str) -> Option<&str> {
     (is_relationships && (directory.is_empty() || directory.ends_with('/'))).then_some(directory)
 }
 
+/// Last segments of the relationship types of the parts besides the main part that hold
+/// stories of their own: their drawings share the main part's drawing ids, and their
+/// annotations its ids of tracked changes.
+const STORIES: [&str; 5] = ["header", "footer", "footnotes", "endnotes", "comments"];
+
+/// Whether a relationship of type `kind` names a part that holds a story of its own, as
+/// [`STORIES`] lists them.
+pub(super) fn is_story(kind: &str) -> bool {
+    [
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/",
+        "http://purl.oclc.org/ooxml/officeDocument/relationships/",
+    ]
+    .iter()
+    .filter_map(|base| kind.strip_prefix(base))
+    .any(|kind| STORIES.contains(&kind))
+}
+
 /// One relationship of a part.
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) struct Relationship {

@@ -42,6 +42,9 @@ pub(super) struct Index {
     /// there is none. A new relationship takes a larger one, so that a reference that
     /// names no relationship never comes to name it.
     pub(super) relationship_ids: u64,
+    /// The largest number a `w:id` in the part holds, zero when there is none; see
+    /// [`Scanner::word_ids`]. A new tracked change takes a larger id.
+    pub(super) word_ids: u64,
     /// Paragraphs the part had: the first ones of [`Index::paragraphs`], in document
     /// order. Paragraphs inserted later follow them in the order of their insertion.
     pub(super) opened: usize,
@@ -760,6 +763,7 @@ impl<R: BufRead> Builder<'_, R> {
                 length,
                 drawing_ids: self.drawing_ids,
                 relationship_ids: self.scanner.relationship_ids(),
+                word_ids: self.scanner.word_ids(),
                 styles: self.styles,
                 changes: self.changes,
             }),

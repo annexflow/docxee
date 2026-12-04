@@ -84,6 +84,7 @@ impl Document {
         style: ParagraphStyle,
         journal: &mut Journal,
     ) -> Result<(), EditError> {
+        self.refuse_while_tracking()?;
         let paragraphs = self
             .block_paragraphs(address)
             .ok_or_else(|| EditError::NoSuchBlock {

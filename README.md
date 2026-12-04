@@ -25,9 +25,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 paragraph styles, searches the text, replaces and formats text inside blocks, fills empty
 paragraphs and cells, sets paragraph styles, inserts and replaces pictures, deletes blocks
 and inserts and deletes table rows, one edit at a time or in atomic batches checked against
-a revision. It also extracts the text of a document, tables as Markdown, in one streaming
-pass without opening it. With the `markdown` feature it also writes a new document from
-Markdown, and inserts blocks written from Markdown into an opened one.
+a revision, and records replacements as tracked changes. It also extracts the text of a
+document, tables as Markdown, in one streaming pass without opening it. With the
+`markdown` feature it also writes a new document from Markdown, and inserts blocks written
+from Markdown into an opened one.
 
 ## How it differs
 
@@ -106,6 +107,14 @@ text. See [docs/performance.md](docs/performance.md).
   whether the document's body does. `Block::mark_change` tells whether a paragraph's mark
   was inserted, deleted or moved: a paragraph joined to the next one stays a block of its
   own until the change is accepted. See [ADR 0015](docs/adr/0015-tracked-changes.md).
+- **Record replacements as tracked changes.** After `set_tracking` with a `Tracking`, an
+  author and an optional date, `replace_text` deletes the fragment and inserts the new text
+  as tracked changes that a person accepts or rejects in Word; inside the author's own
+  insertion it replaces in place, as Word does. A fragment inside another author's change
+  is refused, and so is every edit that cannot be recorded yet, rather than applied
+  untracked. A new change takes an id above every id of the document.
+  `word_tracks_changes` and `requires_tracked_changes` report what the document asks of
+  Word, which docxee does not change. See [ADR 0015](docs/adr/0015-tracked-changes.md).
 - **Extract text for search and language models.** `extract_text` writes the text of a
   document to any `io::Write` as it reads the main part, without opening a `Document`: the
   archive is borrowed, not copied, and memory does not grow with the length of the document.

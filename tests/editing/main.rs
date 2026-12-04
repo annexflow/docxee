@@ -1,6 +1,7 @@
 //! Reading and editing documents: block structure, tables, text and its extraction,
 //! replacement, filling empty blocks, formatting, paragraph styles, pictures, deleted
-//! blocks, new documents from Markdown and what an edit leaves untouched.
+//! blocks, tracked changes and recording them, new documents from Markdown and what an
+//! edit leaves untouched.
 
 mod batch;
 mod block_styles;
@@ -25,3 +26,4 @@ mod rows;
 mod styles;
 mod tables;
 mod tracked;
+mod tracking;

@@ -64,6 +64,7 @@ impl Document {
         address: &Address,
         journal: &mut Journal,
     ) -> Result<(), EditError> {
+        self.refuse_while_tracking()?;
         let no_such_block = || EditError::NoSuchBlock {
             address: address.clone(),
         };

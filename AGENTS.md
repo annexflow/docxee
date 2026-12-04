@@ -31,7 +31,7 @@ Load the skill before the matching action:
 | Path | What it owns |
 |---|---|
 | `src/package.rs`, `src/package/` | the ZIP container: limits on open (`Directory`, the one reading of the archive directory), lazy reads through an `Archive` view of bytes a `Package` owns or a caller lends, raw copy on save, a written part in its place and a new one after the last entry; `directory.rs` reads the declared entry count and counts the directory records from the bytes |
-| `src/xml.rs`, `src/xml/` | the streaming scanner (`scan.rs`: namespaces, depth, DTD, references) and the serializer (`serialize.rs`) |
+| `src/xml.rs`, `src/xml/` | the streaming scanner (`scan.rs`: namespaces, depth, DTD, references, and the largest relationship id and `w:id` it met) and the serializer (`serialize.rs`) |
 | `src/document.rs` | opening through the package relationships, saving by splicing edited paragraphs into the streamed main part, leaving deleted blocks out, writing inserted blocks at their offsets, and writing edited parts |
 | `src/document/edit.rs`, `edit/read.rs` | the editing core: a paragraph read or edited through its tree with the checks every kind of edit shares, and the journal a batch undoes (`edit.rs`); reading paragraphs for edits, one at a time, a cell's in one pass, and a batch's fills' ahead a window at a time, in the order of its fills (`read.rs`) |
 | `src/document/delete.rs` | deleting a block whole: what keeps a block from going (a range it cuts, a comment, a move, a section break, the paragraph a container ends with), read from the block's streamed bytes, and the block put back on undo ([ADR 0006](docs/adr/0006-blocks-deleted-whole.md)); the paragraph before a block deleted or inserted, whose mark the index flags ([ADR 0015](docs/adr/0015-tracked-changes.md), D23) |
@@ -54,14 +54,15 @@ Load the skill before the matching action:
 | `src/document/styles.rs` | which styles hide text, read from `styles.xml`, and the rule for a run that both readers share; only a style that answers otherwise than an id naming no style is kept, with its `w:basedOn` chain resolved when the part ends, and the part is read again, up to the last of them, for styles that set nothing when the default style of their kind sets something; a part naming more ids than fit in 32 bits is refused as too large; once the main part is indexed, the names of the paragraph styles that paragraphs name and of the default (`read_names`) |
 | `src/document/block_style.rs` | the style each paragraph of the outline reports: `BlockStyle`, the ids paragraphs name, stored once and kept by each paragraph in two bytes (`StyleIds`), with a main part naming more than fit in 32 bits refused as too large and an edit that would name one more refused, and the names of the paragraph styles that paragraphs name and of the default, learned too from the edits that name another (`StyleNames`) ([ADR 0014](docs/adr/0014-styles-in-the-outline.md)) |
 | `src/document/paragraph.rs` | one paragraph as a tree: parse with inherited namespaces, text items, the tracked changes it holds, write back |
-| `src/document/replace.rs` | text replacement and its refusals: what may lie between a fragment's ends |
+| `src/document/replace.rs`, `replace/tracked.rs` | text replacement and its refusals: what may lie between a fragment's ends (`replace.rs`); while tracking, the fragment's runs wrapped in a deletion and the replacement in an insertion after it, or the fragment replaced in place inside the author's own insertion (`tracked.rs`) |
 | `src/document/fill.rs`, `fill/cell.rs` | filling an empty paragraph or cell: what an empty paragraph may hold, and the run written at its end or inside a bookmark or permission range that starts and ends there, formatted as the paragraph mark (`fill.rs`); merges on the way to the block and what a cell to fill holds besides its paragraphs, recorded for every cell by the streaming pass in the padding of its index entry (`cell.rs`) ([ADR 0010](docs/adr/0010-filling-empty-blocks.md)) |
-| `src/document/format.rs` | formatting of a fragment and its refusals: what may lie between its ends, runs split at its ends, run properties in schema order |
+| `src/document/format.rs` | formatting of a fragment and its refusals: what may lie between its ends, runs split at its ends (shared with tracked replacement), run properties in schema order |
+| `src/document/tracking.rs` | tracking mode: `Tracking` and the checks of its author and date, `set_tracking`, the refusal of edits without a tracked form, the ids of new changes (above every `w:id` of the main part and of its stories, read once, then a counter the journal restores), and what the settings part asks of Word ([ADR 0015](docs/adr/0015-tracked-changes.md), D4 to D8) |
 | `src/document/paragraph_style.rs` | paragraph styles by built-in name: the style found in or added to the styles part, `w:pStyle` set on a block's paragraphs, and the refusals |
 | `src/document/builtin_styles.rs` | the catalogue of Word's built-in paragraph styles: names, usual ids and docxee's own definitions, for setting a style and for writing new documents |
 | `src/markdown.rs`, `src/markdown/` | new documents from Markdown, behind the `markdown` feature: `Document::from_markdown` and the length limit; the writer that streams parser events into the main part (`writer.rs`), runs and their look (`run.rs`), tables row by row (`table.rs`), and the parts around the main part (`package.rs`) ([ADR 0005](docs/adr/0005-markdown-written-as-it-is-parsed.md)) |
 | `src/error.rs`, `src/limits.rs` | public error types with their codes, and limits |
-| `tests/editing/` | round trips, replacement, filling empty blocks (`fill.rs`), formatting (`format.rs`), paragraph styles (`styles.rs`) and the style the outline reports (`block_styles.rs`, held to an independent reading of the fixtures and the corpus), block structure, hidden text, content between a fragment's ends (`inline.rs`), pictures (`pictures.rs`, and what a picture edit must leave alone in `picture_edges.rs`), deleted blocks (`delete.rs`), new documents from Markdown (`markdown.rs`), inserted blocks (`insert.rs`), rows and the grid of cells (`tables.rs`), rows inserted and deleted (`rows.rs`), tracked changes the outline reports (`tracked.rs`), extracted text (`extract.rs`, held to what opening reads by `extract/expected.rs` over fixtures, the corpus and `extract/generated.rs`); `compare.rs` compares packages part by part |
+| `tests/editing/` | round trips, replacement, filling empty blocks (`fill.rs`), formatting (`format.rs`), paragraph styles (`styles.rs`) and the style the outline reports (`block_styles.rs`, held to an independent reading of the fixtures and the corpus), block structure, hidden text, content between a fragment's ends (`inline.rs`), pictures (`pictures.rs`, and what a picture edit must leave alone in `picture_edges.rs`), deleted blocks (`delete.rs`), new documents from Markdown (`markdown.rs`), inserted blocks (`insert.rs`), rows and the grid of cells (`tables.rs`), rows inserted and deleted (`rows.rs`), tracked changes the outline reports (`tracked.rs`), tracking mode and tracked replacement (`tracking.rs`), extracted text (`extract.rs`, held to what opening reads by `extract/expected.rs` over fixtures, the corpus and `extract/generated.rs`); `compare.rs` compares packages part by part |
 | `tests/hostile/` | under an allocation cap: ZIP bombs, deep nesting, DTDs, a large document, a large deleted block, a long vertical merge, a million styles and the names of those in use, and large fills (`main.rs`), archives (`container.rs`), markup (`markup.rs`) and relationships (`relationships.rs`) that two readers could read differently, pictures that declare vast sizes or hide in large blocks (`pictures.rs`), rows of a hundred thousand cells copied under Word's namespaces, a name its cells share declared once and declarations that would multiply refused, thousands of new rows in a batch and rows deep in a very large merged table (`rows.rs`), Markdown that would outgrow its text, written or inserted (`markdown.rs`), and extraction refusing what opening refuses and writing large documents, rows and nesting in constant memory (`extract.rs`) |
 | `fuzz/` | fuzz targets for cargo-fuzz, a crate and workspace of its own that the package leaves out: arbitrary bytes opened, their first paragraphs edited, a row inserted and deleted and their first empty blocks filled (`open_bytes`), the same for an arbitrary main part in a valid package (`open_main_part`), edits, fills and batches of the fixtures (`edits`) and Markdown (`markdown`); the checks they share, of a reading, a save and an edit (`src/lib.rs`) and corpora seeded from the fixtures (`seed.sh`) ([README](fuzz/README.md)) |
 | `examples/measure.rs` | time and heap of each operation, extraction and rows inserted and deleted included, and of writing and inserting Markdown with the feature on ([docs/performance.md](docs/performance.md)) |
@@ -109,8 +110,9 @@ Load the skill before the matching action:
 6. **A refused edit changes nothing, and a refused batch neither.** A paragraph edit goes
    through `Document::edit_paragraph`, which writes nothing until every check passed; the
    tree is discarded on refusal. A batch records what each edit overwrote or deleted,
-   paragraphs, parts, blocks and rows, deleted or inserted, alike, and undoes it, latest
-   first, when a later edit is refused; a public edit method is a batch of one
+   paragraphs, parts, blocks and rows, deleted or inserted, alike, and where the ids of
+   new tracked changes went on from, and undoes it, latest first, when a later edit is
+   refused; a public edit method is a batch of one
    (`Document::run_alone`). A relationships part is recorded when the batch first writes it
    whole; relationships the batch adds after that are spliced into it and need no record of
    their own ([ADR 0011](docs/adr/0011-relationships-added-in-place.md)). The revision moves
@@ -290,6 +292,24 @@ Load the skill before the matching action:
     has nothing in it to refuse; a continuation is told by `Block::grid`, not by its
     bytes ([ADR 0012](docs/adr/0012-rows-inserted-and-deleted.md)).
     `tests/editing/rows.rs` and `tests/hostile/rows.rs` hold the cases.
+21. **While tracking, an edit is recorded as a tracked change, or refused.** An edit that
+    has no tracked form calls `Document::refuse_while_tracking` before anything else and
+    is refused with `tracking_unsupported`, never applied untracked. A tracked
+    replacement refuses what the untracked one refuses, and also a fragment inside a
+    change that is not the tracking author's own insertion or in a run whose formatting is
+    a tracked change (`cuts_tracked_change`). `w:del` and `w:ins` wrap runs, with the
+    empty proofing marks and comments between them, inside the paragraph or a wrapper
+    docxee knows to hold them, never around a hyperlink, a field or a content control;
+    runs under different parents, ruby text and wrappers docxee does not know are
+    refused, so that no text stays live in a deletion. The text of a deleted run is
+    `w:delText`. A new change takes its id from
+    `Document::new_change_ids`: above every `w:id` of the main part, which the scanner
+    records while indexing, and of the headers, footers, notes and comments its
+    relationships name, read once; `Document::keep_change_ids` records the counter, so a
+    refused batch leaves later ids as they were. An edit that writes a `w:id` any other
+    way could repeat one. A run docxee writes carries no `w:rsid*`, and the settings part
+    is read, never changed ([ADR 0015](docs/adr/0015-tracked-changes.md), D4 to D10).
+    `tests/editing/tracking.rs` holds the cases.
 
 ## Rules for changes
 
