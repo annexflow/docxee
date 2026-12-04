@@ -12,10 +12,11 @@ use std::ops::Range;
 use quick_xml::events::{BytesStart, Event};
 
 use super::block_style::StyleIds;
+use super::changes::{self, ChangeFlags};
 use super::fill::CellMarkup;
 use super::grid::{GridPlace, GridReader, Property};
 use super::names::{self, FieldState, FieldStates, OpenFields};
-use super::picture::drawing_id;
+use super::picture::{drawing_id, has_drawing_id};
 use super::styles::{self, Hiding, RunFormat};
 use crate::xml::{
     Binding, Namespaces, ScanError, Scanned, Scanner, Space, reference_char, skip_byte_order_mark,
@@ -49,6 +50,10 @@ pub(super) struct Index {
     pub(super) end_fields: u32,
     /// The ids that the `w:pStyle` of paragraphs name, each once.
     pub(super) styles: StyleIds,
+    /// Whether the part holds tracked changes that no block owns: between blocks of the
+    /// body, as a range marker or a body-level `w:ins`, or in the body's section
+    /// properties.
+    pub(super) changes: bool,
 }
 
 /// The body, a table cell or the content of a block-level content control.
@@ -101,6 +106,9 @@ pub(super) struct Table {
     pub(super) rows: Vec<Row>,
     /// What the table's style sets about hiding text, which its paragraphs take.
     pub(super) hiding: Option<bool>,
+    /// Whether the table's own markup holds tracked changes, those of its rows aside: of
+    /// its properties or grid, or range markers and wrappers between its rows.
+    pub(super) changes: bool,
     /// The table's own markup, when an edit inserted it.
     pub(super) inserted: Option<Box<InsertedTable>>,
 }
@@ -154,6 +162,9 @@ pub(super) struct ContentControl {
     /// Index into [`Index::scopes`]: the scope the element sits in.
     pub(super) scope: usize,
     pub(super) content: Container,
+    /// Whether the control's own markup holds tracked changes, those of its blocks aside:
+    /// of its properties, or range markers between its blocks.
+    pub(super) changes: bool,
 }
 
 /// A table row (`w:tr`) and its cells. A row that an edit inserted has an empty range at
@@ -170,6 +181,10 @@ pub(super) struct Row {
     /// Whether the row's first `w:trPr` marks it as a header row (`w:tblHeader`), which
     /// Word repeats on every page when it is one of the table's first rows.
     pub(super) header: bool,
+    /// Whether the row's own markup holds tracked changes, those of its cells aside: of
+    /// its properties, its insertion or deletion included, or range markers and wrappers
+    /// between its cells.
+    pub(super) changes: bool,
     /// The row's own markup, when an edit inserted it.
     pub(super) inserted: Option<Box<InsertedRow>>,
     pub(super) cells: Vec<CellNode>,
@@ -193,16 +208,81 @@ pub(super) struct Paragraph {
     pub(super) scope: usize,
     /// Current text of the paragraph.
     pub(super) text: Box<str>,
-    /// Whether the paragraph has hidden text, which `text` leaves out.
-    pub(super) hidden: bool,
-    /// What the style of the table around the paragraph sets about hiding text.
-    pub(super) table: Option<bool>,
+    /// Whether the paragraph has hidden text, what the style of the table around it sets
+    /// about hiding text, and the tracked changes it holds.
+    pub(super) flags: Flags,
     /// The state in [`Index::field_states`] of the complex fields open where the
     /// paragraph starts. A field can begin in one paragraph and end in a later one.
     pub(super) fields: u32,
     /// The position in [`Index::styles`] of the id its `w:pStyle` names, as
     /// [`StyleIds::compact`] keeps it: in two bytes the paragraph had to spare.
     pub(super) style: u16,
+}
+
+impl Paragraph {
+    /// Whether the paragraph has hidden text, which its text leaves out.
+    pub(super) fn hidden(&self) -> bool {
+        self.flags.hidden()
+    }
+
+    /// What the style of the table around the paragraph sets about hiding text.
+    pub(super) fn table(&self) -> Option<bool> {
+        self.flags.table()
+    }
+
+    /// The tracked changes the paragraph holds.
+    pub(super) fn changes(&self) -> ChangeFlags {
+        self.flags.changes()
+    }
+}
+
+// The flags take the two bytes `hidden` and `table` took, and the entry stays 48 bytes.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Paragraph>() == 48);
+
+/// What a paragraph's index entry tells besides its text and place, in two bytes: whether
+/// it has hidden text, what the style of the table around it sets about hiding text, and
+/// the tracked changes it holds, in the high byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Flags(u16);
+
+impl Flags {
+    const HIDDEN: u16 = 1;
+    /// Whether the table's style sets anything about hiding text, and what.
+    const TABLE_SETS: u16 = 1 << 1;
+    const TABLE_HIDES: u16 = 1 << 2;
+    const CHANGES: u32 = 8;
+
+    pub(super) fn new(hidden: bool, table: Option<bool>, changes: ChangeFlags) -> Self {
+        let mut bits = u16::from(changes.bits()) << Self::CHANGES;
+        if hidden {
+            bits |= Self::HIDDEN;
+        }
+        match table {
+            Some(true) => bits |= Self::TABLE_SETS | Self::TABLE_HIDES,
+            Some(false) => bits |= Self::TABLE_SETS,
+            None => {}
+        }
+        Self(bits)
+    }
+
+    pub(super) fn hidden(self) -> bool {
+        self.0 & Self::HIDDEN != 0
+    }
+
+    pub(super) fn table(self) -> Option<bool> {
+        (self.0 & Self::TABLE_SETS != 0).then_some(self.0 & Self::TABLE_HIDES != 0)
+    }
+
+    pub(super) fn changes(self) -> ChangeFlags {
+        ChangeFlags::from_bits((self.0 >> Self::CHANGES) as u8)
+    }
+
+    /// The flags with what the paragraph's text says, as an edit leaves it: whether it has
+    /// hidden text, and its changes. The table around it stays.
+    pub(super) fn with_text(self, hidden: bool, changes: ChangeFlags) -> Self {
+        Self::new(hidden, self.table(), changes)
+    }
 }
 
 /// Namespace declarations of one element on the way to a paragraph, linked to the scope
@@ -359,6 +439,8 @@ impl Index {
             hiding,
             drawing_ids: 0,
             styles: StyleIds::default(),
+            changes: false,
+            controls: Vec::new(),
         }
         .run()
     }
@@ -417,6 +499,36 @@ enum Partial {
     Container(Container),
     Table(Table),
     Row(Row),
+}
+
+/// Records a tracked change met outside paragraphs for the innermost structure whose own
+/// markup holds it, so that it leaves with the block: the content control, cell, row or
+/// table. Returns `false` when no block owns it, as between blocks of the body; the part
+/// does then.
+fn note_change(
+    frames: &[Frame],
+    partials: &mut [Partial],
+    tables: &mut [OpenTable],
+    controls: &mut [bool],
+) -> bool {
+    let owner = frames
+        .iter()
+        .rev()
+        .map(|frame| frame.completes)
+        .find(|&completes| completes != Completes::Nothing);
+    match (
+        owner,
+        partials.last_mut(),
+        tables.last_mut(),
+        controls.last_mut(),
+    ) {
+        (Some(Completes::Table), Some(Partial::Table(table)), _, _) => table.changes = true,
+        (Some(Completes::Row), Some(Partial::Row(row)), _, _) => row.changes = true,
+        (Some(Completes::Cell), _, Some(table), _) => table.cell.change(),
+        (Some(Completes::ContentControl), _, _, Some(control)) => *control = true,
+        _ => return false,
+    }
+    true
 }
 
 /// The WordprocessingML elements that shape the block structure.
@@ -492,6 +604,9 @@ pub(super) enum Role {
     /// `w:pPr` as the first child of the paragraph: its `w:pStyle` names the paragraph
     /// style.
     ParagraphProperties,
+    /// The first `w:rPr` of those properties: the paragraph's mark, whose children record
+    /// the mark's own tracked changes.
+    Mark,
     /// A run, with what its properties say and whether it has had a child yet.
     Run {
         format: RunFormat,
@@ -534,6 +649,11 @@ struct Builder<'h, R> {
     drawing_ids: u64,
     /// The ids that the `w:pStyle` of paragraphs read so far name.
     styles: StyleIds,
+    /// Whether tracked changes that no block owns were met.
+    changes: bool,
+    /// For each content control being read, innermost last, whether its own markup holds
+    /// tracked changes.
+    controls: Vec<bool>,
 }
 
 impl<R: BufRead> Builder<'_, R> {
@@ -544,12 +664,25 @@ impl<R: BufRead> Builder<'_, R> {
                 let scanned = self.scanner.next()?;
                 match scanned.event {
                     Event::Start(ref element) | Event::Empty(ref element) => {
-                        if let Some(id) = drawing_id(element) {
-                            self.drawing_ids = self.drawing_ids.max(id);
-                        }
                         let local = element.local_name();
                         let local = local.as_ref();
+                        if has_drawing_id(local)
+                            && let Some(id) = drawing_id(element)
+                        {
+                            self.drawing_ids = self.drawing_ids.max(id);
+                        }
                         let name = Name::of(local);
+                        if self.word == Some(scanned.space)
+                            && changes::is_change(local)
+                            && !note_change(
+                                &self.frames,
+                                &mut self.partials,
+                                &mut self.tables,
+                                &mut self.controls,
+                            )
+                        {
+                            self.changes = true;
+                        }
                         // What a fill needs of a cell: its children, its properties and
                         // its row's, read in place (see `fill/cell.rs`).
                         if let Some(parent) = self.frames.last()
@@ -628,6 +761,7 @@ impl<R: BufRead> Builder<'_, R> {
                 drawing_ids: self.drawing_ids,
                 relationship_ids: self.scanner.relationship_ids(),
                 styles: self.styles,
+                changes: self.changes,
             }),
             _ => Err(IndexError::NotWordDocument),
         }
@@ -666,8 +800,8 @@ impl<R: BufRead> Builder<'_, R> {
         if parent_context == Context::Container && word && opened.name == Name::P {
             let table = self.tables.last().and_then(|table| table.hiding);
             let fields = self.fields.store();
-            let (text, hidden, style) = if opened.empty {
-                (Box::default(), false, 0)
+            let (text, hidden, changes, style) = if opened.empty {
+                (Box::default(), false, ChangeFlags::default(), 0)
             } else {
                 self.paragraph_text(table)?
             };
@@ -678,8 +812,7 @@ impl<R: BufRead> Builder<'_, R> {
                 range: start..end,
                 scope: parent_scope,
                 text,
-                hidden,
-                table,
+                flags: Flags::new(hidden, table, changes),
                 fields,
                 style,
             });
@@ -743,8 +876,12 @@ impl<R: BufRead> Builder<'_, R> {
     ) {
         match completes {
             Completes::Nothing => {}
-            Completes::Body | Completes::ContentControl => {
+            Completes::Body => {
                 self.partials.push(Partial::Container(Container::default()));
+            }
+            Completes::ContentControl => {
+                self.partials.push(Partial::Container(Container::default()));
+                self.controls.push(false);
             }
             Completes::Table => {
                 self.partials.push(Partial::Table(Table::default()));
@@ -843,6 +980,7 @@ impl<R: BufRead> Builder<'_, R> {
                 }
             }
             Completes::ContentControl => {
+                let changes = self.controls.pop().unwrap_or_default();
                 if let Some(Partial::Container(content)) = self.partials.pop() {
                     self.container()
                         .blocks
@@ -850,6 +988,7 @@ impl<R: BufRead> Builder<'_, R> {
                             range,
                             scope,
                             content,
+                            changes,
                         })));
                 }
             }
@@ -924,12 +1063,13 @@ impl<R: BufRead> Builder<'_, R> {
     }
 
     /// Reads a paragraph up to its end tag and returns its text, whether it has hidden
-    /// text, see [`ParagraphReader::read`], and the position in [`Builder::styles`] of the
-    /// id its `w:pStyle` names. `table` is what the surrounding table's style sets.
+    /// text, see [`ParagraphReader::read`], the tracked changes it holds, and the position
+    /// in [`Builder::styles`] of the id its `w:pStyle` names. `table` is what the
+    /// surrounding table's style sets.
     fn paragraph_text(
         &mut self,
         table: Option<bool>,
-    ) -> Result<(Box<str>, bool, usize), IndexError> {
+    ) -> Result<(Box<str>, bool, ChangeFlags, usize), IndexError> {
         let mut reader = ParagraphReader::new(
             self.word,
             self.hiding,
@@ -940,11 +1080,11 @@ impl<R: BufRead> Builder<'_, R> {
         )
         .naming_styles(&mut self.styles);
         let hidden = reader.read(&mut self.scanner, &mut self.drawing_ids)?;
-        let (text, style) = (reader.text.as_str().into(), reader.style);
+        let (text, changes, style) = (reader.text.as_str().into(), reader.changes, reader.style);
         let style = style.ok_or_else(|| IndexError::TooManyStyleIds {
             read: self.position() as u64,
         })?;
-        Ok((text, hidden, style))
+        Ok((text, hidden, changes, style))
     }
 }
 
@@ -976,6 +1116,10 @@ pub(super) struct ParagraphReader<'a> {
     started: bool,
     /// Whether hidden text was left out.
     hidden: bool,
+    /// Whether the paragraph's properties have had a `w:rPr` yet: the first is the mark.
+    marked: bool,
+    /// The tracked changes read so far.
+    pub(super) changes: ChangeFlags,
     /// Where the id the paragraph's `w:pStyle` names is looked up, when it is.
     styles: Option<&'a mut StyleIds>,
     /// The position of that id in `styles`, 0 until one is seen; `None` when it is new and
@@ -1008,6 +1152,8 @@ impl<'a> ParagraphReader<'a> {
             paragraph_style: None,
             started: false,
             hidden: false,
+            marked: false,
+            changes: ChangeFlags::default(),
             styles: None,
             style: Some(0),
         }
@@ -1026,7 +1172,9 @@ impl<'a> ParagraphReader<'a> {
     /// `w:cr` as a line feed and `w:noBreakHyphen` as [`names::NO_BREAK_HYPHEN`], for
     /// children of runs that belong to the paragraph, are not hidden and are not field
     /// code, skipping subtrees that [`names::hides_text`] names. Returns whether hidden
-    /// text was left out, and raises `drawing_ids` to the largest drawing id inside.
+    /// text was left out, and raises `drawing_ids` to the largest drawing id inside. The
+    /// tracked changes the paragraph holds, in the subtrees skipped for text too, are left
+    /// in [`ParagraphReader::changes`].
     pub(super) fn read<R: BufRead>(
         &mut self,
         scanner: &mut Scanner<R>,
@@ -1048,11 +1196,20 @@ impl<'a> ParagraphReader<'a> {
             } else {
                 None
             };
-            // Drawings are skipped for their text, but not for their ids.
-            if let Event::Start(ref element) | Event::Empty(ref element) = event
-                && let Some(id) = drawing_id(element)
-            {
-                *drawing_ids = (*drawing_ids).max(id);
+            if let Event::Start(ref element) | Event::Empty(ref element) = event {
+                let local = element.local_name();
+                let local = local.as_ref();
+                // Drawings are skipped for their text, but not for their ids, and nothing
+                // is skipped for its changes.
+                if has_drawing_id(local)
+                    && let Some(id) = drawing_id(element)
+                {
+                    *drawing_ids = (*drawing_ids).max(id);
+                }
+                if self.word == Some(space) {
+                    let in_mark = skipped == 0 && self.roles.last() == Some(&Role::Mark);
+                    self.changes.note(local, in_mark);
+                }
             }
             match event {
                 Event::Start(element) => {
@@ -1127,8 +1284,12 @@ impl<'a> ParagraphReader<'a> {
                         self.style = styles.position(id.as_deref());
                     }
                 }
+                if word && local == "rPr" && !std::mem::replace(&mut self.marked, true) {
+                    return Some(Role::Mark);
+                }
                 return None;
             }
+            Some(Role::Mark) => return None,
             Some(Role::RunProperties) => {
                 // Only these decide hiding; reading `w:val` of every other property (fonts,
                 // sizes, languages) would cost a lookup per property of every run.
@@ -1234,8 +1395,8 @@ mod tests {
     }
 
     /// The edit path finds a fragment in the streamed text and edits the tree: both must
-    /// read every paragraph the same way, its style included, which an edit reads again
-    /// from the tree.
+    /// read every paragraph the same way, its style and tracked changes included, which an
+    /// edit reads again from the tree.
     #[test]
     fn streamed_text_equals_tree_text_for_every_paragraph() {
         let hiding = styles();
@@ -1249,12 +1410,13 @@ mod tests {
                 .expect("parses");
             let read = tree.text(Visibility {
                 hiding: &hiding,
-                table: paragraph.table,
+                table: paragraph.table(),
                 fields: index.field_states.state(paragraph.fields),
             });
             assert_eq!(read.text.as_str(), &*paragraph.text, "{xml}");
-            assert_eq!(read.hidden, paragraph.hidden, "{xml}");
+            assert_eq!(read.hidden, paragraph.hidden(), "{xml}");
             assert_eq!(tree.style_id(), index.style(id), "{xml}");
+            assert_eq!(tree.changes(), paragraph.changes(), "{xml}");
         }
         assert_eq!(
             (0..index.paragraphs.len())
@@ -1262,6 +1424,333 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["Title", "HiddenPara"]
         );
+        // `p7` holds an insertion and a deletion, `p13` a change of a run's properties.
+        assert_eq!(
+            index
+                .paragraphs
+                .iter()
+                .map(|paragraph| paragraph.changes().bits())
+                .filter(|&bits| bits != 0)
+                .collect::<Vec<_>>(),
+            [0b01, 0b10]
+        );
+    }
+
+    /// Both readers find a paragraph's tracked changes wherever the markup puts them, in
+    /// subtrees its text skips too, and take a change for the mark's only in the first
+    /// `w:rPr` of a `w:pPr` that is the paragraph's first child. Bits: content 1,
+    /// properties 2, and of the mark inserted 4, deleted 8, moved here 16, moved away 32.
+    #[test]
+    fn streamed_changes_equal_tree_changes_wherever_the_markup_puts_them() {
+        let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        let (content, properties) = (1, 2);
+        let (inserted, deleted, moved_here, moved_away) = (4, 8, 16, 32);
+        let run = "<w:r><w:t>a</w:t></w:r>";
+        let cases: &[(&str, u8)] = &[
+            ("", 0),
+            ("<w:pPr/>", 0),
+            ("<w:pPr><w:rPr/></w:pPr>", 0),
+            ("<w:pPr><w:rPr><w:del/></w:rPr></w:pPr>", deleted),
+            ("<w:pPr><w:rPr><w:ins/></w:rPr></w:pPr>", inserted),
+            ("<w:pPr><w:rPr><w:moveTo/></w:rPr></w:pPr>", moved_here),
+            (
+                "<w:pPr><w:rPr><w:b/><w:moveFrom/></w:rPr></w:pPr>",
+                moved_away,
+            ),
+            (
+                "<w:pPr><w:rPr><w:ins/><w:del/></w:rPr></w:pPr>",
+                inserted | deleted,
+            ),
+            (
+                r#"<w:pPr><w:pStyle w:val="A"/><w:rPr><w:del/></w:rPr></w:pPr>"#,
+                deleted,
+            ),
+            ("<w:pPr> <w:rPr> <w:del></w:del> </w:rPr> </w:pPr>", deleted),
+            (
+                r#"<w:pPr xmlns:v="urn:w"><v:rPr><v:del/></v:rPr></w:pPr>"#,
+                deleted,
+            ),
+            (
+                "<w:pPr><w:pPrChange><w:pPr/></w:pPrChange><w:rPr><w:del/></w:rPr></w:pPr>",
+                properties | deleted,
+            ),
+            (
+                "<w:pPr><w:rPr><w:del/><w:rPrChange/></w:rPr></w:pPr>",
+                properties | deleted,
+            ),
+            // Not the mark: a second `w:rPr`, another namespace, properties not first.
+            ("<w:pPr><w:rPr/><w:rPr><w:del/></w:rPr></w:pPr>", content),
+            ("<w:pPr><w:rPr><x:del/></w:rPr></w:pPr>", 0),
+            ("<w:pPr><x:rPr><w:del/></x:rPr></w:pPr>", content),
+            ("<x:pPr><w:rPr><w:del/></w:rPr></x:pPr>", content),
+            ("<x:a/><w:pPr><w:rPr><w:del/></w:rPr></w:pPr>", content),
+            (
+                &format!("{run}<w:pPr><w:rPr><w:del/></w:rPr></w:pPr>"),
+                content,
+            ),
+            // Old properties, and inserted numbering.
+            (
+                "<w:pPr><w:rPr><w:rPrChange><w:rPr><w:del/></w:rPr></w:rPrChange></w:rPr></w:pPr>",
+                properties | content,
+            ),
+            (
+                "<w:pPr><w:pPrChange><w:pPr><w:rPr><w:del/></w:rPr></w:pPr></w:pPrChange></w:pPr>",
+                properties | content,
+            ),
+            (
+                "<w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:ins/></w:numPr></w:pPr>",
+                content,
+            ),
+            (
+                "<w:pPr><w:sectPr><w:sectPrChange/></w:sectPr></w:pPr>",
+                properties,
+            ),
+            // Content, and properties of runs.
+            (
+                "<w:del><w:r><w:delText>a</w:delText></w:r></w:del>",
+                content,
+            ),
+            (&format!("<w:ins>{run}</w:ins>"), content),
+            (
+                &format!("<w:hyperlink><w:ins>{run}</w:ins></w:hyperlink>"),
+                content,
+            ),
+            (
+                r#"<w:fldSimple w:instr="PAGE"><w:del><w:r><w:delText>1</w:delText></w:r></w:del></w:fldSimple>"#,
+                content,
+            ),
+            (
+                &format!(
+                    r#"<w:moveFromRangeStart w:id="1" w:name="m"/><w:moveFrom>{run}</w:moveFrom><w:moveFromRangeEnd w:id="1"/>"#
+                ),
+                content,
+            ),
+            (
+                r#"<w:customXmlInsRangeStart w:id="1"/><w:customXmlInsRangeEnd w:id="1"/>"#,
+                content,
+            ),
+            (
+                "<w:r><w:rPr><w:b/><w:rPrChange><w:rPr/></w:rPrChange></w:rPr><w:t>a</w:t></w:r>",
+                properties,
+            ),
+            (
+                "<w:r><w:rPr><w:rPrChange><w:rPr/></w:rPrChange></w:rPr></w:r><w:del><w:r/></w:del>",
+                properties | content,
+            ),
+            // A paragraph of a text box, whose text the paragraph's leaves out.
+            (
+                "<w:r><w:pict><w:txbxContent><w:p><w:pPr><w:rPr><w:del/></w:rPr></w:pPr></w:p></w:txbxContent></w:pict></w:r>",
+                content,
+            ),
+            (
+                "<w:r><w:pict><w:txbxContent><w:tbl><w:tr><w:tc><w:tcPr><w:cellIns/></w:tcPr><w:p/></w:tc></w:tr></w:tbl></w:txbxContent></w:pict></w:r>",
+                content,
+            ),
+        ];
+        for &(markup, expected) in cases {
+            let xml = format!(
+                r#"<w:document xmlns:w="{w}" xmlns:x="urn:x"><w:body><w:p>{markup}<w:r><w:t>b</w:t></w:r></w:p></w:body></w:document>"#
+            )
+            .replace("urn:w", w);
+            let index = Index::build(xml.as_bytes(), &Limits::default(), &Hiding::default())
+                .ok()
+                .expect("indexes");
+            let paragraph = &index.paragraphs[0];
+            let tree = ParagraphTree::parse(
+                &xml[paragraph.range.clone()],
+                &index.bindings(paragraph.scope),
+                index.word,
+            )
+            .expect("parses");
+            assert_eq!(paragraph.changes().bits(), expected, "{markup}");
+            assert_eq!(tree.changes(), paragraph.changes(), "{markup}");
+            assert!(!index.changes, "{markup}");
+        }
+    }
+
+    /// Changes outside paragraphs belong to the innermost table, row, cell or content
+    /// control whose own markup holds them, so that they leave with it, and to the part
+    /// between blocks of the body; the paragraphs around them hold none.
+    #[test]
+    fn changes_outside_paragraphs_are_their_owners_or_the_parts() {
+        let paragraph = "<w:p><w:r><w:t>a</w:t></w:r></w:p>";
+        let cell = |markup: &str| format!("<w:tc>{markup}{paragraph}</w:tc>");
+        let row = |markup: &str, cells: &str| format!("<w:tr>{markup}{cells}</w:tr>");
+        let table = |markup: &str, rows: &str| format!("<w:tbl>{markup}{rows}</w:tbl>{paragraph}");
+        let control = |markup: &str, content: &str| {
+            format!("<w:sdt>{markup}<w:sdtContent>{content}</w:sdtContent></w:sdt>")
+        };
+        let plain_row = row("", &cell(""));
+        let change = "<w:rPrChange><w:rPr/></w:rPrChange>";
+        let marker = r#"<w:moveFromRangeStart w:id="1" w:name="m"/><w:moveFromRangeEnd w:id="1"/>"#;
+        for (body, owners) in [
+            (format!("{paragraph}{paragraph}"), ""),
+            (format!("{marker}{paragraph}"), "part"),
+            (format!("<w:ins>{paragraph}</w:ins>{paragraph}"), "part"),
+            (
+                format!("<w:customXml>{marker}{paragraph}</w:customXml>{paragraph}"),
+                "part",
+            ),
+            (
+                format!(
+                    "{paragraph}<w:sectPr><w:sectPrChange><w:sectPr/></w:sectPrChange></w:sectPr>"
+                ),
+                "part",
+            ),
+            (
+                table(
+                    "<w:tblPr><w:tblPrChange><w:tblPr/></w:tblPrChange></w:tblPr>",
+                    &plain_row,
+                ),
+                "table",
+            ),
+            (
+                table(
+                    "<w:tblGrid><w:tblGridChange><w:tblGrid/></w:tblGridChange></w:tblGrid>",
+                    &plain_row,
+                ),
+                "table",
+            ),
+            (
+                table("", &format!("{plain_row}{marker}{plain_row}")),
+                "table",
+            ),
+            (
+                table(
+                    "",
+                    &format!(
+                        "<w:sdt><w:sdtPr><w:rPr>{change}</w:rPr></w:sdtPr><w:sdtContent>{plain_row}</w:sdtContent></w:sdt>"
+                    ),
+                ),
+                "table",
+            ),
+            (
+                table("", &row("<w:trPr><w:del/></w:trPr>", &cell(""))),
+                "row",
+            ),
+            (
+                table(
+                    "",
+                    &row(
+                        "<w:trPr><w:trPrChange><w:trPr/></w:trPrChange></w:trPr>",
+                        &cell(""),
+                    ),
+                ),
+                "row",
+            ),
+            (
+                table("", &row("", &format!("{}{marker}{}", cell(""), cell("")))),
+                "row",
+            ),
+            (
+                table("", &row("", &cell("<w:tcPr><w:cellIns/></w:tcPr>"))),
+                "cell",
+            ),
+            (
+                table(
+                    "",
+                    &row(
+                        "",
+                        &cell("<w:tcPr><w:tcPrChange><w:tcPr/></w:tcPrChange></w:tcPr>"),
+                    ),
+                ),
+                "cell",
+            ),
+            (table("", &row("", &cell(marker))), "cell"),
+            (
+                control(
+                    &format!("<w:sdtPr><w:rPr>{change}</w:rPr></w:sdtPr>"),
+                    paragraph,
+                ) + paragraph,
+                "control",
+            ),
+            (
+                control("", &format!("{marker}{paragraph}")) + paragraph,
+                "control",
+            ),
+            (
+                table(
+                    "",
+                    &row(
+                        "",
+                        &format!(
+                            "<w:tc>{}</w:tc>",
+                            control(
+                                &format!("<w:sdtPr><w:rPr>{change}</w:rPr></w:sdtPr>"),
+                                paragraph
+                            )
+                        ),
+                    ),
+                ),
+                "control",
+            ),
+            (table("", &row("", &cell(&table("", &plain_row)))), ""),
+            (
+                table(
+                    "",
+                    &row(
+                        "",
+                        &cell(&table(
+                            "<w:tblPr><w:tblPrChange><w:tblPr/></w:tblPrChange></w:tblPr>",
+                            &plain_row,
+                        )),
+                    ),
+                ),
+                "table",
+            ),
+        ] {
+            let xml = format!(
+                r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#
+            );
+            let index = Index::build(xml.as_bytes(), &Limits::default(), &Hiding::default())
+                .ok()
+                .expect("indexes");
+            let mut found = Vec::new();
+            if index.changes {
+                found.push("part");
+            }
+            owners_in(&index.body, &mut found);
+            assert_eq!(found.join(" "), owners, "{body}");
+            assert!(
+                index
+                    .paragraphs
+                    .iter()
+                    .all(|paragraph| !paragraph.changes().any()),
+                "{body}"
+            );
+        }
+    }
+
+    /// Names, in document order, each table, row, cell and content control in `container`
+    /// whose own markup holds tracked changes.
+    fn owners_in(container: &Container, found: &mut Vec<&'static str>) {
+        for block in &container.blocks {
+            match block {
+                BlockNode::Paragraph(_) => {}
+                BlockNode::Table(table) => {
+                    if table.changes {
+                        found.push("table");
+                    }
+                    for row in &table.rows {
+                        if row.changes {
+                            found.push("row");
+                        }
+                        for cell in &row.cells {
+                            if cell.markup.changed() {
+                                found.push("cell");
+                            }
+                            owners_in(&cell.content, found);
+                        }
+                    }
+                }
+                BlockNode::ContentControl(control) => {
+                    if control.changes {
+                        found.push("control");
+                    }
+                    owners_in(&control.content, found);
+                }
+            }
+        }
     }
 
     /// An edit reads a paragraph's style again from its tree, and the outline reports what

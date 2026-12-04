@@ -240,48 +240,22 @@ impl Document {
     /// Refuses deleting or inserting blocks at `index` of the container at `parent`, for
     /// the edit of the block at `address`, right after a paragraph whose mark is a tracked
     /// deletion or the source of a tracked move: accepting the change joins that paragraph
-    /// to the block after it, which the edit would change (ADR 0015, D23).
-    ///
-    /// The paragraph's current XML is read, as an edit reads its paragraph, but only as far
-    /// as the end of its properties and without a tree, so that a paragraph of any size
-    /// costs no memory.
+    /// to the block after it, which the edit would change (ADR 0015, D23). The mark's
+    /// changes are the index's.
     pub(super) fn check_mark_before(
         &self,
         address: &Address,
         parent: &Address,
         index: usize,
     ) -> Result<(), EditError> {
-        let Some(id) = self.paragraph_before(parent, index) else {
-            return Ok(());
-        };
-        let malformed = |message: String| EditError::MalformedBlock {
-            address: address.clone(),
-            message,
-        };
-        let paragraph = &self.index.paragraphs[id];
-        let bindings = self.index.bindings(paragraph.scope);
-        let (word, limits) = (self.index.word, &self.limits);
-        let joins = match self.at_hand(id) {
-            Some(xml) => mark_joins_next(xml.as_bytes(), &bindings, word, limits),
-            None => {
-                let range = &paragraph.range;
-                self.package
-                    .stream_part(&self.main, |input| {
-                        edit::skip(input, range.start as u64)?;
-                        let paragraph = BufReader::new(input.take(range.len() as u64));
-                        Ok(mark_joins_next(paragraph, &bindings, word, limits))
-                    })
-                    .map_err(|error| malformed(error.to_string()))?
+        match self.paragraph_before(parent, index) {
+            Some(id) if self.index.paragraphs[id].changes().joins_when_accepted() => {
+                Err(EditError::CutsBoundary {
+                    address: address.clone(),
+                    boundary: Boundary::TrackedChange,
+                })
             }
-        };
-        match joins {
-            Ok(false) => Ok(()),
-            Ok(true) => Err(EditError::CutsBoundary {
-                address: address.clone(),
-                boundary: Boundary::TrackedChange,
-            }),
-            Err(ScanError::Xml(error)) => Err(malformed(error.to_string())),
-            Err(ScanError::Io(error)) => Err(malformed(error.to_string())),
+            _ => Ok(()),
         }
     }
 
@@ -312,56 +286,6 @@ fn last_of(blocks: &[BlockNode]) -> Option<&BlockNode> {
         BlockNode::ContentControl(control) => last_of(&control.content.blocks),
         _ => Some(block),
     })
-}
-
-/// Whether the paragraph whose element `input` holds, with `bindings` in scope around it,
-/// has a mark that is a tracked deletion or the source of a tracked move, read as
-/// [`ParagraphTree::mark_joins_next`](super::paragraph::ParagraphTree::mark_joins_next)
-/// reads it: a `w:del` or `w:moveFrom` in the first `w:rPr` of a `w:pPr` that is the
-/// paragraph's first child. `word` is the URI of the document's WordprocessingML
-/// namespace. Reading stops at the end of the mark, or of the first child.
-fn mark_joins_next(
-    input: impl BufRead,
-    bindings: &[(String, String)],
-    word: &str,
-    limits: &Limits,
-) -> Result<bool, ScanError> {
-    let mut scanner = Scanner::within(input, limits, bindings);
-    // Elements open around the next event: the paragraph, its properties and the mark
-    // are the first three when the mark is open.
-    let mut depth = 0usize;
-    let mut in_mark = false;
-    loop {
-        let scanned = scanner.next()?;
-        let (element, open) = match &scanned.event {
-            Event::Start(element) => (element, true),
-            Event::Empty(element) => (element, false),
-            Event::End(_) => {
-                depth = depth.saturating_sub(1);
-                // The paragraph, its properties or the mark has ended.
-                if depth < 2 || (in_mark && depth == 2) {
-                    return Ok(false);
-                }
-                continue;
-            }
-            Event::Eof => return Ok(false),
-            _ => continue,
-        };
-        let name = element.local_name();
-        let local = (scanned.space.word_uri() == Some(word)).then_some(name.as_ref());
-        match (depth, local) {
-            (0, _) => {}
-            (1, Some("pPr")) if open => {}
-            (1, _) => return Ok(false),
-            (2, Some("rPr")) if open => in_mark = true,
-            (2, Some("rPr")) => return Ok(false),
-            (3, Some("del" | "moveFrom")) if in_mark => return Ok(true),
-            _ => {}
-        }
-        if open {
-            depth += 1;
-        }
-    }
 }
 
 /// A deleted block, kept so that a refused batch can put it back.
@@ -561,10 +485,7 @@ pub(in crate::document) mod tests {
 
     use super::*;
     use crate::Package;
-    use crate::document::index::Index;
     use crate::document::inserted::Position;
-    use crate::document::paragraph::ParagraphTree;
-    use crate::document::styles::Hiding;
 
     /// A package whose main part has `body`, and no other part than the two that name it.
     pub(in crate::document) fn docx(body: &str) -> Vec<u8> {
@@ -691,88 +612,6 @@ pub(in crate::document) mod tests {
         assert_eq!(
             document.save().expect("saves"),
             document.package().save().expect("saves")
-        );
-    }
-
-    /// Deleting or inserting a block reads the mark of the paragraph before it as it
-    /// streams past, and filling a paragraph reads its mark from the tree: both must find
-    /// the same change wherever the markup puts it.
-    #[test]
-    fn streamed_mark_equals_tree_mark_wherever_the_markup_puts_it() {
-        let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
-        let cases = [
-            (r#"<w:pPr><w:rPr><w:del/></w:rPr></w:pPr>"#, true),
-            (r#"<w:pPr><w:rPr><w:b/><w:moveFrom/></w:rPr></w:pPr>"#, true),
-            (
-                r#"<w:pPr><w:pStyle w:val="A"/><w:rPr><w:del/></w:rPr></w:pPr>"#,
-                true,
-            ),
-            ("<w:pPr> <w:rPr> <w:del></w:del> </w:rPr> </w:pPr>", true),
-            (
-                &format!(r#"<w:pPr xmlns:v="{w}"><v:rPr><v:del/></v:rPr></w:pPr>"#),
-                true,
-            ),
-            // Out of the schema's order, the change of the properties comes first.
-            (
-                r#"<w:pPr><w:pPrChange><w:pPr/></w:pPrChange><w:rPr><w:del/></w:rPr></w:pPr>"#,
-                true,
-            ),
-            (r#"<w:pPr><w:rPr><w:ins/></w:rPr></w:pPr>"#, false),
-            (r#"<w:pPr><w:rPr><w:moveTo/></w:rPr></w:pPr>"#, false),
-            (r#"<w:pPr><w:rPr/><w:rPr><w:del/></w:rPr></w:pPr>"#, false),
-            (r#"<w:pPr><w:rPr><x:del/></w:rPr></w:pPr>"#, false),
-            (r#"<w:pPr><x:rPr><w:del/></x:rPr></w:pPr>"#, false),
-            (r#"<x:pPr><w:rPr><w:del/></w:rPr></x:pPr>"#, false),
-            (
-                r#"<w:pPr><w:rPr><w:rPrChange><w:rPr><w:del/></w:rPr></w:rPrChange></w:rPr></w:pPr>"#,
-                false,
-            ),
-            (
-                r#"<w:pPr><w:pPrChange><w:pPr><w:rPr><w:del/></w:rPr></w:pPr></w:pPrChange></w:pPr>"#,
-                false,
-            ),
-            (
-                r#"<w:pPr><w:sectPr><w:rPr><w:del/></w:rPr></w:sectPr></w:pPr>"#,
-                false,
-            ),
-            (r#"<x:a/><w:pPr><w:rPr><w:del/></w:rPr></w:pPr>"#, false),
-            (
-                r#"<w:r><w:t>a</w:t></w:r><w:pPr><w:rPr><w:del/></w:rPr></w:pPr>"#,
-                false,
-            ),
-            (
-                r#"<w:del><w:r><w:delText>a</w:delText></w:r></w:del>"#,
-                false,
-            ),
-            (r#"<w:pPr/>"#, false),
-            (r#"<w:pPr><w:rPr/></w:pPr>"#, false),
-            ("", false),
-        ];
-        for (content, expected) in cases {
-            let xml = format!(
-                r#"<w:document xmlns:w="{w}" xmlns:x="urn:x"><w:body><w:p>{content}<w:r><w:t>b</w:t></w:r></w:p></w:body></w:document>"#
-            );
-            let index = Index::build(xml.as_bytes(), &Limits::default(), &Hiding::default())
-                .ok()
-                .expect("indexes");
-            let paragraph = &index.paragraphs[0];
-            let element = &xml[paragraph.range.clone()];
-            let bindings = index.bindings(paragraph.scope);
-            let tree = ParagraphTree::parse(element, &bindings, index.word).expect("parses");
-            let streamed = mark_joins_next(
-                element.as_bytes(),
-                &bindings,
-                index.word,
-                &Limits::default(),
-            )
-            .expect("reads");
-            assert_eq!(tree.mark_joins_next(), expected, "{content}");
-            assert_eq!(streamed, expected, "{content}");
-        }
-        let empty = "<w:p/>";
-        let bindings = [("w".to_owned(), w.to_owned())];
-        assert!(
-            !mark_joins_next(empty.as_bytes(), &bindings, w, &Limits::default()).expect("reads")
         );
     }
 }

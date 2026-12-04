@@ -90,7 +90,7 @@ impl Document {
 
     /// The current XML of paragraph `id` when it needs no read of the main part: as an
     /// edit left it, or as a batch read it ahead.
-    pub(in crate::document) fn at_hand(&self, id: usize) -> Option<&str> {
+    fn at_hand(&self, id: usize) -> Option<&str> {
         self.edits
             .get(&id)
             .map(String::as_str)
@@ -111,7 +111,7 @@ impl Document {
                 .map_err(|message| malformed(address, message))?;
         let visibility = Visibility {
             hiding: &self.hiding,
-            table: paragraph.table,
+            table: paragraph.table(),
             fields: self.index.fields(id),
         };
         let text = tree.text(visibility);
@@ -151,7 +151,7 @@ impl Document {
         for ids in edits {
             plan.starts.push(plan.planned.len());
             plan.planned.extend(ids.into_iter().flatten().filter(|&id| {
-                !paragraphs[id].hidden && !self.edits.contains_key(&id) && first_time(id)
+                !paragraphs[id].hidden() && !self.edits.contains_key(&id) && first_time(id)
             }));
         }
         if plan.planned.is_empty() {

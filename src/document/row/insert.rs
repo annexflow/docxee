@@ -14,7 +14,7 @@ use crate::document::address::{Address, Step};
 use crate::document::block_style::{StyleIds, too_many_ids};
 use crate::document::edit::{self, Journal, Overwritten};
 use crate::document::index::{
-    BlockNode, CellNode, Container, Index, IndexError, InsertedRow, Paragraph, Row, RowKey,
+    BlockNode, CellNode, Container, Flags, Index, IndexError, InsertedRow, Paragraph, Row, RowKey,
 };
 use crate::document::inserted::{Fresh, Position};
 use crate::{Boundary, EditError};
@@ -438,7 +438,7 @@ impl Document {
                 return Err("a cell does not hold one paragraph".to_owned());
             };
             let paragraph = &fragment.paragraphs[*id];
-            if !paragraph.text.is_empty() || paragraph.hidden {
+            if !paragraph.text.is_empty() || paragraph.hidden() {
                 return Err("a cell's paragraph is not empty".to_owned());
             }
             if cell.grid.column() != model.grid.column()
@@ -457,8 +457,7 @@ impl Document {
                 range: at..at,
                 scope,
                 text: Box::default(),
-                hidden: false,
-                table: hiding,
+                flags: Flags::new(false, hiding, paragraph.changes()),
                 fields: 0,
                 style: 0,
             });
@@ -484,6 +483,7 @@ impl Document {
             scope: template.scope,
             wrapped: false,
             header: row.header,
+            changes: row.changes,
             inserted: Some(Box::new(InsertedRow {
                 serial: self.serials,
                 after: place.after,

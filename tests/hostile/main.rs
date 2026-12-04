@@ -319,11 +319,11 @@ fn deleting_a_large_block_keeps_none_of_it() {
     assert_eq!(reopened.text(), "starts\n\n");
 }
 
-/// Deleting or inserting a block reads the mark of the paragraph before it as it streams
-/// past, and no further: next to paragraphs of twenty thousand bookmarks, one whose mark is
-/// deleted and one whose mark is not, the edits are refused and made within half the size
-/// of the main part, saving included. A tree of either paragraph takes several times the
-/// whole main part.
+/// Deleting or inserting a block looks up what the index flagged of the mark of the
+/// paragraph before it, and reads nothing of that paragraph: next to paragraphs of twenty
+/// thousand bookmarks, one whose mark is deleted and one whose mark is not, the edits are
+/// refused and made within half the size of the main part, saving included. A tree of
+/// either paragraph takes several times the whole main part.
 #[test]
 fn the_mark_before_a_block_is_read_without_its_paragraph() {
     let _alone = alone();
