@@ -50,9 +50,9 @@ pub(super) struct Index {
     pub(super) end_fields: u32,
     /// The ids that the `w:pStyle` of paragraphs name, each once.
     pub(super) styles: StyleIds,
-    /// Whether the part holds tracked changes outside its paragraphs and tables: around
-    /// blocks of the body, as a range marker or a body-level `w:ins`, or in the body's
-    /// section properties.
+    /// Whether the part holds tracked changes that no block owns: between blocks of the
+    /// body, as a range marker or a body-level `w:ins`, or in the body's section
+    /// properties.
     pub(super) changes: bool,
 }
 
@@ -106,9 +106,8 @@ pub(super) struct Table {
     pub(super) rows: Vec<Row>,
     /// What the table's style sets about hiding text, which its paragraphs take.
     pub(super) hiding: Option<bool>,
-    /// Whether the table's markup holds tracked changes outside its paragraphs and the
-    /// tables of its cells: of its properties, grid, rows or cells, or range markers
-    /// between them.
+    /// Whether the table's own markup holds tracked changes, those of its rows aside: of
+    /// its properties or grid, or range markers and wrappers between its rows.
     pub(super) changes: bool,
     /// The table's own markup, when an edit inserted it.
     pub(super) inserted: Option<Box<InsertedTable>>,
@@ -163,6 +162,9 @@ pub(super) struct ContentControl {
     /// Index into [`Index::scopes`]: the scope the element sits in.
     pub(super) scope: usize,
     pub(super) content: Container,
+    /// Whether the control's own markup holds tracked changes, those of its blocks aside:
+    /// of its properties, or range markers between its blocks.
+    pub(super) changes: bool,
 }
 
 /// A table row (`w:tr`) and its cells. A row that an edit inserted has an empty range at
@@ -179,6 +181,10 @@ pub(super) struct Row {
     /// Whether the row's first `w:trPr` marks it as a header row (`w:tblHeader`), which
     /// Word repeats on every page when it is one of the table's first rows.
     pub(super) header: bool,
+    /// Whether the row's own markup holds tracked changes, those of its cells aside: of
+    /// its properties, its insertion or deletion included, or range markers and wrappers
+    /// between its cells.
+    pub(super) changes: bool,
     /// The row's own markup, when an edit inserted it.
     pub(super) inserted: Option<Box<InsertedRow>>,
     pub(super) cells: Vec<CellNode>,
@@ -434,6 +440,7 @@ impl Index {
             drawing_ids: 0,
             styles: StyleIds::default(),
             changes: false,
+            controls: Vec::new(),
         }
         .run()
     }
@@ -492,6 +499,33 @@ enum Partial {
     Container(Container),
     Table(Table),
     Row(Row),
+}
+
+/// Records a tracked change met outside paragraphs for the innermost structure whose own
+/// markup holds it, so that it leaves with the block: the content control, cell, row or
+/// table. Returns `false` when no block owns it, as between blocks of the body; the part
+/// does then.
+fn note_change(
+    frames: &[Frame],
+    partials: &mut [Partial],
+    tables: &mut [OpenTable],
+    controls: &mut [bool],
+) -> bool {
+    let owner = frames
+        .iter()
+        .rev()
+        .map(|frame| frame.completes)
+        .find(|&completes| completes != Completes::Nothing);
+    match (owner, partials.last_mut()) {
+        (Some(Completes::Table), Some(Partial::Table(table))) => table.changes = true,
+        (Some(Completes::Row), Some(Partial::Row(row))) => row.changes = true,
+        (Some(Completes::Cell), _) if let Some(table) = tables.last_mut() => table.cell.change(),
+        (Some(Completes::ContentControl), _) if let Some(control) = controls.last_mut() => {
+            *control = true;
+        }
+        _ => return false,
+    }
+    true
 }
 
 /// The WordprocessingML elements that shape the block structure.
@@ -612,8 +646,11 @@ struct Builder<'h, R> {
     drawing_ids: u64,
     /// The ids that the `w:pStyle` of paragraphs read so far name.
     styles: StyleIds,
-    /// Whether tracked changes were met outside paragraphs and tables.
+    /// Whether tracked changes that no block owns were met.
     changes: bool,
+    /// For each content control being read, innermost last, whether its own markup holds
+    /// tracked changes.
+    controls: Vec<bool>,
 }
 
 impl<R: BufRead> Builder<'_, R> {
@@ -632,12 +669,16 @@ impl<R: BufRead> Builder<'_, R> {
                             self.drawing_ids = self.drawing_ids.max(id);
                         }
                         let name = Name::of(local);
-                        // Tracked changes outside paragraphs: the table's when inside one.
-                        if self.word == Some(scanned.space) && changes::is_change(local) {
-                            match self.tables.last_mut() {
-                                Some(table) => table.changes = true,
-                                None => self.changes = true,
-                            }
+                        if self.word == Some(scanned.space)
+                            && changes::is_change(local)
+                            && !note_change(
+                                &self.frames,
+                                &mut self.partials,
+                                &mut self.tables,
+                                &mut self.controls,
+                            )
+                        {
+                            self.changes = true;
                         }
                         // What a fill needs of a cell: its children, its properties and
                         // its row's, read in place (see `fill/cell.rs`).
@@ -832,8 +873,12 @@ impl<R: BufRead> Builder<'_, R> {
     ) {
         match completes {
             Completes::Nothing => {}
-            Completes::Body | Completes::ContentControl => {
+            Completes::Body => {
                 self.partials.push(Partial::Container(Container::default()));
+            }
+            Completes::ContentControl => {
+                self.partials.push(Partial::Container(Container::default()));
+                self.controls.push(false);
             }
             Completes::Table => {
                 self.partials.push(Partial::Table(Table::default()));
@@ -842,7 +887,6 @@ impl<R: BufRead> Builder<'_, R> {
                     grid: GridReader::default(),
                     row_tracked: false,
                     cell: CellMarkup::default(),
-                    changes: false,
                 });
             }
             Completes::Row => {
@@ -883,15 +927,11 @@ impl<R: BufRead> Builder<'_, R> {
                 }
             }
             Completes::Table => {
-                let (hiding, changes) = self
-                    .tables
-                    .pop()
-                    .map_or((None, false), |table| (table.hiding, table.changes));
+                let hiding = self.tables.pop().and_then(|table| table.hiding);
                 if let Some(Partial::Table(mut table)) = self.partials.pop() {
                     table.range = range;
                     table.scope = scope;
                     table.hiding = hiding;
-                    table.changes = changes;
                     // The index lives as long as the document: rows, cells and their
                     // blocks keep no room to grow.
                     table.rows.shrink_to_fit();
@@ -937,6 +977,7 @@ impl<R: BufRead> Builder<'_, R> {
                 }
             }
             Completes::ContentControl => {
+                let changes = self.controls.pop().unwrap_or_default();
                 if let Some(Partial::Container(content)) = self.partials.pop() {
                     self.container()
                         .blocks
@@ -944,6 +985,7 @@ impl<R: BufRead> Builder<'_, R> {
                             range,
                             scope,
                             content,
+                            changes,
                         })));
                 }
             }
@@ -1052,9 +1094,6 @@ struct OpenTable {
     row_tracked: bool,
     /// What the markup of the cell being read holds besides its blocks.
     cell: CellMarkup,
-    /// Whether tracked changes were met in the table outside its paragraphs and the
-    /// tables of its cells.
-    changes: bool,
 }
 
 /// State of the paragraph being read.
@@ -1526,48 +1565,136 @@ mod tests {
         }
     }
 
-    /// Changes outside paragraphs are the table's when they lie in one, and the part's
-    /// otherwise; the paragraphs around them hold none.
+    /// Changes outside paragraphs belong to the innermost table, row, cell or content
+    /// control whose own markup holds them, so that they leave with it, and to the part
+    /// between blocks of the body; the paragraphs around them hold none.
     #[test]
-    fn changes_outside_paragraphs_are_the_tables_or_the_parts() {
+    fn changes_outside_paragraphs_are_their_owners_or_the_parts() {
         let paragraph = "<w:p><w:r><w:t>a</w:t></w:r></w:p>";
-        let table = |markup: &str| {
-            format!("<w:tbl>{markup}<w:tr><w:tc>{paragraph}</w:tc></w:tr></w:tbl>{paragraph}")
+        let cell = |markup: &str| format!("<w:tc>{markup}{paragraph}</w:tc>");
+        let row = |markup: &str, cells: &str| format!("<w:tr>{markup}{cells}</w:tr>");
+        let table = |markup: &str, rows: &str| format!("<w:tbl>{markup}{rows}</w:tbl>{paragraph}");
+        let control = |markup: &str, content: &str| {
+            format!("<w:sdt>{markup}<w:sdtContent>{content}</w:sdtContent></w:sdt>")
         };
-        for (body, table_changes, part_changes) in [
-            (format!("{paragraph}{paragraph}"), false, false),
+        let plain_row = row("", &cell(""));
+        let change = "<w:rPrChange><w:rPr/></w:rPrChange>";
+        let marker = r#"<w:moveFromRangeStart w:id="1" w:name="m"/><w:moveFromRangeEnd w:id="1"/>"#;
+        for (body, owners) in [
+            (format!("{paragraph}{paragraph}"), ""),
+            (format!("{marker}{paragraph}"), "part"),
+            (format!("<w:ins>{paragraph}</w:ins>{paragraph}"), "part"),
             (
-                format!(
-                    r#"<w:moveFromRangeStart w:id="1" w:name="m"/>{paragraph}<w:moveFromRangeEnd w:id="1"/>"#
-                ),
-                false,
-                true,
-            ),
-            (
-                format!("<w:ins>{paragraph}</w:ins>{paragraph}"),
-                false,
-                true,
+                format!("<w:customXml>{marker}{paragraph}</w:customXml>{paragraph}"),
+                "part",
             ),
             (
                 format!(
                     "{paragraph}<w:sectPr><w:sectPrChange><w:sectPr/></w:sectPrChange></w:sectPr>"
                 ),
-                false,
-                true,
+                "part",
             ),
             (
-                table("<w:tblPr><w:tblPrChange><w:tblPr/></w:tblPrChange></w:tblPr>"),
-                true,
-                false,
-            ),
-            (
-                format!(
-                    "<w:tbl><w:tr><w:trPr><w:del/></w:trPr><w:tc>{paragraph}</w:tc></w:tr></w:tbl>{paragraph}"
+                table(
+                    "<w:tblPr><w:tblPrChange><w:tblPr/></w:tblPrChange></w:tblPr>",
+                    &plain_row,
                 ),
-                true,
-                false,
+                "table",
             ),
-            (table(""), false, false),
+            (
+                table(
+                    "<w:tblGrid><w:tblGridChange><w:tblGrid/></w:tblGridChange></w:tblGrid>",
+                    &plain_row,
+                ),
+                "table",
+            ),
+            (
+                table("", &format!("{plain_row}{marker}{plain_row}")),
+                "table",
+            ),
+            (
+                table(
+                    "",
+                    &format!(
+                        "<w:sdt><w:sdtPr><w:rPr>{change}</w:rPr></w:sdtPr><w:sdtContent>{plain_row}</w:sdtContent></w:sdt>"
+                    ),
+                ),
+                "table",
+            ),
+            (
+                table("", &row("<w:trPr><w:del/></w:trPr>", &cell(""))),
+                "row",
+            ),
+            (
+                table(
+                    "",
+                    &row(
+                        "<w:trPr><w:trPrChange><w:trPr/></w:trPrChange></w:trPr>",
+                        &cell(""),
+                    ),
+                ),
+                "row",
+            ),
+            (
+                table("", &row("", &format!("{}{marker}{}", cell(""), cell("")))),
+                "row",
+            ),
+            (
+                table("", &row("", &cell("<w:tcPr><w:cellIns/></w:tcPr>"))),
+                "cell",
+            ),
+            (
+                table(
+                    "",
+                    &row(
+                        "",
+                        &cell("<w:tcPr><w:tcPrChange><w:tcPr/></w:tcPrChange></w:tcPr>"),
+                    ),
+                ),
+                "cell",
+            ),
+            (table("", &row("", &cell(marker))), "cell"),
+            (
+                control(
+                    &format!("<w:sdtPr><w:rPr>{change}</w:rPr></w:sdtPr>"),
+                    paragraph,
+                ) + paragraph,
+                "control",
+            ),
+            (
+                control("", &format!("{marker}{paragraph}")) + paragraph,
+                "control",
+            ),
+            (
+                table(
+                    "",
+                    &row(
+                        "",
+                        &format!(
+                            "<w:tc>{}</w:tc>",
+                            control(
+                                &format!("<w:sdtPr><w:rPr>{change}</w:rPr></w:sdtPr>"),
+                                paragraph
+                            )
+                        ),
+                    ),
+                ),
+                "control",
+            ),
+            (table("", &row("", &cell(&table("", &plain_row)))), ""),
+            (
+                table(
+                    "",
+                    &row(
+                        "",
+                        &cell(&table(
+                            "<w:tblPr><w:tblPrChange><w:tblPr/></w:tblPrChange></w:tblPr>",
+                            &plain_row,
+                        )),
+                    ),
+                ),
+                "table",
+            ),
         ] {
             let xml = format!(
                 r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#
@@ -1575,21 +1702,12 @@ mod tests {
             let index = Index::build(xml.as_bytes(), &Limits::default(), &Hiding::default())
                 .ok()
                 .expect("indexes");
-            assert_eq!(index.changes, part_changes, "{body}");
-            let tables: Vec<bool> = index
-                .body
-                .blocks
-                .iter()
-                .filter_map(|block| match block {
-                    BlockNode::Table(table) => Some(table.changes),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(
-                tables.iter().any(|&changes| changes),
-                table_changes,
-                "{body}"
-            );
+            let mut found = Vec::new();
+            if index.changes {
+                found.push("part");
+            }
+            owners_in(&index.body, &mut found);
+            assert_eq!(found.join(" "), owners, "{body}");
             assert!(
                 index
                     .paragraphs
@@ -1597,6 +1715,38 @@ mod tests {
                     .all(|paragraph| !paragraph.changes().any()),
                 "{body}"
             );
+        }
+    }
+
+    /// Names, in document order, each table, row, cell and content control in `container`
+    /// whose own markup holds tracked changes.
+    fn owners_in(container: &Container, found: &mut Vec<&'static str>) {
+        for block in &container.blocks {
+            match block {
+                BlockNode::Paragraph(_) => {}
+                BlockNode::Table(table) => {
+                    if table.changes {
+                        found.push("table");
+                    }
+                    for row in &table.rows {
+                        if row.changes {
+                            found.push("row");
+                        }
+                        for cell in &row.cells {
+                            if cell.markup.changed() {
+                                found.push("cell");
+                            }
+                            owners_in(&cell.content, found);
+                        }
+                    }
+                }
+                BlockNode::ContentControl(control) => {
+                    if control.changes {
+                        found.push("control");
+                    }
+                    owners_in(&control.content, found);
+                }
+            }
         }
     }
 

@@ -483,6 +483,7 @@ impl Document {
             scope: template.scope,
             wrapped: false,
             header: row.header,
+            changes: row.changes,
             inserted: Some(Box::new(InsertedRow {
                 serial: self.serials,
                 after: place.after,

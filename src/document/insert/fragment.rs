@@ -388,6 +388,7 @@ impl Builder<'_> {
             scope: self.inner_scope,
             wrapped: row.wrapped,
             header: row.header,
+            changes: row.changes,
             inserted: Some(Box::new(InsertedRow {
                 serial: self.serial(),
                 after: None,

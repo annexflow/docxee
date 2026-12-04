@@ -310,6 +310,52 @@ mod tests {
         assert_eq!(tracked(&document), (false, false));
     }
 
+    /// The tree of every paragraph of the fixtures reads the tracked changes the index read
+    /// for it, and so does that of every `.docx` file in the directory `DOCXEE_CORPUS`
+    /// names, when it names one: documents that Word and others wrote, beside the markup
+    /// the unit tests of `index.rs` place by hand.
+    #[test]
+    fn the_trees_of_the_fixtures_and_the_corpus_read_the_changes_the_index_read() {
+        let mut documents = vec![
+            REPORT.to_vec(),
+            include_bytes!("../../tests/fixtures/textutil/contract-ru.docx").to_vec(),
+        ];
+        if let Some(corpus) = std::env::var_os("DOCXEE_CORPUS") {
+            for entry in std::fs::read_dir(corpus).expect("the corpus is a directory") {
+                let path = entry.expect("the corpus lists").path();
+                if path
+                    .extension()
+                    .is_some_and(|extension| extension == "docx")
+                {
+                    documents.push(std::fs::read(&path).expect("a corpus file reads"));
+                }
+            }
+        }
+        // The address is named only in errors.
+        let address: Address = "p1".parse().expect("an address");
+        for bytes in documents {
+            let Ok(document) = Document::open(bytes) else {
+                continue;
+            };
+            let paragraphs = &document.index.paragraphs;
+            let ids: Vec<usize> = (0..paragraphs.len()).collect();
+            let mut next = ids.iter();
+            document
+                .check_paragraphs(&address, &ids, |tree, _, _| {
+                    let id = *next.next().expect("one paragraph at a time");
+                    assert_eq!(
+                        tree.changes(),
+                        paragraphs[id].changes(),
+                        "paragraph {id} of {} bytes",
+                        paragraphs[id].range.len()
+                    );
+                    Ok(())
+                })
+                .expect("every paragraph reads");
+            assert!(next.next().is_none(), "every paragraph was read");
+        }
+    }
+
     /// A standalone edit of several steps, refused after it wrote a part and edited a
     /// paragraph, leaves the document as it was and does not move the revision.
     #[test]

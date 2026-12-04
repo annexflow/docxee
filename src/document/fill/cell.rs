@@ -49,8 +49,8 @@ pub(super) fn check(address: &Address, cells: &[&CellNode]) -> Result<(), EditEr
 /// costs no memory there.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(in crate::document) struct CellMarkup {
-    /// [`CONTINUES`], [`TRACKED`] and [`STARTED`], each a bit, so that the cell's entry
-    /// keeps them in one byte.
+    /// [`CONTINUES`], [`TRACKED`], [`STARTED`] and [`CHANGED`], each a bit, so that the
+    /// cell's entry keeps them in one byte.
     flags: u8,
     /// The first child of the cell that a fill would leave next to its text while the
     /// block's text does not show it.
@@ -68,6 +68,10 @@ const CONTINUES: u8 = 1;
 const TRACKED: u8 = 1 << 1;
 /// Whether the cell has had a child element yet: its properties count only as the first.
 const STARTED: u8 = 1 << 2;
+/// Whether the cell's own markup holds tracked changes, its blocks aside: of its
+/// properties, its insertion, deletion or change of merge included, or range markers
+/// between its blocks. Unlike [`TRACKED`], it refuses no fill.
+const CHANGED: u8 = 1 << 3;
 
 impl CellMarkup {
     /// What a cell of a row starts with: a tracked change when the row's properties record
@@ -87,6 +91,16 @@ impl CellMarkup {
     /// Whether the cell, or its row, is a tracked change: see [`TRACKED`].
     pub(in crate::document) fn tracked(self) -> bool {
         self.has(TRACKED)
+    }
+
+    /// Whether the cell's own markup holds tracked changes: see [`CHANGED`].
+    pub(in crate::document) fn changed(self) -> bool {
+        self.has(CHANGED)
+    }
+
+    /// Records a tracked change in the cell's own markup.
+    pub(in crate::document) fn change(&mut self) {
+        self.flags |= CHANGED;
     }
 
     /// Whether a child of a row's properties (`w:trPr`), by its local name in the
