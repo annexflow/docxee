@@ -237,7 +237,8 @@ Every kind of edit goes through one editing core
 
 1. Tables: rows, cells, their text and simple properties. Rows have addresses, cells
    their place in the grid, and rows are inserted and deleted; editing cells comes next.
-2. Tracked changes: edits recorded as `w:ins` and `w:del`, accepting and rejecting them.
+2. Tracked changes: edits recorded as `w:ins` and `w:del`, accepting and rejecting them
+   ([ADR 0015](docs/adr/0015-tracked-changes.md)).
 
 ## Safety
 
