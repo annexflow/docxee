@@ -55,6 +55,21 @@ The first release, 0.1.0.
   between blocks too, such as the range markers of a move. `Block::mark_change` gives what
   they record of a paragraph's mark as a `MarkChange`. The text stays what Word shows with
   every change accepted, and a paragraph whose mark is deleted stays a block of its own.
+- `set_tracking` records later edits as tracked changes under a `Tracking`: an author,
+  checked, and an optional date that docxee writes as given, reading no clock; a refused
+  author or date is a `TrackingError` with the code `invalid_tracking`. While tracking,
+  `replace_text` and `Edit::replace_text` wrap the runs of the fragment in a deletion and
+  put the replacement after it, in a new run inside an insertion with the properties of
+  the run where the fragment starts; inside an insertion of the same author the fragment
+  is replaced in place. A fragment inside another author's change, or in a run whose
+  formatting is a tracked change, is refused with `cuts_tracked_change`, one in ruby text
+  with `cuts_ruby`, and every other edit with `tracking_unsupported` rather than applied
+  untracked. A new change takes an id
+  above every `w:id` of the main part and of its headers, footers, notes and comments, and
+  a refused batch leaves later ids as they were. `word_tracks_changes` and
+  `requires_tracked_changes` report what the settings part asks of Word, which docxee
+  never changes; a document whose main part names two settings parts is refused when it
+  opens, with `ambiguous_relationship`.
 - `insert_picture` puts a PNG, JPEG or GIF `Picture` inline after a fragment of text, and
   `replace_picture` swaps the file behind a block's picture by its index, each with its
   media part, relationship and content type; both are also `Edit`s.

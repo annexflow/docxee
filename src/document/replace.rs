@@ -1,4 +1,7 @@
-//! Replacing a fragment of text inside a block.
+//! Replacing a fragment of text inside a block, untracked or, while tracking, as a tracked
+//! change (`tracked.rs`).
+
+mod tracked;
 
 use xot::{NameId, Node};
 
@@ -9,6 +12,7 @@ use super::names::NO_BREAK_HYPHEN;
 use super::paragraph::{Item, ItemKind, ParagraphText, ParagraphTree, Visibility};
 use super::search;
 use crate::{Boundary, EditError};
+use tracked::{Marks, Path};
 
 impl Document {
     /// Replaces the only occurrence of `fragment` in the block at `address` with
@@ -69,20 +73,66 @@ impl Document {
         check_characters(&fragment)?;
         check_characters(&replacement)?;
         let (id, range) = self.locate(address, &fragment)?;
-        self.edit_paragraph(address, id, journal, |tree, text, visibility| {
-            if let Some(boundary) = tree.replace(text, range.clone(), &replacement, visibility) {
-                return Err(EditError::CutsBoundary {
-                    address: address.clone(),
-                    boundary,
-                });
-            }
-            Ok([
+        let cut = |boundary| EditError::CutsBoundary {
+            address: address.clone(),
+            boundary,
+        };
+        let replaced = |text: &ParagraphText| {
+            [
                 &text.text[..range.start],
                 &*replacement,
                 &text.text[range.end..],
             ]
-            .concat())
-        })
+            .concat()
+        };
+        let Some(tracking) = self.tracking.clone() else {
+            return self.edit_paragraph(address, id, journal, |tree, text, visibility| {
+                if let Some(boundary) = tree.replace(text, range.clone(), &replacement, visibility)
+                {
+                    return Err(cut(boundary));
+                }
+                Ok(replaced(text))
+            });
+        };
+        let mut ids = self.new_change_ids()?;
+        let mut tracked = false;
+        self.edit_paragraph(address, id, journal, |tree, text, visibility| {
+            let path = tree
+                .tracked_path(text, &range, visibility, tracking.author())
+                .map_err(cut)?;
+            match path {
+                Path::InPlace(own) => {
+                    if let Some(boundary) =
+                        tree.replace(text, range.clone(), &replacement, visibility)
+                    {
+                        unreachable!(
+                            "the tracked path refuses what a replacement cuts: {boundary:?}"
+                        );
+                    }
+                    tree.remove_emptied(&own);
+                }
+                Path::Tracked => {
+                    let deletion = ids.take()?;
+                    let insertion = if replacement.is_empty() {
+                        None
+                    } else {
+                        Some(ids.take()?)
+                    };
+                    let marks = Marks {
+                        deletion,
+                        insertion,
+                        tracking: &tracking,
+                    };
+                    tree.replace_tracked(text, range.clone(), &replacement, &marks);
+                    tracked = true;
+                }
+            }
+            Ok(replaced(text))
+        })?;
+        if tracked {
+            self.keep_change_ids(ids, journal);
+        }
+        Ok(())
     }
 }
 
@@ -97,12 +147,7 @@ impl ParagraphTree {
         visibility: Visibility<'_>,
     ) -> Option<Boundary> {
         let (start, end) = (range.start, range.end);
-        let touched: Vec<Item> = text
-            .items
-            .iter()
-            .filter(|item| item.range.start < end && item.range.end > start)
-            .cloned()
-            .collect();
+        let touched = text.touched(&range);
         let (Some(first), Some(last)) = (touched.first(), touched.last()) else {
             unreachable!("a non-empty match covers at least one item");
         };
@@ -388,8 +433,8 @@ impl ParagraphTree {
         }
     }
 
-    /// Removes a run that holds nothing but its properties, then any inline wrapper that
-    /// this leaves empty.
+    /// Removes a run, or an insertion, that holds nothing but its properties, then any
+    /// inline wrapper that this leaves empty.
     fn remove_if_empty(&mut self, run: Node) {
         let names = &self.names;
         let wrappers = [

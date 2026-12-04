@@ -119,6 +119,8 @@ pub(crate) struct Scanner<R> {
     leave_pending: bool,
     /// The largest `<n>` of a value `rId<n>` of an attribute that names a relationship.
     relationship_ids: u64,
+    /// The largest number of a `w:id` attribute.
+    word_ids: u64,
 }
 
 impl<R: BufRead> Scanner<R> {
@@ -134,6 +136,7 @@ impl<R: BufRead> Scanner<R> {
             namespaces: Namespaces::default(),
             leave_pending: false,
             relationship_ids: 0,
+            word_ids: 0,
         }
     }
 
@@ -157,6 +160,15 @@ impl<R: BufRead> Scanner<R> {
     /// becomes the target of a reference that names no relationship.
     pub(crate) fn relationship_ids(&self) -> u64 {
         self.relationship_ids
+    }
+
+    /// The largest number that a `w:id` attribute, in either WordprocessingML namespace,
+    /// holds in the elements scanned so far, read as a reader of an integer reads it: white
+    /// space around it, a plus sign and leading zeros allowed; zero when there is none. A
+    /// negative id, or one that is not a number, does not count, and one too large for
+    /// `u64` counts as the largest there is. A new tracked change takes a larger id.
+    pub(crate) fn word_ids(&self) -> u64 {
+        self.word_ids
     }
 
     /// Bytes of input consumed so far: the offset just past the last event.
@@ -190,11 +202,12 @@ impl<R: BufRead> Scanner<R> {
                     self.depth = depth;
                 }
                 declared_from = Some(self.namespaces.enter());
-                let relationship;
-                (space, relationship) = self
+                let numbers;
+                (space, numbers) = self
                     .namespaces
                     .check_element(element, self.max_attributes)?;
-                self.relationship_ids = self.relationship_ids.max(relationship.unwrap_or(0));
+                self.relationship_ids = self.relationship_ids.max(numbers.relationship);
+                self.word_ids = self.word_ids.max(numbers.word_id);
                 self.leave_pending = empty;
             }
             Event::End(_) => {
@@ -351,17 +364,20 @@ impl Namespaces {
     }
 
     /// Takes the element's namespace declarations, then checks every attribute: syntax,
-    /// repetition, prefixes and references. Returns the element's namespace and the
-    /// largest number `<n>` of an attribute that names a relationship `rId<n>`.
+    /// repetition, prefixes and references. Returns the element's namespace and the largest
+    /// numbers its attributes hold: `<n>` of one that names a relationship `rId<n>`, and
+    /// that of a `w:id`.
     fn check_element(
         &mut self,
         element: &BytesStart<'_>,
         max_attributes: usize,
-    ) -> Result<(Space, Option<u64>), XmlError> {
+    ) -> Result<(Space, Numbers), XmlError> {
         let mut keys = Keys::default();
-        // Prefixed attributes whose value reads as `rId<n>`, which are rare: their prefixes
-        // resolve once the element's declarations are in scope.
+        // Prefixed attributes whose value reads as `rId<n>`, and prefixed `id` attributes
+        // whose value is a number, which are rare: their prefixes resolve once the
+        // element's declarations are in scope.
         let mut numbered = Vec::new();
+        let mut ids = Vec::new();
         for attribute in unchecked_attributes(element) {
             let attribute = attribute.map_err(malformed)?;
             let key = attribute.key.into_inner();
@@ -393,6 +409,12 @@ impl Namespaces {
                 {
                     numbered.push((key, number));
                 }
+                if key.len() > 3
+                    && key.ends_with(":id")
+                    && let Some(number) = id_number(&value)
+                {
+                    ids.push((key, number));
+                }
             }
         }
         // Prefixes resolve once the element's own declarations are in scope.
@@ -405,13 +427,18 @@ impl Namespaces {
         if keys.shared_local {
             self.check_expanded_names(&keys)?;
         }
-        let mut relationship = None;
+        let mut numbers = Numbers::default();
         for (key, number) in numbered {
             if self.resolve(key, true)? == Space::OfficeRelationships {
-                relationship = relationship.max(Some(number));
+                numbers.relationship = numbers.relationship.max(number);
             }
         }
-        Ok((space, relationship))
+        for (key, number) in ids {
+            if self.resolve(key, true)?.word_uri().is_some() {
+                numbers.word_id = numbers.word_id.max(number);
+            }
+        }
+        Ok((space, numbers))
     }
 
     /// The namespace of a qualified name. An unprefixed attribute is in no namespace; an
@@ -564,6 +591,24 @@ impl<'a> Keys<'a> {
     }
 }
 
+/// The largest numbers that attributes of one element hold, zero for none; see
+/// [`Scanner::relationship_ids`] and [`Scanner::word_ids`].
+#[derive(Default)]
+struct Numbers {
+    relationship: u64,
+    word_id: u64,
+}
+
+/// The number an id attribute holds when a reader of an integer reads one from `value`:
+/// decimal digits, with white space around them, a plus sign and leading zeros allowed;
+/// `None` for anything else, a negative number included. One too large for `u64` reads as
+/// `u64::MAX`.
+#[inline]
+fn id_number(value: &str) -> Option<u64> {
+    let value = value.trim_ascii();
+    decimal(value.strip_prefix('+').unwrap_or(value).as_bytes())
+}
+
 /// The number `<n>` of a relationship id `rId<n>`, its `rId` compared ignoring ASCII case;
 /// one too large for `u64` reads as `u64::MAX`.
 #[inline]
@@ -572,8 +617,14 @@ fn relationship_number(value: &str) -> Option<u64> {
     if bytes.len() < 4 || !bytes[..3].eq_ignore_ascii_case(b"rid") {
         return None;
     }
-    let digits = &bytes[3..];
-    if !digits.iter().all(u8::is_ascii_digit) {
+    decimal(&bytes[3..])
+}
+
+/// The number that `digits` writes in decimal, `u64::MAX` when it is too large; `None`
+/// when it is empty or holds anything but digits.
+#[inline]
+fn decimal(digits: &[u8]) -> Option<u64> {
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
         return None;
     }
     Some(
@@ -749,6 +800,39 @@ mod tests {
             u64::MAX
         );
         assert_eq!(largest("<a id='rId4'/>"), 0);
+    }
+
+    /// The largest number a `w:id` holds, in either WordprocessingML namespace and under
+    /// any prefix, read as a reader of an integer reads it; an id that is negative or not
+    /// a number, an `id` of another namespace or without a prefix does not count, and a
+    /// number too large for `u64` counts as the largest there is.
+    #[test]
+    fn word_ids_are_read_from_word_id_attributes_only() {
+        let largest = |text: &str| {
+            let mut scanner = Scanner::new(text.as_bytes(), &Limits::default());
+            loop {
+                if matches!(scanner.next().expect("scans").event, Event::Eof) {
+                    return scanner.word_ids();
+                }
+            }
+        };
+        let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        assert_eq!(
+            largest(&format!(
+                "<w:a xmlns:w='{W_TRANSITIONAL}' xmlns:v='{W_TRANSITIONAL}' xmlns:r='{r}' \
+                 w:id='3'><w:b v:id=' +0012 '/><w:b w:id='-40' r:id='50' id='60' w:x='70'/>\
+                 <w:b w:id='8x'/><w:b w:id='&#49;3'/></w:a>"
+            )),
+            13
+        );
+        assert_eq!(largest(&format!("<s:a xmlns:s='{W_STRICT}' s:id='9'/>")), 9);
+        assert_eq!(
+            largest(&format!(
+                "<w:a xmlns:w='{W_TRANSITIONAL}' w:id='99999999999999999999'/>"
+            )),
+            u64::MAX
+        );
+        assert_eq!(largest("<a xmlns:z='urn:z' z:id='4'/>"), 0);
     }
 
     #[test]

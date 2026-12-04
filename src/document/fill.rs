@@ -109,6 +109,7 @@ impl Document {
         text: &str,
         journal: &mut Journal,
     ) -> Result<(), EditError> {
+        self.refuse_while_tracking()?;
         let text = search::line_feeds(text);
         if text.is_empty() {
             return Err(EditError::EmptyText);

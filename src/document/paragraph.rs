@@ -39,6 +39,17 @@ pub(super) struct ParagraphText {
     pub(super) items: Vec<Item>,
 }
 
+impl ParagraphText {
+    /// The items that the bytes `range` of the text touch, in document order.
+    pub(super) fn touched(&self, range: &Range<usize>) -> Vec<Item> {
+        self.items
+            .iter()
+            .filter(|item| item.range.start < range.end && item.range.end > range.start)
+            .cloned()
+            .collect()
+    }
+}
+
 /// One element of a run that contributes to the paragraph text.
 #[derive(Debug, Clone)]
 pub(super) struct Item {

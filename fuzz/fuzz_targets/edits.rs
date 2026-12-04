@@ -1,17 +1,19 @@
 //! Edits of a fixture, one at a time through their own methods or several as a batch, each
 //! naming a block of the outline, often an empty one, and, mostly, a fragment cut from that
-//! block's text.
+//! block's text, with tracking turned on and off between them.
 //!
 //! After an edit or batch that applies, the revision moves by one, and the saved document
 //! opens again and reads as the edited one: the same outline, block texts, styles and
 //! text. After one that is refused, the revision stays, the document reads as before, and
-//! it saves to the same bytes as before.
+//! it saves to the same bytes as before. While tracking, an edit made alone that is not a
+//! replacement is refused as one tracking cannot record.
 
 #![no_main]
 
 use arbitrary::Arbitrary;
 use docxee::{
     Address, BlockKind, Document, Edit, EditError, Format, ParagraphStyle, Picture, Position,
+    Tracking,
 };
 use docxee_fuzz::{CONTRACT_RU, PNG, REPORT_EN, Reading, Session, limits, word_like};
 use libfuzzer_sys::fuzz_target;
@@ -53,6 +55,8 @@ enum Step {
     /// Edits applied as one batch, planned on the current revision or on a later one that
     /// does not exist.
     Batch { actions: Vec<Action>, stale: bool },
+    /// Tracking turned on under an author, when it is one, or off.
+    Track(Option<String>),
 }
 
 /// The block an action names.
@@ -527,7 +531,16 @@ fuzz_target!(|input: Input| {
                 let expected = Expected::of(&[&edit], reading);
                 session.edit(
                     true,
-                    |document| report(apply_alone(document, edit)),
+                    |document| {
+                        let untracked = document.tracking().is_some()
+                            && !matches!(edit, Edit::ReplaceText { .. });
+                        let result = apply_alone(document, edit);
+                        assert!(
+                            !untracked || matches!(result, Err(EditError::TrackingUnsupported)),
+                            "while tracking, an edit other than a replacement is refused"
+                        );
+                        report(result)
+                    },
                     |before, after| expected.check(before, after),
                 );
             }
@@ -551,6 +564,16 @@ fuzz_target!(|input: Input| {
                     },
                     |before, after| expected.check(before, after),
                 );
+            }
+            Step::Track(author) => {
+                let tracking = match author {
+                    Some(author) => match Tracking::new(author.as_str()) {
+                        Ok(tracking) => Some(tracking),
+                        Err(_) => continue,
+                    },
+                    None => None,
+                };
+                session.set_tracking(tracking);
             }
         }
     }

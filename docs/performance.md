@@ -76,7 +76,10 @@ tracked changes of every paragraph ([ADR 0015](adr/0015-tracked-changes.md)), me
 same way on 2026-12-04 in two rounds of nine runs, added 1.5 ms and 0.4 ms to the 106 ms
 of opening the 50,000-paragraph document, and nothing to its memory or to extraction. Each
 reader looks up the local name of an element once, for drawing ids and changes alike;
-with a second lookup, the flags had cost 4 ms.
+with a second lookup, the flags had cost 4 ms. Recording the largest `w:id` while
+indexing, where the ids of new tracked changes go on from, measured the same way on the
+same day, added 1.9 ms and 1.5 ms to opening, 1 ms to the pass of extraction, and nothing
+to memory: the reader now looks at the name of every attribute it checks.
 
 Opening reads about 380 MiB of XML per second. On the 50,000-paragraph document the
 time splits roughly into:

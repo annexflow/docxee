@@ -75,6 +75,7 @@ impl Document {
         bytes: Cow<'_, [u8]>,
         journal: &mut Journal,
     ) -> Result<(), EditError> {
+        self.refuse_while_tracking()?;
         let header = Header::read(&bytes)?;
         let located = self.locate_picture(address, index)?;
         let refused = |message: &str| EditError::UnreplaceablePicture {

@@ -131,6 +131,7 @@ impl Document {
                 Overwritten::Inserted(inserted) => self.uninsert(inserted),
                 Overwritten::RowInserted(inserted) => self.uninsert_row(inserted),
                 Overwritten::RowDeleted(deleted) => self.restore_row(deleted),
+                Overwritten::ChangeIds(next) => self.restore_change_ids(next),
             }
         }
     }
@@ -224,6 +225,9 @@ pub(super) enum Overwritten {
     RowInserted(RowInsertion),
     /// A table row of the main part, deleted.
     RowDeleted(RowDeletion),
+    /// The id that the next tracked change was to take, if a tracked edit had taken one,
+    /// before an edit took ids.
+    ChangeIds(Option<u64>),
 }
 
 impl Overwritten {

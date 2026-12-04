@@ -29,6 +29,7 @@ impl Document {
         position: Position,
         journal: &mut Journal,
     ) -> Result<Address, EditError> {
+        self.refuse_while_tracking()?;
         let Some((table, template)) = self.row_of(address) else {
             return Err(if self.has_block(address) {
                 EditError::NotARow {

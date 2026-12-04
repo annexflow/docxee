@@ -268,6 +268,7 @@ impl Document {
         format: Format,
         journal: &mut Journal,
     ) -> Result<(), EditError> {
+        self.refuse_while_tracking()?;
         let fragment = search::line_feeds(fragment);
         if fragment.is_empty() {
             return Err(EditError::EmptyFragment);
@@ -306,66 +307,17 @@ impl ParagraphTree {
         format: Format,
         visibility: Visibility<'_>,
     ) -> Result<(), Boundary> {
-        let (start, end) = (range.start, range.end);
-        let touched: Vec<Item> = text
-            .items
-            .iter()
-            .filter(|item| item.range.start < end && item.range.end > start)
-            .cloned()
-            .collect();
-        let (Some(first), Some(last)) = (touched.first().cloned(), touched.last().cloned()) else {
-            unreachable!("a non-empty match covers at least one item");
-        };
+        let touched = text.touched(&range);
         let w = self.xot.namespace_for_name(self.names.r_pr);
         let order: Vec<NameId> = RUN_PROPERTIES
             .iter()
             .map(|local| self.xot.add_name_ns(local, w))
             .collect();
-        // A run's items are its children, so they follow one another.
-        let mut runs: Vec<Node> = touched
-            .iter()
-            .filter_map(|item| self.xot.parent(item.node))
-            .collect();
-        runs.dedup();
-        if let Some(boundary) = self.format_boundary(&touched, &runs, &order, visibility) {
+        let runs = self.runs_of(&touched);
+        if let Some(boundary) = self.format_boundary(&touched, &runs, visibility) {
             return Err(boundary);
         }
-
-        // Items are whole characters, so a fragment starts or ends inside `w:t` items only.
-        // Splitting one writes its text anew, which would drop anything else it holds.
-        let split = [
-            (start > first.range.start, &first),
-            (end < last.range.end, &last),
-        ];
-        if split
-            .iter()
-            .any(|&(splits, item)| splits && !self.holds_only_text(item.node))
-        {
-            return Err(Boundary::InlineContent);
-        }
-        if end < last.range.end {
-            let kept = &text.text[last.range.start..end];
-            self.split_text(
-                last.node,
-                kept,
-                &text.text[end..last.range.end],
-                Side::After,
-            );
-        }
-        if start > first.range.start {
-            let kept = &text.text[start..first.range.end.min(end)];
-            self.split_text(
-                first.node,
-                kept,
-                &text.text[first.range.start..start],
-                Side::Before,
-            );
-        }
-        let (Some(&first_run), Some(&last_run)) = (runs.first(), runs.last()) else {
-            unreachable!("every item sits in a run");
-        };
-        self.split_run(last_run, last.node, Side::After);
-        self.split_run(first_run, first.node, Side::Before);
+        self.split_at_fragment(text, range, &touched, &runs)?;
         let settings: Vec<(NameId, Setting)> = format
             .settings()
             .into_iter()
@@ -379,8 +331,7 @@ impl ParagraphTree {
 
     /// The first boundary that formatting the `touched` items, in `runs`, would cut:
     /// alternate content or a wrapper edge at the ends, then what lies between them, then
-    /// a tracked formatting change on a run. `order` holds the run properties in schema
-    /// order, `w:rPrChange` last.
+    /// a tracked formatting change on a run.
     ///
     /// See [`Document::format_text`] for what is refused and why. Between the ends this
     /// allows runs and their text, proofing and layout marks, bookmarks, comment ranges and
@@ -390,7 +341,6 @@ impl ParagraphTree {
         &self,
         touched: &[Item],
         runs: &[Node],
-        order: &[NameId],
         visibility: Visibility<'_>,
     ) -> Option<Boundary> {
         let (Some(first), Some(last)) = (touched.first(), touched.last()) else {
@@ -456,18 +406,85 @@ impl ParagraphTree {
         if between.is_some() {
             return between;
         }
-        let tracked = *order
-            .last()
-            .expect("the schema order ends with w:rPrChange");
         runs.iter()
-            .any(|&run| {
-                self.run_properties(run).is_some_and(|properties| {
-                    self.xot
-                        .children(properties)
-                        .any(|child| self.name(child) == Some(tracked))
-                })
-            })
+            .any(|&run| self.has_formatting_change(run))
             .then_some(Boundary::TrackedChange)
+    }
+
+    /// The runs that hold the `touched` items, in document order, each once.
+    pub(super) fn runs_of(&self, touched: &[Item]) -> Vec<Node> {
+        // A run's items are its children, so they follow one another.
+        let mut runs: Vec<Node> = touched
+            .iter()
+            .filter_map(|item| self.xot.parent(item.node))
+            .collect();
+        runs.dedup();
+        runs
+    }
+
+    /// Whether the formatting of `run` is a tracked change: its properties hold a
+    /// `w:rPrChange`.
+    pub(super) fn has_formatting_change(&self, run: Node) -> bool {
+        self.run_properties(run).is_some_and(|properties| {
+            self.xot
+                .children(properties)
+                .any(|child| self.name(child) == Some(self.names.r_pr_change))
+        })
+    }
+
+    /// Splits the `runs` that hold the `touched` items of a fragment over the bytes
+    /// `range` of `text` where the fragment starts or ends inside them, so that they hold
+    /// the fragment and nothing before or after it: what lies outside goes into new runs
+    /// on either side, with the run's attributes and a copy of its properties. Refused,
+    /// changing nothing, when the fragment starts or ends inside a `w:t` that holds
+    /// anything but text, which splitting it would drop.
+    pub(super) fn split_at_fragment(
+        &mut self,
+        text: &ParagraphText,
+        range: Range<usize>,
+        touched: &[Item],
+        runs: &[Node],
+    ) -> Result<(), Boundary> {
+        let (start, end) = (range.start, range.end);
+        let (Some(first), Some(last)) = (touched.first(), touched.last()) else {
+            unreachable!("a non-empty match covers at least one item");
+        };
+        // Items are whole characters, so a fragment starts or ends inside `w:t` items only.
+        // Splitting one writes its text anew, which would drop anything else it holds.
+        let split = [
+            (start > first.range.start, first),
+            (end < last.range.end, last),
+        ];
+        if split
+            .iter()
+            .any(|&(splits, item)| splits && !self.holds_only_text(item.node))
+        {
+            return Err(Boundary::InlineContent);
+        }
+        if end < last.range.end {
+            let kept = &text.text[last.range.start..end];
+            self.split_text(
+                last.node,
+                kept,
+                &text.text[end..last.range.end],
+                Side::After,
+            );
+        }
+        if start > first.range.start {
+            let kept = &text.text[start..first.range.end.min(end)];
+            self.split_text(
+                first.node,
+                kept,
+                &text.text[first.range.start..start],
+                Side::Before,
+            );
+        }
+        let (Some(&first_run), Some(&last_run)) = (runs.first(), runs.last()) else {
+            unreachable!("every item sits in a run");
+        };
+        self.split_run(last_run, last.node, Side::After);
+        self.split_run(first_run, first.node, Side::Before);
+        Ok(())
     }
 
     /// The boundary that formatting across the element `node`, or the edge of one, would
@@ -551,7 +568,7 @@ impl ParagraphTree {
     }
 
     /// The properties of a run: a `w:rPr` that is its first child element.
-    fn run_properties(&self, run: Node) -> Option<Node> {
+    pub(super) fn run_properties(&self, run: Node) -> Option<Node> {
         self.xot
             .children(run)
             .find(|&child| self.xot.is_element(child))
@@ -589,7 +606,7 @@ impl ParagraphTree {
         if !moved.iter().any(|&child| self.xot.is_element(child)) {
             return;
         }
-        let copy = self.empty_copy(run, properties);
+        let copy = self.empty_copy(run, properties, true);
         match side {
             Side::Before => self.xot.insert_before(run, copy),
             Side::After => self.xot.insert_after(run, copy),
@@ -603,19 +620,27 @@ impl ParagraphTree {
         }
     }
 
-    /// A new run with the attributes and namespace declarations of `run` and a copy of its
-    /// `properties`.
-    fn empty_copy(&mut self, run: Node, properties: Option<Node>) -> Node {
+    /// A new run with the namespace declarations of `run`, its attributes when
+    /// `attributes` holds, and a copy of its `properties`.
+    pub(super) fn empty_copy(
+        &mut self,
+        run: Node,
+        properties: Option<Node>,
+        attributes: bool,
+    ) -> Node {
         let xot = &mut self.xot;
         let copy = xot.new_element(self.names.r);
         for (prefix, namespace) in xot.namespace_declarations(run) {
             xot.namespaces_mut(copy).insert(prefix, namespace);
         }
-        let attributes: Vec<(NameId, String)> = xot
-            .attributes(run)
-            .iter()
-            .map(|(name, value)| (name, value.clone()))
-            .collect();
+        let attributes: Vec<(NameId, String)> = if attributes {
+            xot.attributes(run)
+                .iter()
+                .map(|(name, value)| (name, value.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
         for (name, value) in attributes {
             xot.set_attribute(copy, name, value);
         }

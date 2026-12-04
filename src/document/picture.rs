@@ -215,6 +215,7 @@ impl Document {
         picture: &Picture,
         journal: &mut Journal,
     ) -> Result<(), EditError> {
+        self.refuse_while_tracking()?;
         let header = Header::read(&picture.bytes)?;
         let extent = header.extent(picture.width)?;
         check_characters(&picture.description, true)?;

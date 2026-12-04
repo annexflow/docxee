@@ -13,6 +13,9 @@ const STRICT_OFFICE_DOCUMENT: &str =
     "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument";
 const STYLES: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles";
 const STRICT_STYLES: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships/styles";
+const SETTINGS: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings";
+const STRICT_SETTINGS: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships/settings";
 /// The text of `word/document.xml` with its styles: the hidden paragraph is an empty line.
 const SHOWN: &str = "\nshown";
 
@@ -84,8 +87,8 @@ fn relationship_types_are_compared_whole() {
     assert_eq!(document.text(), SHOWN);
 }
 
-/// A package has one main document and a main part one styles part; with two, readers
-/// could each pick a different one.
+/// A package has one main document and a main part one styles part and one settings part;
+/// with two, readers could each pick a different one.
 #[test]
 fn a_second_relationship_of_a_unique_kind_is_refused() {
     let _alone = alone();
@@ -109,6 +112,18 @@ fn a_second_relationship_of_a_unique_kind_is_refused() {
             ),
             "word/_rels/document.xml.rels",
             "styles",
+        ),
+        (
+            package(
+                &[(OFFICE_DOCUMENT, "word/document.xml")],
+                &[
+                    (STYLES, "styles.xml"),
+                    (SETTINGS, "plain.xml"),
+                    (STRICT_SETTINGS, "decoy.xml"),
+                ],
+            ),
+            "word/_rels/document.xml.rels",
+            "settings",
         ),
     ];
     for (bytes, expected_part, expected_kind) in cases {

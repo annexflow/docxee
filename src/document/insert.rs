@@ -95,6 +95,7 @@ impl Document {
         markdown: &str,
         journal: &mut Journal,
     ) -> Result<Vec<Address>, EditError> {
+        self.refuse_while_tracking()?;
         markdown::check(markdown, &self.limits).map_err(|refusal| match refusal {
             Refusal::TooLarge { size, limit } => EditError::MarkdownTooLarge { size, limit },
             Refusal::TablesTooSparse { cells, limit } => {

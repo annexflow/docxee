@@ -7,7 +7,9 @@ use std::cell::OnceCell;
 use std::io::{Cursor, Write};
 use std::sync::OnceLock;
 
-use docxee::{Address, BlockKind, Document, Edit, Format, Limits, ParagraphStyle, Position};
+use docxee::{
+    Address, BlockKind, Document, Edit, Format, Limits, ParagraphStyle, Position, Tracking,
+};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -263,6 +265,17 @@ impl Session {
     /// What the document reads as now.
     pub fn reading(&self) -> &Reading {
         &self.reading
+    }
+
+    /// Turns tracking on or off, which keeps the revision.
+    pub fn set_tracking(&mut self, tracking: Option<Tracking>) {
+        let base = self.document.revision();
+        self.document.set_tracking(tracking);
+        assert_eq!(
+            self.document.revision(),
+            base,
+            "tracking keeps the revision"
+        );
     }
 
     /// Makes an edit with `edit`, which returns whether it applied, and checks the
