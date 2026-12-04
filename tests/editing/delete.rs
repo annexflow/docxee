@@ -339,6 +339,95 @@ fn comments_moves_and_section_breaks_keep_their_blocks() {
     }
 }
 
+/// Accepting the deletion of a paragraph's mark, or the move the mark is the source of,
+/// joins the paragraph to the block after it: that block keeps its place. The paragraph
+/// before a block is found in reading order, in and out of content controls, but not past
+/// a table or out of a cell, and its mark is read as edits left it. A mark inserted or
+/// moved here joins nothing once accepted.
+#[test]
+fn the_block_after_a_mark_deleted_or_moved_away_keeps_its_place() {
+    let mark = |change: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:rPr><w:{change} w:id="1" w:author="A"/></w:rPr></w:pPr>{}</w:p>"#,
+            run("joined")
+        )
+    };
+    let deleted = mark("del");
+    let paragraph = |text: &str| format!("<w:p>{}</w:p>", run(text));
+    let control = |blocks: &str| format!("<w:sdt><w:sdtContent>{blocks}</w:sdtContent></w:sdt>");
+    let table = |blocks: &str| format!("<w:tbl><w:tr><w:tc>{blocks}</w:tc></w:tr></w:tbl>");
+    let (next, last) = (paragraph("next"), paragraph("last"));
+    for (body, refused, deleted_alone) in [
+        (
+            format!("{deleted}{next}{last}"),
+            &["p2"][..],
+            &["p1", "p3"][..],
+        ),
+        (
+            format!("{}{next}{last}", mark("moveFrom")),
+            &["p2"],
+            &["p3"],
+        ),
+        (format!("{}{next}{last}", mark("ins")), &[], &["p2"]),
+        (format!("{}{next}{last}", mark("moveTo")), &[], &["p2"]),
+        // Out of a content control, and into one.
+        (
+            format!("{}{next}{last}", control(&deleted)),
+            &["p1"],
+            &["sdt1", "p2"],
+        ),
+        (
+            format!("{deleted}{}{last}", control(&format!("{next}{next}"))),
+            &["sdt1", "sdt1.p1"],
+            &["sdt1.p2"],
+        ),
+        // A table comes in between, and a cell starts anew.
+        (
+            format!("{deleted}{}{next}{last}", table(&format!("{next}{next}"))),
+            &["t1"],
+            &["t1.r1.c1.p1", "p2"],
+        ),
+        (
+            format!("{}{next}{last}", table(&format!("{deleted}{next}{next}"))),
+            &["t1.r1.c1.p2"],
+            &["t1.r1.c1.p1", "t1.r1.c1.p3", "p1"],
+        ),
+    ] {
+        for address in refused {
+            let mut document = open(&body);
+            let error = document.delete_block(&parse(address)).expect_err(address);
+            assert_eq!(error.code(), "cuts_tracked_change", "{address} of {body}");
+            assert_eq!(error.address(), Some(&parse(address)));
+            assert!(!document.is_edited());
+        }
+        for address in deleted_alone {
+            let mut document = open(&body);
+            document
+                .delete_block(&parse(address))
+                .unwrap_or_else(|error| panic!("{address} of {body}: {error}"));
+        }
+    }
+
+    // The mark is read from the paragraph as an edit left it, and refuses a batch whole.
+    let mut document = open(&format!("{deleted}{next}{last}"));
+    document
+        .replace_text(&parse("p1"), "joined", "still joined")
+        .expect("replaces");
+    let error = document.delete_block(&parse("p2")).expect_err("refused");
+    assert_eq!(error.code(), "cuts_tracked_change");
+    let error = document
+        .apply(
+            document.revision(),
+            &[
+                Edit::delete_block(parse("p3")),
+                Edit::delete_block(parse("p2")),
+            ],
+        )
+        .expect_err("refused");
+    assert_eq!(error.code(), "cuts_tracked_change");
+    assert_eq!(document.text(), "still joined\nnext\nlast");
+}
+
 /// A container keeps a block, and the body and a cell end with a paragraph, as Word
 /// writes them; a content control may end with a table unless it ends the body or a cell.
 /// Only deleting a container's last block changes what the container ends with.

@@ -170,9 +170,11 @@ text. See [docs/performance.md](docs/performance.md).
 - **Delete blocks whole.** `delete_block` takes out a paragraph, a table, a table row or a
   block-level content control with everything inside it, and saving leaves its bytes out
   of the main part. It is refused when the block holds one end of a bookmark, a
-  permission range or a field, a comment, a tracked move or a section break, and when it
+  permission range or a field, a comment, a tracked move or a section break, when it
   would leave the body, a cell or a content control empty, or the body or a cell ending
-  with a table. A block that lies wholly inside a range may go. See
+  with a table, and when it comes right after a paragraph whose mark is a tracked
+  deletion or the source of a move, which accepting the change would join to another
+  block. A block that lies wholly inside a range may go. See
   [ADR 0006](docs/adr/0006-blocks-deleted-whole.md).
 - **Insert and delete table rows.** `insert_row` adds a row before or after a row, as Word's
   "Insert row" does: a copy of that row's and its cells' properties with one empty paragraph
@@ -206,9 +208,11 @@ text. See [docs/performance.md](docs/performance.md).
   and the bar of a quote are written on the text, and a table spans the width of what
   holds it. The blocks are numbered with the others of their container, and the call
   returns their addresses. An empty paragraph keeps a new table from touching another
-  table or ending the body or a cell. The insertion is refused inside a complex field
-  and where the document's styles would hide the new text. Saving writes the blocks at
-  their place and every other byte as it was. See
+  table or ending the body or a cell. The insertion is refused inside a complex field,
+  right after a paragraph whose mark is a tracked deletion or the source of a move, which
+  accepting the change would join to the new blocks, and where the document's styles
+  would hide the new text. Saving writes the blocks at their place and every other byte
+  as it was. See
   [ADR 0007](docs/adr/0007-blocks-inserted-from-markdown.md).
 - **Apply batches against a revision.** `apply(revision, edits)` applies all edits or none,
   and refuses a batch planned against an older revision of the document, so addresses
