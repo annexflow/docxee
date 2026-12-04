@@ -516,13 +516,16 @@ fn note_change(
         .rev()
         .map(|frame| frame.completes)
         .find(|&completes| completes != Completes::Nothing);
-    match (owner, partials.last_mut()) {
-        (Some(Completes::Table), Some(Partial::Table(table))) => table.changes = true,
-        (Some(Completes::Row), Some(Partial::Row(row))) => row.changes = true,
-        (Some(Completes::Cell), _) if let Some(table) = tables.last_mut() => table.cell.change(),
-        (Some(Completes::ContentControl), _) if let Some(control) = controls.last_mut() => {
-            *control = true;
-        }
+    match (
+        owner,
+        partials.last_mut(),
+        tables.last_mut(),
+        controls.last_mut(),
+    ) {
+        (Some(Completes::Table), Some(Partial::Table(table)), _, _) => table.changes = true,
+        (Some(Completes::Row), Some(Partial::Row(row)), _, _) => row.changes = true,
+        (Some(Completes::Cell), _, Some(table), _) => table.cell.change(),
+        (Some(Completes::ContentControl), _, _, Some(control)) => *control = true,
         _ => return false,
     }
     true
