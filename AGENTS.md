@@ -1,10 +1,10 @@
 # Working on docxee
 
 docxee is a public Rust library for lossless editing of DOCX files: an edit changes what it
-touches and nothing else. It is licensed `MIT OR Apache-2.0` and meant for crates.io, where
-it is not published yet; publishing a release is the owner's decision, never part of a
-change. Its first consumer is a backend where an AI agent edits documents users upload;
-nothing about that application (storage, versions, plans, agent tools) belongs here.
+touches and nothing else. It is licensed `MIT OR Apache-2.0` and published on crates.io from
+0.1.0; publishing a release is the owner's decision, never part of a change. Its first
+consumer is a backend where an AI agent edits documents users upload; nothing about that
+application (storage, versions, plans, agent tools) belongs here.
 
 `CLAUDE.md` is a symlink to this file and `.claude/` a symlink to `.agents/`. Everything in
 the repository — code, comments, documentation, commit messages — is in English.
@@ -322,6 +322,9 @@ Load the skill before the matching action:
   message is complete on its own: an error that wraps another includes its message and
   returns no `source()`, so a reporter that walks the chain prints each message once.
 - A change that users see adds a line under "Unreleased" in `CHANGELOG.md`.
+- A release is a pull request that moves the "Unreleased" lines under a heading with the
+  version and the date, and bumps `version` in `Cargo.toml` when it changes. After the
+  merge the owner tags the merge commit `v<version>` and runs `cargo publish`.
 - Before adding or updating a dependency, check the current version on crates.io rather than
   relying on memory. `zip` stays `default-features = false` with the deflate codec only.
 - Unsafe code is forbidden (`[lints.rust] unsafe_code = "forbid"`).
