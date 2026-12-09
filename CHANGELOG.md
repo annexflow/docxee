@@ -6,7 +6,9 @@ What each release of docxee changes for its users. The format follows
 
 ## Unreleased
 
-The first release, 0.1.0.
+## 0.1.0 - 2026-12-09
+
+The first release.
 
 ### Added
 
