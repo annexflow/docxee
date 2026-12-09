@@ -17,7 +17,7 @@ use quick_xml::events::Event;
 use self::lines::Lines;
 use super::grid::Property;
 use super::index::{
-    Completes, Context, IndexError, Name, ParagraphReader, Role, classify, outside_root,
+    Completes, Context, IndexError, Name, ParagraphReader, Role, classify, foreign, outside_root,
 };
 use super::names::{FieldStates, OpenFields};
 use super::styles::Hiding;
@@ -376,7 +376,7 @@ impl<'a, R: BufRead> Pass<'a, R> {
         }
         if !word {
             return self.push(
-                Context::Other,
+                foreign(context),
                 Completes::Nothing,
                 Properties::None,
                 opened.empty,
@@ -414,7 +414,7 @@ impl<'a, R: BufRead> Pass<'a, R> {
             Name::TblGrid if completes == Completes::Table => Properties::Grid,
             _ => Properties::None,
         };
-        let (context, completes) = classify(context, opened.name, self.body_read);
+        let (context, completes) = classify(context, opened.name, self.body_read)?;
         self.push(context, completes, properties, opened.empty)
     }
 

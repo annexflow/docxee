@@ -399,6 +399,10 @@ fn index_failure(archive: Archive<'_>, main: &str, error: IndexError) -> OpenErr
             size: archive.declared_size(main).unwrap_or(read),
             limit: read,
         },
+        IndexError::BlockInsideChange { element } => OpenError::BlockInsideChange {
+            name: main.to_owned(),
+            element: format!("w:{element}"),
+        },
     }
 }
 

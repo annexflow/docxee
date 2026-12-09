@@ -385,6 +385,11 @@ pub(super) enum IndexError {
     TooManyStyleIds {
         read: u64,
     },
+    /// A paragraph, table, content control, row or cell, named by its local name, lies
+    /// inside a tracked change between blocks, rows or cells (see [`Context::Change`]).
+    BlockInsideChange {
+        element: &'static str,
+    },
 }
 
 impl From<ScanError> for IndexError {
@@ -465,6 +470,11 @@ pub(super) enum Context {
     CellProperties,
     /// A content control; its `w:sdtContent` holds what the given context holds.
     ContentControl(Holds),
+    /// A tracked change between blocks, rows or cells (`w:ins`, `w:del`, `w:moveFrom`,
+    /// `w:moveTo`) and everything inside it. The schema lets it hold runs only, but Word
+    /// shows a paragraph inside a `w:ins` of the body as inserted, and docxee would leave
+    /// it out: a block, row or cell here refuses the part.
+    Change,
     Other,
 }
 
@@ -557,6 +567,8 @@ pub(super) enum Name {
     Sdt,
     SdtContent,
     CustomXml,
+    /// `w:ins`, `w:del`, `w:moveFrom` or `w:moveTo`.
+    Change,
     Other,
 }
 
@@ -583,6 +595,7 @@ impl Name {
             "sdt" => Self::Sdt,
             "sdtContent" => Self::SdtContent,
             "customXml" => Self::CustomXml,
+            "ins" | "del" | "moveFrom" | "moveTo" => Self::Change,
             _ => Self::Other,
         }
     }
@@ -847,7 +860,7 @@ impl<R: BufRead> Builder<'_, R> {
             self.grid().set(property);
         }
         let (context, completes) = if !word {
-            (Context::Other, Completes::Nothing)
+            (foreign(parent_context), Completes::Nothing)
         } else if opened.name == Name::TrPr
             && parent_completes == Completes::Row
             && self.grid().reads_row_properties()
@@ -859,9 +872,9 @@ impl<R: BufRead> Builder<'_, R> {
         } {
             (Context::CellProperties, Completes::Nothing)
         } else {
-            classify(parent_context, opened.name, self.body.is_some())
+            classify(parent_context, opened.name, self.body.is_some())?
         };
-        let scope = if context == Context::Other {
+        let scope = if matches!(context, Context::Other | Context::Change) {
             parent_scope
         } else {
             self.scope_with(opened.declared.as_deref(), parent_scope)
@@ -1357,9 +1370,26 @@ pub(super) fn outside_root() -> IndexError {
     })
 }
 
-/// The context of a WordprocessingML element and what closing it completes.
-pub(super) fn classify(parent: Context, name: Name, has_body: bool) -> (Context, Completes) {
-    match (parent, name) {
+/// The context of a WordprocessingML element and what closing it completes. A block, row
+/// or cell inside a tracked change between them is refused: Word shows it, and docxee
+/// would leave it out.
+pub(super) fn classify(
+    parent: Context,
+    name: Name,
+    has_body: bool,
+) -> Result<(Context, Completes), IndexError> {
+    let element = match name {
+        Name::P => "p",
+        Name::Tbl => "tbl",
+        Name::Sdt => "sdt",
+        Name::Tr => "tr",
+        Name::Tc => "tc",
+        _ => "",
+    };
+    if parent == Context::Change && !element.is_empty() {
+        return Err(IndexError::BlockInsideChange { element });
+    }
+    Ok(match (parent, name) {
         (Context::Document, Name::Body) if !has_body => (Context::Container, Completes::Body),
         (Context::Container, Name::Tbl) => (Context::Table, Completes::Table),
         (Context::Container, Name::Sdt) => (
@@ -1382,7 +1412,20 @@ pub(super) fn classify(parent: Context, name: Name, has_body: bool) -> (Context,
             },
             Completes::Nothing,
         ),
+        (Context::Container | Context::Table | Context::Row, Name::Change)
+        | (Context::Change, _) => (Context::Change, Completes::Nothing),
         _ => (Context::Other, Completes::Nothing),
+    })
+}
+
+/// The context of an element outside the document's WordprocessingML namespace: inside a
+/// tracked change between blocks it stays there, so that a block deeper down is refused
+/// as [`classify`] refuses one.
+pub(super) fn foreign(parent: Context) -> Context {
+    if parent == Context::Change {
+        Context::Change
+    } else {
+        Context::Other
     }
 }
 
@@ -1590,7 +1633,10 @@ mod tests {
         for (body, owners) in [
             (format!("{paragraph}{paragraph}"), ""),
             (format!("{marker}{paragraph}"), "part"),
-            (format!("<w:ins>{paragraph}</w:ins>{paragraph}"), "part"),
+            (
+                format!("<w:ins><w:r><w:t>a</w:t></w:r></w:ins>{paragraph}"),
+                "part",
+            ),
             (
                 format!("<w:customXml>{marker}{paragraph}</w:customXml>{paragraph}"),
                 "part",

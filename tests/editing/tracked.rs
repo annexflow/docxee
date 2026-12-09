@@ -243,26 +243,6 @@ fn changes_around_blocks_count_for_the_document() {
     assert!(!document.has_tracked_changes());
 }
 
-/// A paragraph inside a body-level insertion, which the schema does not allow, is still
-/// left out of the outline, and the document reports the insertion. Whether Word opens
-/// such a file is question 7 of `docs/tracked-changes.md`.
-#[test]
-fn a_paragraph_inside_a_body_level_insertion_is_left_out_and_reported() {
-    let document = open(&format!(
-        r#"<w:p>{}</w:p><w:ins w:id="1" w:author="A"><w:p>{}</w:p></w:ins><w:p/>"#,
-        run("kept"),
-        run("inserted")
-    ));
-    assert!(document.has_tracked_changes());
-    assert!(tracked(&document).is_empty());
-    let addresses: Vec<String> = document
-        .blocks()
-        .map(|block| block.address().to_string())
-        .collect();
-    assert_eq!(addresses, ["p1", "p2"]);
-    assert!(!document.text().contains("inserted"));
-}
-
 /// A refused batch leaves the changes as they were, and deleting the paragraphs that hold
 /// them leaves a document without any, as it reads again once saved.
 #[test]
