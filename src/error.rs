@@ -111,6 +111,20 @@ pub enum OpenError {
         /// Name of the main part.
         name: String,
     },
+    /// The main part holds a paragraph, table, content control, row or cell inside a
+    /// tracked change between blocks, rows or cells (`w:ins`, `w:del`, `w:moveFrom` or
+    /// `w:moveTo`). The schema lets such a change hold runs only; Word shows a paragraph
+    /// inside one, and docxee would leave it out of the text and the outline.
+    #[error(
+        "part {name} holds a {element} inside a tracked change between blocks, which Word shows and docxee would leave out"
+    )]
+    #[non_exhaustive]
+    BlockInsideChange {
+        /// Name of the main part.
+        name: String,
+        /// The element inside the change, such as `w:p`.
+        element: String,
+    },
     /// A Markdown text to write a new document from is longer than
     /// [`Limits::max_markdown_bytes`](crate::Limits::max_markdown_bytes). It is refused
     /// before it is parsed.
@@ -696,6 +710,7 @@ impl OpenError {
             Self::NoMainDocument => "no_main_document",
             Self::AmbiguousRelationship { .. } => "ambiguous_relationship",
             Self::NotWordDocument { .. } => "not_word_document",
+            Self::BlockInsideChange { .. } => "block_inside_change",
             Self::MarkdownTooLarge { .. } => "markdown_too_large",
             Self::MarkdownTablesTooSparse { .. } => "markdown_tables_too_sparse",
             Self::Xml { error, .. } => error.code(),
@@ -983,6 +998,10 @@ mod tests {
             OpenError::NotWordDocument {
                 name: String::new(),
             },
+            OpenError::BlockInsideChange {
+                name: String::new(),
+                element: String::new(),
+            },
             OpenError::MarkdownTooLarge { size: 0, limit: 0 },
             OpenError::MarkdownTablesTooSparse { cells: 0, limit: 0 },
         ];
@@ -1000,6 +1019,7 @@ mod tests {
                 | OpenError::NoMainDocument
                 | OpenError::AmbiguousRelationship { .. }
                 | OpenError::NotWordDocument { .. }
+                | OpenError::BlockInsideChange { .. }
                 | OpenError::MarkdownTooLarge { .. }
                 | OpenError::MarkdownTablesTooSparse { .. }
                 // Its codes are those of `XmlError`, listed on their own.
@@ -1254,6 +1274,7 @@ mod tests {
                 "no_main_document",
                 "ambiguous_relationship",
                 "not_word_document",
+                "block_inside_change",
                 "markdown_too_large",
                 "markdown_tables_too_sparse",
                 "xml_not_utf8",

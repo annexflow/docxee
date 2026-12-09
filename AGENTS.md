@@ -136,8 +136,9 @@ Load the skill before the matching action:
 10. **What docxee reads is what Word reads, or the package is refused.** Where two readers
     could disagree — a name repeated in the archive, records past the declared count, two
     relationships of a kind there is one of, a target that names no part, a declared
-    encoding other than UTF-8, a second byte order mark, text outside the root — docxee
-    refuses instead of picking one reading. Relationship types are compared whole. The
+    encoding other than UTF-8, a second byte order mark, text outside the root, a block
+    inside a tracked change between blocks — docxee refuses instead of picking one
+    reading. Relationship types are compared whole. The
     cases live in `tests/hostile`; a check that accepts one of them again lets a document
     show the person one thing and the program another.
 11. **An edit changes the text it names and nothing else.** Content between a fragment's

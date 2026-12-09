@@ -636,6 +636,9 @@ fn index_error(error: IndexError) -> String {
         IndexError::TooManyStyleIds { .. } => {
             "it names more distinct style ids than docxee numbers".to_owned()
         }
+        IndexError::BlockInsideChange { element } => {
+            format!("it holds a w:{element} inside a tracked change between blocks")
+        }
     }
 }
 
