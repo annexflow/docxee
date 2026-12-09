@@ -2,8 +2,9 @@
 //! part, or that an XML reader would read differently from docxee.
 
 use std::fmt::Write;
+use std::io;
 
-use docxee::{Address, Document, EditError, Limits, OpenError, Picture, XmlError};
+use docxee::{Address, Document, EditError, Limits, OpenError, Picture, XmlError, extract_text};
 
 use crate::archive::{Entry, docx_parts, zip};
 use crate::{BUDGET, alone, bounded, document, open_bounded};
@@ -370,4 +371,67 @@ fn an_edit_refuses_a_part_it_reads_that_repeats_an_attribute_under_another_prefi
         );
         assert!(!document.is_edited(), "{part}");
     }
+}
+
+/// A paragraph, table, content control, row or cell inside a tracked change between
+/// blocks, rows or cells is refused when the document opens and when its text is
+/// extracted. The schema lets such a change hold runs only, but Word for the web shows a
+/// paragraph inside a `w:ins` of the body as inserted, and docxee left it out of the text
+/// and the outline: the person saw a paragraph the program did not. Runs alone in such a
+/// change still open, as before.
+#[test]
+fn blocks_inside_a_change_between_blocks_are_refused() {
+    let _alone = alone();
+    let paragraph = "<w:p><w:r><w:t>unseen</w:t></w:r></w:p>";
+    let cell = format!("<w:tc>{paragraph}</w:tc>");
+    let row = format!("<w:tr>{cell}</w:tr>");
+    let table = format!("<w:tbl>{row}</w:tbl>");
+    let control = format!("<w:sdt><w:sdtContent>{paragraph}</w:sdtContent></w:sdt>");
+    let custom = format!(r#"<w:customXml w:element="x">{paragraph}</w:customXml>"#);
+    for change in ["ins", "del", "moveFrom", "moveTo"] {
+        let wrap =
+            |inner: &str| format!(r#"<w:{change} w:id="90" w:author="Test">{inner}</w:{change}>"#);
+        for (body, element) in [
+            (format!("{}<w:p/>", wrap(paragraph)), "w:p"),
+            (format!("{}<w:p/>", wrap(&table)), "w:tbl"),
+            (format!("{}<w:p/>", wrap(&control)), "w:sdt"),
+            (format!("{}<w:p/>", wrap(&custom)), "w:p"),
+            (format!("<w:tbl>{}</w:tbl><w:p/>", wrap(&row)), "w:tr"),
+            (
+                format!("<w:tbl><w:tr>{}</w:tr></w:tbl><w:p/>", wrap(&cell)),
+                "w:tc",
+            ),
+            (
+                format!(
+                    "<w:tbl><w:tr><w:tc>{}<w:p/></w:tc></w:tr></w:tbl><w:p/>",
+                    wrap(paragraph)
+                ),
+                "w:p",
+            ),
+        ] {
+            let bytes = with_main(&format!(
+                r#"<w:document xmlns:w="{W}"><w:body>{body}</w:body></w:document>"#
+            ));
+            let error = Document::open(bytes.clone()).expect_err("refused");
+            assert!(
+                matches!(
+                    &error,
+                    OpenError::BlockInsideChange { name, element: found, .. }
+                        if name == "word/document.xml" && found == element
+                ),
+                "{body}: {error:?}"
+            );
+            assert_eq!(error.code(), "block_inside_change", "{body}");
+            let error = extract_text(&bytes, &Limits::default(), io::sink()).expect_err("refused");
+            assert_eq!(error.code(), "block_inside_change", "{body}");
+        }
+    }
+    let bytes = with_main(&format!(
+        r#"<w:document xmlns:w="{W}"><w:body><w:ins w:id="90" w:author="Test"><w:r><w:t>run</w:t></w:r></w:ins><w:p><w:r><w:t>text</w:t></w:r></w:p></w:body></w:document>"#
+    ));
+    let mut text = Vec::new();
+    extract_text(&bytes, &Limits::default(), &mut text).expect("extracts");
+    assert_eq!(text, b"text");
+    let document = Document::open(bytes).expect("opens");
+    assert_eq!(document.text(), "text");
 }

@@ -26,9 +26,11 @@ const SETTINGS: [&str; 2] = [
 /// Who edits are recorded under as tracked changes, and when, once
 /// [`Document::set_tracking`] turns tracking on.
 ///
-/// The author is required. The date is optional and given by the caller, year to second,
-/// in the local time it should show; docxee reads no clock, and writes the date as given
-/// with a trailing `Z`, as Word writes local time. A change without a date shows none.
+/// The author is required. The date is optional and given by the caller, year to second;
+/// docxee reads no clock, and writes the date as given with a trailing `Z`, as Word wrote
+/// local time before it added `w16du:dateUtc`. Word for the web reads such a date as UTC
+/// and shows it in the reader's time zone, so a time in UTC shows right there; whether
+/// Word for desktop shifts it is not checked. A change without a date shows none.
 ///
 /// ```
 /// use docxee::Tracking;

@@ -45,7 +45,10 @@ The first release.
   style of the catalogue by its name.
 - Packages that two readers could read differently are refused, and so are edits that
   would cut a structure, move content that is not text or change text outside the
-  fragment.
+  fragment. A paragraph, table, content control, row or cell inside a tracked change
+  between blocks, rows or cells (`w:ins`, `w:del`, `w:moveFrom`, `w:moveTo`), which the
+  schema does not allow but Word shows, refuses the document when it opens and when its
+  text is extracted, with `block_inside_change`.
 - An edit that would make the saved file break the `Limits` the document was opened with
   is refused, so the file opens again under them.
 - Hidden text and the code of fields are left out of the text and flagged by

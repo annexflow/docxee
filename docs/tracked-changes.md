@@ -97,8 +97,9 @@ published schema, and what Word writes is question 8.
   the same note [S1].
 - Word does not open a file with a run outside a paragraph [S5], so a body-level `w:ins`
   that holds runs is never a file Word wrote. A `w:p` inside a body-level `w:ins`, as one
-  2009 example shows [S8], is not schema-valid, and docxee's index skips such a paragraph
-  silently. Whether Word opens it is question 7: if it does, docxee refuses it.
+  2009 example shows [S8], is not schema-valid, but Word for the web opens it and shows
+  the paragraph as inserted (question 7). docxee refuses it, and any block, row or cell
+  inside a change between blocks, rows or cells, with `block_inside_change`.
 
 ## Settings and other parts
 
@@ -255,10 +256,10 @@ Settled on 2026-12-04 without a document made in Word:
   below the 255 characters of comments is unlikely. If revisions allow more, docxee
   refuses only a longer author.
 - Every revision Word wrote before it added `w16du:dateUtc` has none, and its `w:date` is
-  the local time with a `Z` [S1], [S11]. A Word that read such a date otherwise would
-  shift every change of every older document; this is an inference, which no source
-  states. docxee writes the date the same way, so it shows as given. Adding
-  `w16du:dateUtc` (D5) stays possible if a caller needs a time in UTC.
+  the local time with a `Z` [S1], [S11]. docxee writes the date the same way, as given.
+  Word for the web does not show it as given: it reads it as UTC (see the answer below),
+  so a caller whose readers use Word for the web passes the time in UTC. Adding
+  `w16du:dateUtc` (D5) stays possible if a caller needs both.
 
 The steps below would confirm the time Word shows and whether a longer author survives a
 save; neither answer changes what docxee writes.
@@ -269,11 +270,25 @@ whose change has `w:date="2026-12-01T10:00:00Z"` and no `w16du:dateUtc`. For eac
 whether Word opens it, the author it shows and keeps on save, and the time the Reviewing
 Pane shows for the change, with the time zone of the machine.
 
-### 7. A paragraph inside a body-level insertion
+Answered in part on 2026-12-09 in Word for the web, in a browser on a machine at UTC+3,
+with files docxee wrote: a replacement recorded with `w:date="2026-12-09T12:00:00Z"` and
+no `w16du:dateUtc` showed as made at 15:00, so Word for the web reads `w:date` as UTC and
+shows it in the time zone of the browser. In the same session a comment with
+`w:date="2026-12-01T10:00:00Z"` showed at 2:00, eight hours earlier; which time zone Word
+for the web takes for comments is not known. Word for desktop, and the longest author,
+are not checked.
 
-A `w:p` inside a body-level `w:ins` is not schema-valid, and docxee's index skips such a
-paragraph today. If Word opens it, docxee refuses the document, since the two would read
-different text (rule 10 of `AGENTS.md`, step 2).
+### 7. A paragraph inside a body-level insertion (answered)
+
+A `w:p` inside a body-level `w:ins` is not schema-valid. If Word opens it, docxee refuses
+the document, since the two would read different text (rule 10 of `AGENTS.md`, step 2).
+
+Answered on 2026-12-09 in Word for the web: it opens such a document without a warning
+and shows the paragraph as inserted by `Test`. docxee therefore refuses, when it opens a
+document or extracts its text, a paragraph, table, content control, row or cell inside a
+`w:ins`, `w:del`, `w:moveFrom` or `w:moveTo` between blocks, rows or cells, with the code
+`block_inside_change`. The deletions and moves were not opened in Word: they are refused
+because docxee could not read them as Word does either way.
 
 In Word, open a copy of a document whose `word/document.xml` was edited by hand outside
 Word so that one whole paragraph of the body is wrapped in
