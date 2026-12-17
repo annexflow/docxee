@@ -1,7 +1,16 @@
 # docxee
 
-Lossless editing of DOCX files in Rust: an edit changes what it touches, and every other
-byte of the document stays as it was.
+Edit DOCX files in Rust while preserving the original bytes of untouched paragraphs and
+package parts.
+
+## Quick start
+
+docxee requires Rust 1.89 or later. Add it to your project with `cargo add docxee@0.1`.
+To create documents or insert blocks from Markdown, use
+`cargo add docxee@0.1 --features markdown`.
+
+This example replaces a phrase in the second paragraph. The phrase must occur exactly
+once in that paragraph, even if it spans several runs.
 
 ```rust,no_run
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -21,14 +30,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-**Status:** early. The API is `0.x` and will change. It reads the block structure, text and
-paragraph styles, searches the text, replaces and formats text inside blocks, fills empty
-paragraphs and cells, sets paragraph styles, inserts and replaces pictures, deletes blocks
-and inserts and deletes table rows, one edit at a time or in atomic batches checked against
-a revision, and records replacements as tracked changes. It also extracts the text of a
-document, tables as Markdown, in one streaming pass without opening it. With the
-`markdown` feature it also writes a new document from Markdown, and inserts blocks written
-from Markdown into an opened one.
+To let a reviewer accept or reject the replacement in Word, call
+`document.set_tracking(Some(docxee::Tracking::new("Legal review")?))` before
+`replace_text`. By default, docxee applies the replacement directly.
+
+The [API reference](https://docs.rs/docxee/0.1/docxee/) covers all features. During
+0.x, a minor release can introduce breaking changes.
 
 ## How it differs
 
@@ -57,7 +64,7 @@ It is also small and fast: opening indexes the main part in one pass straight fr
 decompressor and keeps only the index and the archive, so a document of 50,000 paragraphs,
 a main part of 39 MiB, opens in about 100 ms with a 14.3 MiB peak and holds 11.2 MiB
 besides its archive. Extracting its text takes as long and needs 0.1 MiB besides the
-text. See [docs/performance.md](docs/performance.md).
+text. See [docs/performance.md](https://github.com/annexflow/docxee/blob/main/docs/performance.md).
 
 ## What it does
 
@@ -81,7 +88,7 @@ text. See [docs/performance.md](docs/performance.md).
   of its cells. `Block::grid` tells where a cell sits: its grid column after
   `w:gridBefore` and the spans before it, how many columns (`w:gridSpan`) and rows
   (`w:vMerge`) it spans, and whether it continues the cell above, which Word does not
-  show as a cell of its own. See [ADR 0008](docs/adr/0008-table-structure.md).
+  show as a cell of its own. See [ADR 0008](https://github.com/annexflow/docxee/blob/main/docs/adr/0008-table-structure.md).
 - **Read text.** One line per paragraph, `w:tab` as a tab, `w:br` and `w:cr` as a line
   feed, `w:noBreakHyphen` as a non-breaking hyphen (U+2011), only the text of `w:t`
   elements: no field codes (Word shows a field's result), no tracked deletions, no text
@@ -93,20 +100,20 @@ text. See [docs/performance.md](docs/performance.md).
   lacks, has the default paragraph style, as in Word. A paragraph keeps its style in two
   bytes, not as a string, and the document keeps the names of the default paragraph
   style and of the styles its paragraphs name or its edits set, no others. See
-  [ADR 0014](docs/adr/0014-styles-in-the-outline.md).
+  [ADR 0014](https://github.com/annexflow/docxee/blob/main/docs/adr/0014-styles-in-the-outline.md).
 - **Leave hidden text out, and say so.** Text that Word does not show (`w:vanish` or
   `w:specVanish` on the run, its character, paragraph or table style, the document
   defaults) is not part of the text and cannot be searched or edited, and an edit may not
   span it; `has_hidden_text()` tells a caller it is there. The same holds for text in the
   code of a field. A program that reads
   documents for someone else then sees what that person sees, not instructions hidden
-  from them. See [ADR 0002](docs/adr/0002-hidden-text.md).
+  from them. See [ADR 0002](https://github.com/annexflow/docxee/blob/main/docs/adr/0002-hidden-text.md).
 - **See where changes are tracked.** The text is what Word shows with every tracked change
   accepted. `Block::has_tracked_changes` tells whether a block holds any, insertions,
   deletions and moves of text or changes of formatting, and `Document::has_tracked_changes`
   whether the document's body does. `Block::mark_change` tells whether a paragraph's mark
   was inserted, deleted or moved: a paragraph joined to the next one stays a block of its
-  own until the change is accepted. See [ADR 0015](docs/adr/0015-tracked-changes.md).
+  own until the change is accepted. See [ADR 0015](https://github.com/annexflow/docxee/blob/main/docs/adr/0015-tracked-changes.md).
 - **Record replacements as tracked changes.** After `set_tracking` with a `Tracking`, an
   author and an optional date, `replace_text` deletes the fragment and inserts the new text
   as tracked changes that a person accepts or rejects in Word; inside the author's own
@@ -114,7 +121,7 @@ text. See [docs/performance.md](docs/performance.md).
   is refused, and so is every edit that cannot be recorded yet, rather than applied
   untracked. A new change takes an id above every id of the document.
   `word_tracks_changes` and `requires_tracked_changes` report what the document asks of
-  Word, which docxee does not change. See [ADR 0015](docs/adr/0015-tracked-changes.md).
+  Word, which docxee does not change. See [ADR 0015](https://github.com/annexflow/docxee/blob/main/docs/adr/0015-tracked-changes.md).
 - **Extract text for search and language models.** `extract_text` writes the text of a
   document to any `io::Write` as it reads the main part, without opening a `Document`: the
   archive is borrowed, not copied, and memory does not grow with the length of the document.
@@ -129,7 +136,7 @@ text. See [docs/performance.md](docs/performance.md).
   show is left out and flagged: hidden text and field codes as everywhere else, and the text
   of a cell that a vertical merge covers. The text is at most seven times as long as the
   main part. `extract_text_to_string` appends to a `String`. See
-  [ADR 0009](docs/adr/0009-streaming-text-extraction.md).
+  [ADR 0009](https://github.com/annexflow/docxee/blob/main/docs/adr/0009-streaming-text-extraction.md).
 - **Walk and search lazily.** `blocks()` is an iterator, so `blocks().skip(n).take(m)` is
   one page of a long document; `find()` yields the paragraph and byte range of each
   occurrence, overlapping ones included.
@@ -144,7 +151,7 @@ text. See [docs/performance.md](docs/performance.md).
   content, and when a `w:t` it touches holds anything but text, such as an XML comment,
   which writing the text anew would drop. An edit that would change the text anywhere
   else is refused as well. See
-  [ADR 0003](docs/adr/0003-edits-refuse-what-they-would-move.md).
+  [ADR 0003](https://github.com/annexflow/docxee/blob/main/docs/adr/0003-edits-refuse-what-they-would-move.md).
 - **Fill empty paragraphs and cells.** `fill_text` writes text into a paragraph or a table
   cell that has none, such as a blank of a form or a cell of a table template, where
   `replace_text` has no fragment to find. The text goes into a new run at the end of the
@@ -157,7 +164,7 @@ text. See [docs/performance.md](docs/performance.md).
   `w:cellMerge`), a cell of a row whose insertion or deletion is, a paragraph or cell that
   holds hidden text, a field, a link, a picture, alternate content or anything else its text
   does not show, and text the mark or the styles would hide. See
-  [ADR 0010](docs/adr/0010-filling-empty-blocks.md).
+  [ADR 0010](https://github.com/annexflow/docxee/blob/main/docs/adr/0010-filling-empty-blocks.md).
 - **Format a fragment, and only it.** `format_text` turns bold, italic, a single
   underline or strikethrough on or off for a fragment found as `replace_text` finds it.
   Runs are split only where the fragment starts or ends inside them, so the text outside
@@ -190,7 +197,7 @@ text. See [docs/performance.md](docs/performance.md).
   with a table, and when it comes right after a paragraph whose mark is a tracked
   deletion or the source of a move, which accepting the change would join to another
   block. A block that lies wholly inside a range may go. See
-  [ADR 0006](docs/adr/0006-blocks-deleted-whole.md).
+  [ADR 0006](https://github.com/annexflow/docxee/blob/main/docs/adr/0006-blocks-deleted-whole.md).
 - **Insert and delete table rows.** `insert_row` adds a row before or after a row, as Word's
   "Insert row" does: a copy of that row's and its cells' properties with one empty paragraph
   in each cell, taking the properties of the cell's first paragraph. Ids, tracked changes,
@@ -201,7 +208,7 @@ text. See [docs/performance.md](docs/performance.md).
   `delete_block` deletes a row whole, and a merge the row was inside covers one row less. A
   row held by a row-level content control, such as a repeating section, the only row of a
   table, and an edit that would cut, end or join a vertical merge are refused. See
-  [ADR 0012](docs/adr/0012-rows-inserted-and-deleted.md).
+  [ADR 0012](https://github.com/annexflow/docxee/blob/main/docs/adr/0012-rows-inserted-and-deleted.md).
 - **Write a new document from Markdown.** With the `markdown` feature,
   `Document::from_markdown` writes a document from CommonMark with tables and
   strikethrough and opens it for editing. Headings take Word's built-in heading styles,
@@ -211,11 +218,6 @@ text. See [docs/performance.md](docs/performance.md).
   The text is written straight into the main part as it is parsed, without a tree of
   its own. A text longer than the limit, or with tables the parser would pad with more
   empty cells than the text has bytes, is refused before it is parsed.
-
-  ```toml
-  [dependencies]
-  docxee = { version = "0.1", features = ["markdown"] }
-  ```
 - **Insert blocks written from Markdown.** With the same feature, `insert_markdown` writes
   Markdown as blocks before or after a block, in the document's own styles: a paragraph
   takes the default style and a heading the document's `heading 1` to `heading 6`, found
@@ -228,7 +230,7 @@ text. See [docs/performance.md](docs/performance.md).
   accepting the change would join to the new blocks, and where the document's styles
   would hide the new text. Saving writes the blocks at their place and every other byte
   as it was. See
-  [ADR 0007](docs/adr/0007-blocks-inserted-from-markdown.md).
+  [ADR 0007](https://github.com/annexflow/docxee/blob/main/docs/adr/0007-blocks-inserted-from-markdown.md).
 - **Apply batches against a revision.** `apply(revision, edits)` applies all edits or none,
   and refuses a batch planned against an older revision of the document, so addresses
   read earlier cannot land on blocks that moved. Every address of a batch names a block
@@ -241,8 +243,8 @@ text. See [docs/performance.md](docs/performance.md).
 ## What it does not do
 
 - Render, lay out or convert documents. There is no PDF output and no page model.
-- Track its own edits as revisions. Replacements are applied directly; text inside existing
-  tracked changes can be replaced only when the fragment stays within one change.
+- Accept or reject tracked changes. Use Word to review them. With tracking enabled,
+  docxee records text replacements and refuses other edits with `tracking_unsupported`.
 - Read or edit headers, footers, footnotes, endnotes, comments or text boxes yet.
 - Tell list items from other paragraphs: numbering (`w:numPr`) is not read yet.
 - Create documents from scratch, other than from Markdown.
@@ -252,12 +254,12 @@ text. See [docs/performance.md](docs/performance.md).
 ## Plan
 
 Every kind of edit goes through one editing core
-([ADR 0004](docs/adr/0004-one-editing-core.md)). Next, in order:
+([ADR 0004](https://github.com/annexflow/docxee/blob/main/docs/adr/0004-one-editing-core.md)). Next, in order:
 
 1. Tables: rows, cells, their text and simple properties. Rows have addresses, cells
    their place in the grid, and rows are inserted and deleted; editing cells comes next.
-2. Tracked changes: edits recorded as `w:ins` and `w:del`, accepting and rejecting them
-   ([ADR 0015](docs/adr/0015-tracked-changes.md)).
+2. Extend tracking beyond text replacements and support accepting and rejecting changes
+   ([ADR 0015](https://github.com/annexflow/docxee/blob/main/docs/adr/0015-tracked-changes.md)).
 
 ## Safety
 
@@ -310,15 +312,15 @@ DOCXEE_CORPUS=~/docx-corpus cargo test --test editing roundtrip
 from Markdown; `cargo run --release --example measure` measures time and memory of each
 operation.
 
-Fuzz targets for cargo-fuzz, on nightly, live in [fuzz](fuzz/README.md):
+Fuzz targets for cargo-fuzz, on nightly, live in [fuzz](https://github.com/annexflow/docxee/blob/main/fuzz/README.md):
 `cargo +nightly fuzz run open_bytes` after `fuzz/seed.sh`.
 
-Why the crate is built this way, and what was tried first: [docs/adr](docs/adr/).
+Why the crate is built this way, and what was tried first: [docs/adr](https://github.com/annexflow/docxee/tree/main/docs/adr/).
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
-[MIT license](LICENSE-MIT) at your option.
+Licensed under either of [Apache License, Version 2.0](https://github.com/annexflow/docxee/blob/main/LICENSE-APACHE) or
+[MIT license](https://github.com/annexflow/docxee/blob/main/LICENSE-MIT) at your option.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for
 inclusion in this crate by you, as defined in the Apache-2.0 license, shall be dual
