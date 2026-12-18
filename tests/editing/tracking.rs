@@ -622,3 +622,65 @@ fn run(text: &str) -> String {
 fn parse(text: &str) -> Address {
     text.parse().expect("a valid address")
 }
+
+#[test]
+fn replace_all_uses_original_non_overlapping_matches_and_keeps_their_runs() {
+    for tracking in [None, Some(dated("Author"))] {
+        let mut document = open(
+            r#"<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>яяяяя</w:t></w:r><w:r><w:t>я</w:t></w:r></w:p>"#,
+        );
+        document.set_tracking(tracking.clone());
+        let revision = document.revision();
+        assert_eq!(document.replace_all(&parse("p1"), "яя", "яя!").unwrap(), 3);
+        assert_eq!(document.revision().number(), revision.number() + 1);
+        let saved = document.save().unwrap();
+        assert!(main(&saved).contains("<w:b"));
+        if tracking.is_some() {
+            let mut changes = ids(&saved);
+            changes.sort_unstable();
+            changes.dedup();
+            assert_eq!(changes.len(), 6);
+        }
+        assert_eq!(Document::open(saved).unwrap().text(), "яя!яя!яя!");
+    }
+}
+
+#[test]
+fn replace_all_refuses_a_cut_and_rolls_back_the_whole_batch() {
+    let mut document = open(
+        r#"<w:p><w:r><w:t>ab a</w:t></w:r><w:bookmarkStart w:id="7" w:name="term"/><w:r><w:t>b ab</w:t></w:r><w:bookmarkEnd w:id="7"/></w:p>"#,
+    );
+    document.set_tracking(Some(dated("Reviewer")));
+    let before = document.save().unwrap();
+    let base = document.revision();
+    let edits = [
+        Edit::replace_all(parse("p1"), "a", "A"),
+        Edit::replace_all(parse("p1"), "Ab", "x"),
+    ];
+    assert!(matches!(
+        document.apply(base, &edits),
+        Err(BatchError::Refused { index: 1, .. })
+    ));
+    assert_eq!(document.revision(), base);
+    assert_eq!(document.save().unwrap(), before);
+}
+
+#[test]
+fn replace_all_takes_leftmost_matches_and_does_not_revisit_inserted_text() {
+    let mut document = open(&format!("<w:p>{}</w:p>", run("ababa aba")));
+    assert_eq!(
+        document.replace_all(&parse("p1"), "aba", "aba!").unwrap(),
+        2
+    );
+    assert_eq!(document.text(), "aba!ba aba!");
+    assert_eq!(document.replace_all(&parse("p1"), "aba!", "").unwrap(), 2);
+    assert_eq!(document.text(), "ba ");
+    assert!(matches!(
+        document.replace_all(&parse("p1"), "missing", ""),
+        Err(EditError::FragmentNotFound { .. })
+    ));
+    assert!(matches!(
+        document.replace_all(&parse("p1"), "", "x"),
+        Err(EditError::EmptyFragment)
+    ));
+}

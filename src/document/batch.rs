@@ -57,6 +57,16 @@ pub enum Edit {
         /// The text to put in its place.
         replacement: String,
     },
+    /// Replace all non-overlapping matches in a block, as [`Document::replace_all`] does.
+    #[non_exhaustive]
+    ReplaceAll {
+        /// The block to search.
+        address: Address,
+        /// The non-empty text to find.
+        fragment: String,
+        /// The text to put in place of each match.
+        replacement: String,
+    },
     /// Write `text` into the empty paragraph or cell at `address`, as
     /// [`Document::fill_text`] does. Made with [`Edit::fill_text`].
     #[non_exhaustive]
@@ -152,6 +162,19 @@ impl Edit {
         }
     }
 
+    /// An edit that replaces every non-overlapping match in a block.
+    pub fn replace_all(
+        address: Address,
+        fragment: impl Into<String>,
+        replacement: impl Into<String>,
+    ) -> Self {
+        Self::ReplaceAll {
+            address,
+            fragment: fragment.into(),
+            replacement: replacement.into(),
+        }
+    }
+
     /// An edit that writes `text` into the empty paragraph or cell at `address`.
     pub fn fill_text(address: Address, text: impl Into<String>) -> Self {
         Self::FillText {
@@ -223,6 +246,7 @@ impl Edit {
     fn address(&self) -> &Address {
         match self {
             Self::ReplaceText { address, .. }
+            | Self::ReplaceAll { address, .. }
             | Self::FillText { address, .. }
             | Self::FormatText { address, .. }
             | Self::SetParagraphStyle { address, .. }
@@ -358,6 +382,13 @@ impl Document {
                 replacement,
                 ..
             } => self.replace_recorded(address, fragment, replacement, journal),
+            Edit::ReplaceAll {
+                fragment,
+                replacement,
+                ..
+            } => self
+                .replace_all_recorded(address, fragment, replacement, journal)
+                .map(drop),
             Edit::FillText { text, .. } => self.fill_recorded(address, text, journal),
             Edit::FormatText {
                 fragment, format, ..

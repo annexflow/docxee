@@ -143,7 +143,9 @@ text. See [docs/performance.md](https://github.com/annexflow/docxee/blob/main/do
 - **Replace text inside a block, and nothing else.** The fragment may span several runs;
   the new text takes the formatting of the run where the fragment starts, and the text
   around it stays as written. The edit is refused with a typed error when the fragment is
-  missing or occurs more than once. It is also refused when the fragment would cut a
+  missing or occurs more than once. Use `replace_all` or `Edit::replace_all` to replace all
+  non-overlapping matches in the block from left to right. A refusal leaves the whole
+  block unchanged. Both operations refuse a fragment that would cut a
   field, a bookmark, a comment range, a permission range, a content control, a tracked
   change, a hyperlink, ruby, inline markup, a page break or alternate content. And it is
   refused when the fragment has content between its ends that is not text, such as a

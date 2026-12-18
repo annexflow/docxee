@@ -119,6 +119,7 @@ impl Style {
 #[derive(Debug, Arbitrary)]
 enum Action {
     ReplaceText {
+        all: bool,
         place: Place,
         fragment: Fragment,
         replacement: String,
@@ -169,13 +170,18 @@ impl Action {
     fn edit(&self, reading: &Reading) -> Option<Edit> {
         let edit = match self {
             Self::ReplaceText {
+                all,
                 place,
                 fragment,
                 replacement,
             } => {
                 let address = place.address(reading)?;
                 let fragment = fragment.text(reading, &address);
-                Edit::replace_text(address, fragment, replacement.as_str())
+                if *all {
+                    Edit::replace_all(address, fragment, replacement.as_str())
+                } else {
+                    Edit::replace_text(address, fragment, replacement.as_str())
+                }
             }
             Self::FillText { place, text } => Edit::fill_text(place.address(reading)?, text),
             Self::FormatText {
@@ -458,6 +464,14 @@ fn apply_alone(document: &mut Document, edit: Edit) -> Result<(), EditError> {
             replacement,
             ..
         } => document.replace_text(&address, &fragment, &replacement),
+        Edit::ReplaceAll {
+            address,
+            fragment,
+            replacement,
+            ..
+        } => document
+            .replace_all(&address, &fragment, &replacement)
+            .map(drop),
         Edit::FillText { address, text, .. } => document.fill_text(&address, &text),
         Edit::FormatText {
             address,
@@ -533,7 +547,7 @@ fuzz_target!(|input: Input| {
                     true,
                     |document| {
                         let untracked = document.tracking().is_some()
-                            && !matches!(edit, Edit::ReplaceText { .. });
+                            && !matches!(edit, Edit::ReplaceText { .. } | Edit::ReplaceAll { .. });
                         let result = apply_alone(document, edit);
                         assert!(
                             !untracked || matches!(result, Err(EditError::TrackingUnsupported)),

@@ -73,64 +73,144 @@ impl Document {
         check_characters(&fragment)?;
         check_characters(&replacement)?;
         let (id, range) = self.locate(address, &fragment)?;
+        self.replace_ranges(address, id, &[range], &replacement, journal)
+    }
+
+    /// Replaces every non-overlapping occurrence of `fragment` in a block and returns
+    /// the count. Matches are chosen from left to right in each original paragraph.
+    /// A replacement is never searched again. The same boundaries and formatting rules
+    /// apply as for [`Document::replace_text`]. If no match exists or any match is
+    /// refused, the entire block is left unchanged and the method returns an error.
+    pub fn replace_all(
+        &mut self,
+        address: &Address,
+        fragment: &str,
+        replacement: &str,
+    ) -> Result<usize, EditError> {
+        let mut count = 0;
+        self.run_alone(|document, journal| {
+            count = document.replace_all_recorded(address, fragment, replacement, journal)?;
+            Ok(())
+        })?;
+        Ok(count)
+    }
+
+    pub(super) fn replace_all_recorded(
+        &mut self,
+        address: &Address,
+        fragment: &str,
+        replacement: &str,
+        journal: &mut Journal,
+    ) -> Result<usize, EditError> {
+        let fragment = search::line_feeds(fragment);
+        let replacement = search::line_feeds(replacement);
+        if fragment.is_empty() {
+            return Err(EditError::EmptyFragment);
+        }
+        check_characters(&fragment)?;
+        check_characters(&replacement)?;
+        let paragraphs = self
+            .block_paragraphs(address)
+            .ok_or_else(|| EditError::NoSuchBlock {
+                address: address.clone(),
+            })?;
+        let mut count = 0;
+        for id in paragraphs {
+            let text = search::line_feeds_in_text(&self.index.paragraphs[id].text);
+            let ranges: Vec<_> = text
+                .match_indices(fragment.as_ref())
+                .map(|(start, hit)| start..start + hit.len())
+                .collect();
+            if ranges.is_empty() {
+                continue;
+            }
+            let bytes = (replacement.len() as u64).saturating_mul(ranges.len() as u64);
+            self.check_size(&self.main, bytes, self.total_size(bytes, None))?;
+            self.replace_ranges(address, id, &ranges, &replacement, journal)?;
+            count += ranges.len();
+        }
+        if count == 0 {
+            return Err(EditError::FragmentNotFound {
+                address: address.clone(),
+            });
+        }
+        Ok(count)
+    }
+
+    // Keep just one journal entry per paragraph. Working backwards preserves the
+    // original byte offsets. A split run can give an earlier match new nodes, so
+    // refresh the text items before using them again.
+    fn replace_ranges(
+        &mut self,
+        address: &Address,
+        id: usize,
+        ranges: &[std::ops::Range<usize>],
+        replacement: &str,
+        journal: &mut Journal,
+    ) -> Result<(), EditError> {
         let cut = |boundary| EditError::CutsBoundary {
             address: address.clone(),
             boundary,
         };
-        let replaced = |text: &ParagraphText| {
-            [
-                &text.text[..range.start],
-                &*replacement,
-                &text.text[range.end..],
-            ]
-            .concat()
-        };
-        let Some(tracking) = self.tracking.clone() else {
-            return self.edit_paragraph(address, id, journal, |tree, text, visibility| {
-                if let Some(boundary) = tree.replace(text, range.clone(), &replacement, visibility)
-                {
-                    return Err(cut(boundary));
-                }
-                Ok(replaced(text))
-            });
-        };
-        let mut ids = self.new_change_ids()?;
+        let tracking = self.tracking.clone();
+        let mut ids = tracking
+            .as_ref()
+            .map(|_| self.new_change_ids())
+            .transpose()?;
         let mut tracked = false;
-        self.edit_paragraph(address, id, journal, |tree, text, visibility| {
-            let path = tree
-                .tracked_path(text, &range, visibility, tracking.author())
-                .map_err(cut)?;
-            match path {
-                Path::InPlace(own) => {
-                    if let Some(boundary) =
-                        tree.replace(text, range.clone(), &replacement, visibility)
-                    {
-                        unreachable!(
-                            "the tracked path refuses what a replacement cuts: {boundary:?}"
-                        );
-                    }
-                    tree.remove_emptied(&own);
+        self.edit_paragraph(address, id, journal, |tree, original, visibility| {
+            let mut expected = original.text.clone();
+            let mut refreshed = None;
+            for range in ranges.iter().rev() {
+                let text = refreshed.as_ref().unwrap_or(original);
+                if text.text != expected {
+                    return Err(EditError::MalformedBlock {
+                        address: address.clone(),
+                        message: "a replacement changed surrounding text".to_owned(),
+                    });
                 }
-                Path::Tracked => {
-                    let deletion = ids.take()?;
-                    let insertion = if replacement.is_empty() {
-                        None
-                    } else {
-                        Some(ids.take()?)
-                    };
-                    let marks = Marks {
-                        deletion,
-                        insertion,
-                        tracking: &tracking,
-                    };
-                    tree.replace_tracked(text, range.clone(), &replacement, &marks);
-                    tracked = true;
+                let path = tracking
+                    .as_ref()
+                    .map(|author| {
+                        tree.tracked_path(text, range, visibility, author.author())
+                            .map_err(cut)
+                    })
+                    .transpose()?;
+                match path {
+                    Some(Path::Tracked) => {
+                        let ids = ids.as_mut().expect("tracked replacements have change ids");
+                        let marks = Marks {
+                            deletion: ids.take()?,
+                            insertion: if replacement.is_empty() {
+                                None
+                            } else {
+                                Some(ids.take()?)
+                            },
+                            tracking: tracking.as_ref().expect("a tracked path has an author"),
+                        };
+                        tree.replace_tracked(text, range.clone(), replacement, &marks);
+                        tracked = true;
+                    }
+                    other => {
+                        if let Some(boundary) =
+                            tree.replace(text, range.clone(), replacement, visibility)
+                        {
+                            return Err(cut(boundary));
+                        }
+                        if let Some(Path::InPlace(own)) = other {
+                            tree.remove_emptied(&own);
+                        }
+                    }
+                }
+                expected.replace_range(range.clone(), replacement);
+                if range.start != ranges[0].start {
+                    refreshed = Some(tree.text(visibility));
                 }
             }
-            Ok(replaced(text))
+            Ok(expected)
         })?;
         if tracked {
-            self.keep_change_ids(ids, journal);
+            self.keep_change_ids(ids.expect("a tracked change has ids"), journal);
         }
         Ok(())
     }

@@ -6,6 +6,13 @@ What each release of docxee changes for its users. The format follows
 
 ## Unreleased
 
+## 0.1.1 - 2026-12-18
+
+### Added
+
+- `Document::replace_all` and `Edit::replace_all` replace all non-overlapping
+  occurrences in a block atomically, including in tracking mode.
+
 ## 0.1.0 - 2026-12-17
 
 ### Added
