@@ -31,7 +31,7 @@ markdown = ["dep:pulldown-cmark"]
 # CommonMark events for the `markdown` feature, without the HTML renderer.
 pulldown-cmark = { version = "0.13.6", default-features = false, optional = true }
 # Streaming pass before the tree: depth limit and DTD refusal.
-quick-xml = "0.42.0"
+quick-xml = "0.43.0"
 thiserror = "2.0.21"
 # Mutable XML tree for the parts that an edit touches.
 xot = "0.31.2"
